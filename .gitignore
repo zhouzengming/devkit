@@ -14,7 +14,7 @@ resources/
 firmware/staging/
 
 # Nested git working trees & vendor reference kernels
-kernel/linux-aidlux/
+kernel/linux/
 kernel/vendor-ref/
 kernel/fv01-import-staging/net-pcie/tc956x-dkms/
 rootfs/common/userspace-src/fastrpc-public/

@@ -19,7 +19,7 @@ boot:
   max_uncompressed_image_mib: 45.5
   max_primary_cmdline_bytes: 511
   appended_dtb: true
-  canonical_dtb: qcom/qcs6490-aidlux-fv01.dtb
+  canonical_dtb: qcom/qcs6490-fv01.dtb
 uefi:
   mu_silicium_pkg: Fv01Pkg
   soc_dsc_inc: KodiakPkg/KodiakPkg.dsc.inc

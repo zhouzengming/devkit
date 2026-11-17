@@ -1,6 +1,6 @@
-# AidLux Qualcomm DevKit (`FV01` & `FV04`)
+# Qualcomm DevKit (`FV01` & `FV04`)
 
-本仓库是面向 AidLux 同源底板边缘计算硬件家族——**FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)**——的一体化系统软件工程仓库，覆盖 **主线 Linux 内核（Multiplatform）、高通固件修补流水线、Project Mu UEFI 引导器与现代 Ubuntu ARM64 Rootfs** 的研发与发布。
+本仓库是面向同源底板边缘计算开发板家族——**FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)**——的一体化系统软件工程仓库，覆盖 **主线 Linux 内核（Multiplatform）、高通固件修补流水线、Project Mu UEFI 引导器与现代 Ubuntu ARM64 Rootfs** 的研发与发布。
 
 ---
 
@@ -24,7 +24,7 @@
 
 | 工程模块 | FV01 (`QCS6490`) 当前状态 | FV04 (`QCS8550`) 当前状态 |
 | :--- | :--- | :--- |
-| **Kernel** (`kernel/`) | **Linux `7.3.1` (`v17`) 实机验证通过**：CPU/SMMU/UFS/SDXC/NVMe、TC956x+QCA8337 四口千兆 DSA、WCN6855 Wi-Fi/BT、Adreno 643 DRM/Turnip、ADSP/CDSP FastRPC HTP `v68`、Venus H.264 编解码、LT9611 HDMI-OUT 动态切换、Type-C USB 3.0 + `s2idle` 免重插恢复、温控风扇/呼吸灯/按键均已跑通；待收敛入统一主线树 `linux-aidlux`。 | 待启动：基于原厂 `5.15.148` 运行态与设备树开展外围硬件差异摸底，并在同一棵 `linux-aidlux` 主线树上建立 `qcs8550-aidlux-fv04.dts` 与 `fv04.config`。 |
+| **Kernel** (`kernel/`) | **Linux `7.3.1` (`v17`) 实机验证通过**：CPU/SMMU/UFS/SDXC/NVMe、TC956x+QCA8337 四口千兆 DSA、WCN6855 Wi-Fi/BT、Adreno 643 DRM/Turnip、ADSP/CDSP FastRPC HTP `v68`、Venus H.264 编解码、LT9611 HDMI-OUT 动态切换、Type-C USB 3.0 + `s2idle` 免重插恢复、温控风扇/呼吸灯/按键均已跑通；待收敛入统一主线树 `kernel/linux`。 | 待启动：基于原厂 `5.15.148` 运行态与设备树开展外围硬件差异摸底，并在同一棵 `kernel/linux` 主线树上建立 `qcs8550-fv04.dts` 与 `fv04.config`。 |
 | **Firmware** (`firmware/`) | 已完成原厂 ADSP / CDSP / Venus / GPU ZAP 固件提取与校验清单；待统一转为 `pil-squasher` 单文件 `.mbn` 布局。 | 三套原厂固件包（`LA` / `LE` / `Ubuntu`）已归档就位，待提取 `a740` / `adsp` / `cdsp` / `iris` / `board-2.bin` 固件。 |
 | **UEFI** (`uefi/`) | **Phase 5 离线构建与审计完成**：支持 HDMI + UART 双端 3 秒热键菜单、一键写 PMIC SDAM 回 Fastboot、9 表 `ACPI 6.4`（零异常通过 `acpiexec`）及独立版 `GRUB2` ESP 引导套件（`minimal` / `full` / `full-acpi` 三镜像），待实机联调。 | 待启动：逆向 FV04 `xbl` / `uefi.elf`（`LE` 包）内存映射与 DXE 列表，基于 `KailuaPkg` 构建 `Fv04Pkg`。 |
 | **Rootfs** (`rootfs/`) | 已完成主线 Mesa (`24.3.4`)、公开 `libcdsprpc` 及 USB/FastRPC 守护服务适配；规划升级至 Ubuntu 26.04 ARM64 + 原生 QAIRT。 | 已梳理板级调优项（开机绿灯亮度、PWM 风扇阈值、Optane Swap 与 MGLRU）；规划与 FV01 共用 Ubuntu ARM64 + QAIRT 主线构建流。 |
@@ -36,7 +36,7 @@
 ```text
 DevKit/
 ├── boards/         # 双板硬件规格描述 (fv01.yaml / fv04.yaml) 与核心移植技术文档
-├── kernel/         # 主线 Linux 多平台内核树 (linux-aidlux) 与原厂只读参考树
+├── kernel/         # 主线 Linux 多平台内核树 (linux) 与原厂只读参考树
 ├── firmware/       # 高通闭源固件提取、pil-squasher 压制、射频/拓扑修补流水线
 ├── uefi/           # Project Mu 平台包 (AidLuxCommonPkg / Fv01Pkg / Fv04Pkg) 与 GRUB2 配置
 ├── rootfs/         # Ubuntu ARM64 根文件系统构建、开源加速组件与板级服务配置包

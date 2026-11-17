@@ -16,7 +16,7 @@ boot:
   factory_kernel_baseline: 5.15.148-qki-consolidate-android13
   uses_vendor_boot: true
   uses_dtbo_partition: true
-  canonical_dtb: qcom/qcs8550-aidlux-fv04.dtb
+  canonical_dtb: qcom/qcs8550-fv04.dtb
 uefi:
   mu_silicium_pkg: Fv04Pkg
   soc_dsc_inc: KailuaPkg/KailuaPkg.dsc.inc

@@ -11,7 +11,7 @@
 | 目录 | 准入内容（放什么） | 禁入红线（严禁放什么） | Git 策略 |
 | :--- | :--- | :--- | :---: |
 | `boards/` | `<board>.yaml` 板级连接与打包参数；`docs/<board>/` 跨阶段架构总结与移植指南 | 临时调试记录、源码、二进制文件 | 追踪 |
-| `kernel/` | `linux-aidlux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img` | 顶层忽略子仓工作树 |
+| `kernel/` | `linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img` | 顶层忽略子仓工作树 |
 | `firmware/` | `scripts/`（固件提取、`pil-squasher`、`board-2.bin` 与 DXE 修补脚本）、`topology-src/`、`manifests/`（SHA-256 清单）；加工产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪脚本与清单，忽略 `staging/` |
 | `uefi/` | `Platforms/AidLux/{AidLuxCommonPkg,Fv01Pkg,Fv04Pkg}` 源码与 ACPI ASL；`esp-grub/` 菜单模板；`scripts/` 构建辅助脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制（应由 `firmware/staging/` 提供）、成品 `.img` | 追踪源码与配置 |
 | `rootfs/` | `common/`（Ubuntu ARM64 镜像构建流、`fastrpc-public` 等开源用户态构建脚本/补丁）；`board-packages/<board>/`（`systemd`、`udev`、sysctl 等板级运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪脚本、补丁与配置 |
@@ -31,10 +31,10 @@
 
 ## 2. 四大工程域代码与架构规范
 
-1. **主线内核维护准则（`kernel/linux-aidlux/`）**：
+1. **主线内核维护准则（`kernel/linux/`）**：
    - 严格遵循主线 Linux `arch/arm64` Multiplatform 单仓多板规范：`fv01`（`kodiak.dtsi`）与 `fv04`（`sm8550.dtsi`）共处同一主线分支，共享底板修复提交。
-   - **设备树**：必须使用基于主线 `.dtsi` 的符号化 `#include` 与 `&label` 引用（同源底板共性节点抽入 `aidlux-fv-common.dtsi`），禁止新增 `dtc` 反编译的裸十六进制 `phandle` 扁平大文件。
-   - **配置与构建**：使用 `arch/arm64/configs/` 下的 Kbuild 配置片段（`aidlux_common.config` + `fv01.config` / `fv04.config` / `uefi.config`），所有树外驱动转正入树配齐 `Kconfig`/`Makefile`；严禁在内核仓库中提交闭源固件或硬编码本地 `CONFIG_EXTRA_FIRMWARE_DIR` 绝对路径。
+   - **设备树**：必须使用基于主线 `.dtsi` 的符号化 `#include` 与 `&label` 引用（同源底板共性节点抽入 `qcom-fv-common.dtsi`），禁止新增 `dtc` 反编译的裸十六进制 `phandle` 扁平大文件。
+   - **配置与构建**：使用 `arch/arm64/configs/` 下的 Kbuild 配置片段（`fv_common.config` + `fv01.config` / `fv04.config` / `uefi.config`），所有树外驱动转正入树配齐 `Kconfig`/`Makefile`；严禁在内核仓库中提交闭源固件或硬编码本地 `CONFIG_EXTRA_FIRMWARE_DIR` 绝对路径。
    - **Windows 文件系统防呆**：若在 Windows NTFS 下直接检出完整 Linux 内核工作树，克隆/解压前必须先对空目录开启大小写敏感（`fsutil.exe file setCaseSensitiveInfo <dir> enable`）并设置 `core.symlinks=true`。
 2. **机制与策略分离（Kernel vs Rootfs）**：
    - 内核只暴露标准硬件机制（LED sysfs、PWM cooling device、NVMe/Swap、USB ConfigFS）；诸如开机绿灯默认亮度、自定义温控阈值、Swap 优先级/`sysctl`、ADB/USB 守护等板级运行策略，一律放入 `rootfs/board-packages/<board>/`。
