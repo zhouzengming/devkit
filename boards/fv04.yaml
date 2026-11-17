@@ -17,6 +17,11 @@ boot:
   uses_vendor_boot: true
   uses_dtbo_partition: true
   canonical_dtb: qcom/qcs8550-fv04.dtb
+kernel:
+  repo: https://github.com/zhouzengming/linux
+  branch: qcom-fv/7.3.1
+  defconfig: qcom_fv_defconfig
+  fragment: fv04.config
 uefi:
   mu_silicium_pkg: Fv04Pkg
   soc_dsc_inc: KailuaPkg/KailuaPkg.dsc.inc

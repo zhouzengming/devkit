@@ -20,6 +20,11 @@ boot:
   max_primary_cmdline_bytes: 511
   appended_dtb: true
   canonical_dtb: qcom/qcs6490-fv01.dtb
+kernel:
+  repo: https://github.com/zhouzengming/linux
+  branch: qcom-fv/7.3.1
+  defconfig: qcom_fv_defconfig
+  fragment: fv01.config
 uefi:
   mu_silicium_pkg: Fv01Pkg
   soc_dsc_inc: KodiakPkg/KodiakPkg.dsc.inc

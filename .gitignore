@@ -16,7 +16,6 @@ firmware/staging/
 # Nested git working trees & vendor reference kernels
 kernel/linux/
 kernel/vendor-ref/
-kernel/fv01-import-staging/net-pcie/tc956x-dkms/
 rootfs/common/userspace-src/fastrpc-public/
 
 # Golden release binary images (SHA256SUMS.txt & READMEs ARE tracked)
@@ -28,12 +27,10 @@ release/**/*.tar.*
 release/**/*.zst
 release/**/*.bin
 
-# Prevent stray binary images or giant logs inside diagnostics/ & staging
+# Prevent stray binary images or giant logs inside diagnostics/
 diagnostics/**/*.img
 diagnostics/**/*.dtb
 diagnostics/**/*.dtbo
-kernel/fv01-import-staging/**/*.dtb
-kernel/fv01-import-staging/**/*.dtbo
 diagnostics/**/*.bin
 diagnostics/**/*.binlog
 diagnostics/**/*.jsonl

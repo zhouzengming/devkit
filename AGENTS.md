@@ -60,4 +60,5 @@
 
 - **编译环境优先级**：开发板在线时优先在板端原生 `aarch64` 环境编译依赖与测试程序；板端不便或编译 UEFI 时，使用宿主机 WSL2 内的独立隔离目录（如 `/var/tmp/devkit-work/`）与独立 Python `venv`，严禁修改 WSL 全局系统环境，构建完产物回拷后立即清理 `Build/` 等大型中间目录。
 - **宿主机 Python 隔离**：Windows 侧所有脚本一律使用 `.\.venv\Scripts\python.exe` 执行，新增依赖同步更新至 `requirements.txt`，严禁污染宿主机全局 Python。
+- **命令超时保护与进度监控**：所有外部网络、解包、跨机传输与构建命令必须显式配置硬超时（如 PowerShell `WaitForExit(<ms>)` 或 Linux `timeout <sec>s`），严禁无超时阻塞；当命令转入后台任务运行时，必须同步配合 `schedule` 定时器（绑定 `TimerCondition`）主动巡检进度，避免长时间静默干等。
 - **换行符规范**：顶层与子项目 Git 仓库保持 `core.autocrlf=false`，确保同步至开发板或 WSL 的 `.sh`、`.patch`、`.dts`、`grub.cfg` 严格维持 `LF` 换行。
