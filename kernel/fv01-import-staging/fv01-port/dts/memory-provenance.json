@@ -1,0 +1,403 @@
+[
+  {
+    "source_path": "/reserved-memory/hyp@80000000",
+    "port_node": "hyp@80000000",
+    "labels": "hyp_mem",
+    "reg": [
+      0,
+      2147483648,
+      0,
+      6291456
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/xbl_aop_mem@80700000",
+    "port_node": "xbl-aop-mem@80700000",
+    "labels": "xbl_mem: aop_mem",
+    "reg": [
+      0,
+      2154823680,
+      0,
+      1441792
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/cmd_db@80860000",
+    "port_node": "cmd-db@80860000",
+    "labels": "aop_cmd_db_mem",
+    "reg": [
+      0,
+      2156265472,
+      0,
+      131072
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/reserved_xbl_uefi@80880000",
+    "port_node": "reserved-xbl-uefi@80880000",
+    "labels": "reserved_xbl_uefi_log",
+    "reg": [
+      0,
+      2156396544,
+      0,
+      81920
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/secdata_apss@808ff000",
+    "port_node": "secdata-apss@808ff000",
+    "labels": "sec_apps_mem",
+    "reg": [
+      0,
+      2156916736,
+      0,
+      4096
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/smem@80900000",
+    "port_node": "smem@80900000",
+    "labels": "smem_mem",
+    "reg": [
+      0,
+      2156920832,
+      0,
+      2097152
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/fw@80b00000",
+    "port_node": "fw@80b00000",
+    "labels": "cpucp_mem",
+    "reg": [
+      0,
+      2159017984,
+      0,
+      1048576
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/wlan_fw@80c00000",
+    "port_node": "wlan-fw@80c00000",
+    "labels": "wlan_fw_mem",
+    "reg": [
+      0,
+      2160066560,
+      0,
+      12582912
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/cdsp_secure_heap@81800000",
+    "port_node": "cdsp-secure-heap@81800000",
+    "labels": "fv01_cdsp_secure_heap_81800000",
+    "reg": [
+      0,
+      2172649472,
+      0,
+      31457280
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/camera@86200000",
+    "port_node": "camera@86200000",
+    "labels": "fv01_camera_86200000",
+    "reg": [
+      0,
+      2250244096,
+      0,
+      5242880
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/adsp@86700000",
+    "port_node": "adsp@86700000",
+    "labels": "adsp_mem",
+    "reg": [
+      0,
+      2255486976,
+      0,
+      41943040
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/cdsp@88f00000",
+    "port_node": "cdsp@88f00000",
+    "labels": "cdsp_mem",
+    "reg": [
+      0,
+      2297430016,
+      0,
+      31457280
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/adsp_region",
+    "port_node": "adsp-region",
+    "labels": "fv01_adsp_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/video@8ad00000",
+    "port_node": "video@8ad00000",
+    "labels": "video_mem",
+    "reg": [
+      0,
+      2328887296,
+      0,
+      5242880
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/cvp@8b200000",
+    "port_node": "cvp@8b200000",
+    "labels": "fv01_cvp_8b200000",
+    "reg": [
+      0,
+      2334130176,
+      0,
+      5242880
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/ipa_fw@8b700000",
+    "port_node": "ipa-fw@8b700000",
+    "labels": "ipa_fw_mem",
+    "reg": [
+      0,
+      2339373056,
+      0,
+      65536
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/ipa_gsi@8b710000",
+    "port_node": "ipa-gsi@8b710000",
+    "labels": "fv01_ipa_gsi_8b710000",
+    "reg": [
+      0,
+      2339438592,
+      0,
+      40960
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/gpu_micro_code@8b71a000",
+    "port_node": "gpu-micro-code@8b71a000",
+    "labels": "gpu_zap_mem",
+    "reg": [
+      0,
+      2339479552,
+      0,
+      8192
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/mpss@8b800000",
+    "port_node": "mpss@8b800000",
+    "labels": "mpss_mem",
+    "reg": [
+      0,
+      2340421632,
+      0,
+      257949696
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/wlan@9ae00000",
+    "port_node": "wlan@9ae00000",
+    "labels": "wpss_mem",
+    "reg": [
+      0,
+      2598371328,
+      0,
+      26214400
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/removed_region@c0000000",
+    "port_node": "removed-region@c0000000",
+    "labels": "fv01_removed_region_c0000000",
+    "reg": [
+      0,
+      3221225472,
+      0,
+      84934656
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/pil_trustedvm_region@d0800000",
+    "port_node": "pil-trustedvm-region@d0800000",
+    "labels": "fv01_pil_trustedvm_region_d0800000",
+    "reg": [
+      0,
+      3498049536,
+      0,
+      124743680
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/qrtr-shmem",
+    "port_node": "qrtr-shmem@d7ef7000",
+    "labels": "fv01_qrtr_shmem",
+    "reg": [
+      0,
+      3622793216,
+      0,
+      36864
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/neuron_block@0",
+    "port_node": "neuron-block@d7f00000",
+    "labels": "fv01_neuron_block_0",
+    "reg": [
+      0,
+      3622830080,
+      0,
+      524288
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/neuron_block@1",
+    "port_node": "neuron-block@d7f80000",
+    "labels": "fv01_neuron_block_1",
+    "reg": [
+      0,
+      3623354368,
+      0,
+      524288
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/user_contig_region",
+    "port_node": "user-contig-region",
+    "labels": "fv01_user_contig_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/qseecom_region",
+    "port_node": "qseecom-region",
+    "labels": "fv01_qseecom_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/non_secure_display_region",
+    "port_node": "non-secure-display-region",
+    "labels": "fv01_non_secure_display_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/qseecom_ta_region",
+    "port_node": "qseecom-ta-region",
+    "labels": "fv01_qseecom_ta_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/secure_display_region",
+    "port_node": "secure-display-region",
+    "labels": "fv01_secure_display_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/ramoops",
+    "port_node": "ramoops@a9000000",
+    "labels": "fv01_ramoops",
+    "reg": [
+      0,
+      2835349504,
+      0,
+      2097152
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/linux,cma",
+    "port_node": "linux,cma",
+    "labels": "fv01_linux_cma",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/mem_dump_region",
+    "port_node": "mem-dump-region",
+    "labels": "fv01_mem_dump_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/audio_cma_region",
+    "port_node": "audio-cma-region",
+    "labels": "fv01_audio_cma_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/splash_region",
+    "port_node": "splash-region@e1000000",
+    "labels": "fv01_splash_region",
+    "reg": [
+      0,
+      3774873600,
+      0,
+      36700160
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/dfps_data_memory",
+    "port_node": "dfps-data-memory@e3300000",
+    "labels": "fv01_dfps_data_memory",
+    "reg": [
+      0,
+      3811573760,
+      0,
+      1048576
+    ],
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/memshare_region",
+    "port_node": "memshare-region",
+    "labels": "fv01_memshare_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  },
+  {
+    "source_path": "/reserved-memory/cnss_wlan_region",
+    "port_node": "cnss-wlan-region",
+    "labels": "fv01_cnss_wlan_region",
+    "reg": null,
+    "note": "Preserved range/pool, not proof a consumer has been ported."
+  }
+]

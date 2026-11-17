@@ -1,0 +1,43 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Ephemeral debugging & scratch sandbox (always safe to purge)
+scratch/
+
+# Read-only vendor archives, ROMs, programmers & live partition backups
+resources/
+
+# Staged binary firmware blobs (scripts & SHA-256 manifests ARE tracked)
+firmware/staging/
+
+# Nested git working trees & vendor reference kernels
+kernel/linux-aidlux/
+kernel/vendor-ref/
+kernel/fv01-import-staging/net-pcie/tc956x-dkms/
+rootfs/common/userspace-src/fastrpc-public/
+
+# Golden release binary images (SHA256SUMS.txt & READMEs ARE tracked)
+release/**/*.img
+release/**/*.efi
+release/**/*.deb
+release/**/*.dtb
+release/**/*.tar.*
+release/**/*.zst
+release/**/*.bin
+
+# Prevent stray binary images or giant logs inside diagnostics/ & staging
+diagnostics/**/*.img
+diagnostics/**/*.dtb
+diagnostics/**/*.dtbo
+kernel/fv01-import-staging/**/*.dtb
+kernel/fv01-import-staging/**/*.dtbo
+diagnostics/**/*.bin
+diagnostics/**/*.binlog
+diagnostics/**/*.jsonl
+diagnostics/**/*.tar.*
+diagnostics/**/*.zst
+diagnostics/**/*.zip
+diagnostics/**/*.ko

@@ -1,0 +1,31 @@
+diff --git a/test/fastrpc_test.c b/test/fastrpc_test.c
+index a76e243..4f167cd 100644
+--- a/test/fastrpc_test.c
++++ b/test/fastrpc_test.c
+@@ -49,6 +49,7 @@ int main(int argc, char *argv[]) {
+     char dsp_lib_path[PATH_MAX];
+     char *current_ld_lib_path;
+     char *current_dsp_lib_path;
++    const char *test_filter;
+     DIR *dir;
+     struct dirent *entry;
+     char full_lib_path[PATH_MAX];
+@@ -60,6 +61,8 @@ int main(int argc, char *argv[]) {
+     int tests_failed = 0;
+     int tests_skipped = 0;
+ 
++    test_filter = getenv("FASTRPC_TEST_FILTER");
++
+     int opt;
+     while ((opt = getopt(argc, argv, "d:U:t:a:")) != -1) {
+         switch (opt) {
+@@ -120,7 +123,8 @@ int main(int argc, char *argv[]) {
+     }
+ 
+     while ((entry = readdir(dir)) != NULL) {
+-        if (entry->d_type == DT_REG && strstr(entry->d_name, ".so")) {
++        if (entry->d_type == DT_REG && strstr(entry->d_name, ".so") &&
++            (!test_filter || strstr(entry->d_name, test_filter))) {
+             snprintf(full_lib_path, sizeof(full_lib_path), "%s/%s", testlibdir, entry->d_name);
+ 
+             lib_handle = dlopen(full_lib_path, RTLD_LAZY);

@@ -1,0 +1,33 @@
+board_id: fv01
+vendor: AidLux / FAIOT
+models:
+  bare_board: A6490PF1
+  enclosure_box: A6490BF1
+soc:
+  part_number: QCS6490
+  codename: kodiak
+  upstream_dts_prefix: qcs6490
+  base_dtsi: kodiak.dtsi
+  msm_id: 0x1F1
+  gpu: Adreno 643 (a660)
+  npu_htp_arch: v68
+  video_codec_driver: qcom-venus
+boot:
+  format: android_legacy_v0
+  abl_kernel_load_addr: 0x83800000
+  abl_xpu_ceiling_addr: 0x86200000
+  max_uncompressed_image_mib: 45.5
+  max_primary_cmdline_bytes: 511
+  appended_dtb: true
+  canonical_dtb: qcom/qcs6490-aidlux-fv01.dtb
+uefi:
+  mu_silicium_pkg: Fv01Pkg
+  soc_dsc_inc: KodiakPkg/KodiakPkg.dsc.inc
+  framebuffer_base: 0xE1000000
+  framebuffer_mode: 1920x1080x32
+connection_defaults:
+  fastboot_serial: "fv01-dev"
+  fastboot_usb_vid_pid: "18D1:D00D"
+  uart_port: COM6
+  uart_baud: 115200
+  lan_hostname: fv01.local

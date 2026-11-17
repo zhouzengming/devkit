@@ -1,0 +1,9 @@
+[Defines]
+  DEC_SPECIFICATION              = 0x00010005
+  PACKAGE_NAME                   = fv01Pkg
+  PACKAGE_GUID                   = B41C79E2-6F8A-4D2B-9E3A-7F01A6490AF1
+  PACKAGE_VERSION                = 0.1
+
+[Guids]
+  gFv01PkgTokenSpaceGuid         = { 0xB41C79E2, 0x6F8A, 0x4D2B, { 0x9E, 0x3A, 0x7F, 0x01, 0xA6, 0x49, 0x0A, 0xF1 } }
+  gFv01RebootToFastbootFileGuid  = { 0x8A4F2B19, 0x6D31, 0x4E5C, { 0x9B, 0x22, 0x1F, 0x01, 0xFA, 0x57, 0xB0, 0x07 } }

@@ -1,0 +1,29 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Fv01PlatformBootOptionsLib
+  FILE_GUID                      = 3F71A210-8C4E-4B19-A722-6490B0070001
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformBootOptionsLib|DXE_DRIVER UEFI_APPLICATION
+
+[Sources]
+  Fv01PlatformBootOptions.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  QcomPkg/QcomPkg.dec
+  fv01Pkg/fv01.dec
+
+[LibraryClasses]
+  DebugLib
+  MemoryAllocationLib
+  PcdLib
+  UefiBootManagerLib
+
+[Guids]
+  gFv01RebootToFastbootFileGuid
+
+[FixedPcd]
+  gQcomPkgTokenSpaceGuid.PcdMassStorageFile

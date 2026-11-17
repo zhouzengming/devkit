@@ -1,0 +1,15 @@
+[Unit]
+Description=cDSP RPC daemon
+After=dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
+ConditionPathExists=|/dev/fastrpc-cdsp
+ConditionPathExists=|/dev/fastrpc-cdsp-secure
+
+[Service]
+Type=exec
+Environment=LD_LIBRARY_PATH=/data/fv01-build/fastrpc-stage/lib
+ExecStart=/data/fv01-build/fastrpc-stage/sbin/cdsprpcd
+Restart=on-failure
+RestartSec=5
+RestartForceExitStatus=SIGTERM
+# AEE_EITEMBUSY
+RestartPreventExitStatus=32

@@ -1,0 +1,268 @@
+--- a/tu_rmv.cc
++++ b/tu_rmv.cc
+@@ -163,17 +163,15 @@
+ 
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, device_memory),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_HEAP,
+-      .heap = {
+-         .alloc_flags = flags_info ? flags_info->flags : 0,
+-         .size = device_memory->bo->size,
+-         .alignment = 4096,
+-         .heap_index = VK_RMV_MEMORY_LOCATION_DEVICE,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, device_memory);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_HEAP;
++   token.heap.alloc_flags = flags_info ? flags_info->flags : 0;
++   token.heap.size = device_memory->bo->size;
++   token.heap.alignment = 4096;
++   token.heap.heap_index = VK_RMV_MEMORY_LOCATION_DEVICE;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -246,16 +244,14 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, buffer),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_BUFFER,
+-      .buffer = {
+-         .create_flags = buffer->vk.create_flags,
+-         .usage_flags = buffer->vk.usage,
+-         .size = buffer->vk.size,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, buffer);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_BUFFER;
++   token.buffer.create_flags = buffer->vk.create_flags;
++   token.buffer.usage_flags = buffer->vk.usage;
++   token.buffer.size = buffer->vk.size;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -290,34 +286,32 @@
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+    /* TODO: provide the image metadata information */
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, image),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_IMAGE,
+-      .image = {
+-         .create_flags = image->vk.create_flags,
+-         .usage_flags = image->vk.usage,
+-         .type = image->vk.image_type,
+-         .extent = image->vk.extent,
+-         .format = image->vk.format,
+-         .num_mips = image->vk.mip_levels,
+-         .num_slices = image->vk.array_layers,
+-         .tiling = image->vk.tiling,
+-         .log2_samples = util_logbase2(image->vk.samples),
+-         .log2_storage_samples = util_logbase2(image->vk.samples),
+-         /* any bound memory should have alignment of 4096 */
+-         .alignment_log2 = util_logbase2(4096),
+-         .metadata_alignment_log2 = 0,
+-         .image_alignment_log2 = util_logbase2(image->layout[0].base_align),
+-         .size = image->total_size,
+-         .metadata_size = 0,
+-         .metadata_header_size = 0,
+-         .metadata_offset = 0,
+-         .metadata_header_offset = 0,
+-         /* TODO: find a better way to determine if an image is presentable */
+-         .presentable = image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, image);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_IMAGE;
++   token.image.create_flags = image->vk.create_flags;
++   token.image.usage_flags = image->vk.usage;
++   token.image.type = image->vk.image_type;
++   token.image.extent = image->vk.extent;
++   token.image.format = image->vk.format;
++   token.image.num_mips = image->vk.mip_levels;
++   token.image.num_slices = image->vk.array_layers;
++   token.image.tiling = image->vk.tiling;
++   token.image.log2_samples = util_logbase2(image->vk.samples);
++   token.image.log2_storage_samples = util_logbase2(image->vk.samples);
++   /* any bound memory should have alignment of 4096 */
++   token.image.alignment_log2 = util_logbase2(4096);
++   token.image.metadata_alignment_log2 = 0;
++   token.image.image_alignment_log2 = util_logbase2(image->layout[0].base_align);
++   token.image.size = image->total_size;
++   token.image.metadata_size = 0;
++   token.image.metadata_header_size = 0;
++   token.image.metadata_offset = 0;
++   token.image.metadata_header_offset = 0;
++   /* TODO: find a better way to determine if an image is presentable */
++   token.image.presentable = image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -353,20 +347,18 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, bo),
+-      .is_driver_internal = true,
+-      .type = VK_RMV_RESOURCE_TYPE_COMMAND_ALLOCATOR,
+-      .command_buffer = {
+-         .preferred_domain = VK_RMV_KERNEL_MEMORY_DOMAIN_VRAM,
+-         .executable_size = size,
+-         .app_available_executable_size = size,
+-         .embedded_data_size = 0,
+-         .app_available_embedded_data_size = 0,
+-         .scratch_size = 0,
+-         .app_available_scratch_size = 0,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, bo);
++   token.is_driver_internal = true;
++   token.type = VK_RMV_RESOURCE_TYPE_COMMAND_ALLOCATOR;
++   token.command_buffer.preferred_domain = VK_RMV_KERNEL_MEMORY_DOMAIN_VRAM;
++   token.command_buffer.executable_size = size;
++   token.command_buffer.app_available_executable_size = size;
++   token.command_buffer.embedded_data_size = 0;
++   token.command_buffer.app_available_embedded_data_size = 0;
++   token.command_buffer.scratch_size = 0;
++   token.command_buffer.app_available_scratch_size = 0;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -396,15 +388,13 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, query_pool),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_QUERY_HEAP,
+-      .query_pool = {
+-         .type = query_pool->vk.query_type,
+-         .has_cpu_access = true,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, query_pool);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_QUERY_HEAP;
++   token.query_pool.type = query_pool->vk.query_type;
++   token.query_pool.has_cpu_access = true;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -430,16 +420,14 @@
+ 
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, descriptor_pool),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_DESCRIPTOR_POOL,
+-      .descriptor_pool = {
+-         .max_sets = create_info->maxSets,
+-         .pool_size_count = create_info->poolSizeCount,
+-         .pool_sizes = pool_sizes,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, descriptor_pool);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_DESCRIPTOR_POOL;
++   token.descriptor_pool.max_sets = create_info->maxSets;
++   token.descriptor_pool.pool_size_count = create_info->poolSizeCount;
++   token.descriptor_pool.pool_sizes = pool_sizes;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -458,18 +446,17 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, pipeline),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_PIPELINE,
+-      .pipeline = {
+-         .is_internal = false,
+-         /* TODO: provide pipeline hash data when available. */
+-         .hash_lo = 0, .hash_hi = 0,
+-         .shader_stages = pipeline->active_stages,
+-         .is_ngg = false,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, pipeline);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_PIPELINE;
++   token.pipeline.is_internal = false;
++   /* TODO: provide pipeline hash data when available. */
++   token.pipeline.hash_lo = 0;
++   token.pipeline.hash_hi = 0;
++   token.pipeline.shader_stages = pipeline->active_stages;
++   token.pipeline.is_ngg = false;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -502,14 +489,12 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, event),
+-      .is_driver_internal = false,
+-      .type = VK_RMV_RESOURCE_TYPE_GPU_EVENT,
+-      .event = {
+-         .flags = create_info->flags,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, event);
++   token.is_driver_internal = false;
++   token.type = VK_RMV_RESOURCE_TYPE_GPU_EVENT;
++   token.event.flags = create_info->flags;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 
+@@ -526,14 +511,12 @@
+ {
+    simple_mtx_lock(&device->vk.memory_trace_data.token_mtx);
+ 
+-   struct vk_rmv_resource_create_token token = {
+-      .resource_id = tu_rmv_get_resource_id_locked(device, bo),
+-      .is_driver_internal = true,
+-      .type = VK_RMV_RESOURCE_TYPE_MISC_INTERNAL,
+-      .misc_internal = {
+-         .type = VK_RMV_MISC_INTERNAL_TYPE_PADDING,
+-      },
+-   };
++// FV01 GCC11: initialize RMV union members with field assignments.
++   struct vk_rmv_resource_create_token token = {};
++   token.resource_id = tu_rmv_get_resource_id_locked(device, bo);
++   token.is_driver_internal = true;
++   token.type = VK_RMV_RESOURCE_TYPE_MISC_INTERNAL;
++   token.misc_internal.type = VK_RMV_MISC_INTERNAL_TYPE_PADDING;
+    vk_rmv_emit_token(&device->vk.memory_trace_data,
+                      VK_RMV_TOKEN_TYPE_RESOURCE_CREATE, &token);
+ 

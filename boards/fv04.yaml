@@ -1,0 +1,27 @@
+board_id: fv04
+vendor: AidLux / FAIOT
+models:
+  bare_board: A8550PF1
+  enclosure_box: A8550BF1
+soc:
+  part_number: QCS8550
+  codename: kalama
+  upstream_dts_prefix: qcs8550
+  base_dtsi: sm8550.dtsi
+  gpu: Adreno 740 (a740)
+  npu_htp_arch: v73
+  video_codec_driver: qcom-iris
+boot:
+  format: android_gki_v4_vendor_boot
+  factory_kernel_baseline: 5.15.148-qki-consolidate-android13
+  uses_vendor_boot: true
+  uses_dtbo_partition: true
+  canonical_dtb: qcom/qcs8550-aidlux-fv04.dtb
+uefi:
+  mu_silicium_pkg: Fv04Pkg
+  soc_dsc_inc: KailuaPkg/KailuaPkg.dsc.inc
+connection_defaults:
+  fastboot_serial: ""  # Fill on first fastboot inspection
+  fastboot_usb_vid_pid: "18D1:D00D"
+  uart_port: ""        # Fill when UART adapter connected
+  uart_baud: 115200
