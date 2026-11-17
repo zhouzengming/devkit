@@ -1,22 +1,63 @@
-# DevKit Workspace Rules for AI Agents
+# AGENTS.md — DevKit 工作区规范与存放准则
 
-在本工作区开展 `fv01`（QCS6490）或 `fv04`（QCS8550）内核、UEFI、固件与 Rootfs 开发调试时，必须严格遵守以下规范：
+本文件定义 AI Agent 在 `DevKit` 工作区开展 `fv01`（QCS6490）与 `fv04`（QCS8550）开发、调试与文档整理时必须遵守的**目录存放逻辑、架构约束、实机安全红线与环境规程**。工作区提示词规则文件仅保留本 `AGENTS.md`（请勿新建重复的 `AGENT.md` 或 `CLAUDE.md`）。
 
-## 1. 实机安全红线（最高优先级）
-1. **默认仅限临时引导**：验证新内核或新 UEFI 镜像时，**严禁未经用户明确指令执行 `fastboot flash`**（包括 `boot`、`vendor_boot`、`dtbo`、`xbl`、`abl`、`super` 等任何分区），全程仅使用非破坏性的 `fastboot boot <img_path>`。
-2. **底层改造前置备份**：在对任何一块开发板执行首次底层持久化变更前，必须核实 `resources/<board>/recovery/` 下已存在该设备完整的 GPT 分区表与关键分区原始备份，并制定分步回退计划；严禁设计依赖频繁手动短接进入 9008 EDL 的方案。
-3. **跨板隔离校验**：执行 `adb`、`fastboot`、SSH 或串口操作前，必须核对 `boards/<board>.yaml` 中的设备序列号、IP 与串口号，严禁将 `fv01` 与 `fv04` 的镜像或 Firehose programmer 混用。
+---
 
-## 2. 目录与代码卫生铁律
-1. **临时产物强制归入 `scratch/<board>/`**：
-   - 日常二分排障生成的候选镜像（`boot-test-*.img`、临时 `.dtb`/`.ko`）→ `scratch/<board>/images/`
-   - 后台监控串口的原始流日志与单次调试输出 → `scratch/<board>/logs/`
-   - 一次性寄存器探测、反汇编或实验脚本 → `scratch/<board>/probes/`
-   - **严禁在工作区根目录、`kernel/` 或 `diagnostics/` 中散落临时脚本和大体积测试镜像**。阶段任务完成后，主动清理或提示清理 `scratch/<board>/` 以释放宿主机磁盘空间。
-2. **主线内核纯净原则（`kernel/linux-aidlux/`）**：
-   - 严格遵循主线 Linux `arch/arm64` 多平台维护规范：使用符号化 `#include` 设备树、`arch/arm64/configs/*.config` 配置片段与树内标准 Kbuild，不在内核 Git 树中硬编码宿主机/板端本地绝对路径（如 `CONFIG_EXTRA_FIRMWARE_DIR`）或提交闭源固件二进制。
-   - **机制与策略分离**：LED 默认亮度、风扇自定义温控策略、Swap/MGLRU 参数、USB ConfigFS 守护等用户态策略一律放入 `rootfs/board-packages/<board>/`，不硬编码进内核驱动。
-3. **唯一真源收敛**：
-   - 子系统调通验收后，必须及时将有效源码/补丁合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`，黄金镜像归入 `release/<board>/`（更新 `SHA256SUMS.txt`），精简验收报告归入 `diagnostics/<board>/reports/`；`diagnostics/` 内不得留存孤本源码或二进制 `.img`。
-4. **Python 与构建环境隔离**：
-   - Windows 侧统一使用 `.\.venv\Scripts\python.exe`；WSL2 侧使用独立隔离工作目录与虚拟环境，严禁 `sudo pip` 或修改系统全局环境，构建完成后及时清理大型中间编译目录。
+## 1. 目录存放逻辑与文件路由表
+
+任何新建、提取或生成的文件，必须严格按以下职责归位，**严禁在工作区根目录散落脚本、日志或镜像**：
+
+| 目录 | 准入内容（放什么） | 禁入红线（严禁放什么） | Git 策略 |
+| :--- | :--- | :--- | :---: |
+| `boards/` | `<board>.yaml` 板级连接与打包参数；`docs/<board>/` 跨阶段架构总结与移植指南 | 临时调试记录、源码、二进制文件 | 追踪 |
+| `kernel/` | `linux-aidlux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img` | 顶层忽略子仓工作树 |
+| `firmware/` | `scripts/`（固件提取、`pil-squasher`、`board-2.bin` 与 DXE 修补脚本）、`topology-src/`、`manifests/`（SHA-256 清单）；加工产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪脚本与清单，忽略 `staging/` |
+| `uefi/` | `Platforms/AidLux/{AidLuxCommonPkg,Fv01Pkg,Fv04Pkg}` 源码与 ACPI ASL；`esp-grub/` 菜单模板；`scripts/` 构建辅助脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制（应由 `firmware/staging/` 提供）、成品 `.img` | 追踪源码与配置 |
+| `rootfs/` | `common/`（Ubuntu ARM64 镜像构建流、`fastrpc-public` 等开源用户态构建脚本/补丁）；`board-packages/<board>/`（`systemd`、`udev`、sysctl 等板级运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪脚本、补丁与配置 |
+| `tools/` | 跨板可复用的定型宿主机工具：`bootimg/` 封装器、`audit/` 逆向审计、`target/` 串口与硬件冒烟测试（须通过参数或 `boards/*.yaml` 解耦板型，禁止硬编码单板路径/序列号） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
+| `release/<board>/` | 经实机验证通过的里程碑**黄金镜像**（`boot.img`、`vendor_boot.img`、`uefi.img`、`*.deb`、ESP 成品）及配套 `SHA256SUMS.txt` | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 仅追踪 `SHA256SUMS.txt` 与说明，忽略二进制 |
+| `resources/` | `shared/` 公共源码包与文档；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 全量忽略 |
+| `diagnostics/<board>/` | `baseline/`（原厂 FDT、分区/硬件基线 JSON/MD）、`reports/`（里程碑 `VERIFICATION_REPORT.md`）、`logs/`（验收通过的关键 `dmesg` 等精简文本日志） | **严禁存放任何 `.img` / `.dtb` / `.ko` / `.binlog` 大文件**，严禁在此留存未合入主工程域的孤本源码 | 追踪纯文本与 JSON |
+| `scratch/<board>/` | **一切日常临时产物**：`probes/`（一次性探测小程序/脚本）、`logs/`（后台串口原始流日志）、`images/`（二分试错候选 `.img`/`.dtb`/`.ko`） | 不可再生的唯一源码或备份（调通后必须立即迁出晋升） | 全量忽略（随时可清空） |
+
+### 文件流转四步闭环
+1. **排障期**：所有临时代码、实时串口流日志、二分试错镜像一律写入 `scratch/<board>/`。
+2. **收敛期**：验证通过后，立即将驱动/DTS/配置合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`；通用脚本脱敏后晋升至 `tools/`。
+3. **归档期**：黄金镜像拷入 `release/<board>/` 并更新 `SHA256SUMS.txt`；精简验收报告写入 `diagnostics/<board>/reports/`。
+4. **清理期**：子任务收尾后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
+
+---
+
+## 2. 四大工程域代码与架构规范
+
+1. **主线内核维护准则（`kernel/linux-aidlux/`）**：
+   - 严格遵循主线 Linux `arch/arm64` Multiplatform 单仓多板规范：`fv01`（`kodiak.dtsi`）与 `fv04`（`sm8550.dtsi`）共处同一主线分支，共享底板修复提交。
+   - **设备树**：必须使用基于主线 `.dtsi` 的符号化 `#include` 与 `&label` 引用（同源底板共性节点抽入 `aidlux-fv-common.dtsi`），禁止新增 `dtc` 反编译的裸十六进制 `phandle` 扁平大文件。
+   - **配置与构建**：使用 `arch/arm64/configs/` 下的 Kbuild 配置片段（`aidlux_common.config` + `fv01.config` / `fv04.config` / `uefi.config`），所有树外驱动转正入树配齐 `Kconfig`/`Makefile`；严禁在内核仓库中提交闭源固件或硬编码本地 `CONFIG_EXTRA_FIRMWARE_DIR` 绝对路径。
+   - **Windows 文件系统防呆**：若在 Windows NTFS 下直接检出完整 Linux 内核工作树，克隆/解压前必须先对空目录开启大小写敏感（`fsutil.exe file setCaseSensitiveInfo <dir> enable`）并设置 `core.symlinks=true`。
+2. **机制与策略分离（Kernel vs Rootfs）**：
+   - 内核只暴露标准硬件机制（LED sysfs、PWM cooling device、NVMe/Swap、USB ConfigFS）；诸如开机绿灯默认亮度、自定义温控阈值、Swap 优先级/`sysctl`、ADB/USB 守护等板级运行策略，一律放入 `rootfs/board-packages/<board>/`。
+
+---
+
+## 3. 实机安全红线与硬件调试规程
+
+1. **禁止擅自刷写分区（最高红线）**：
+   - 测试任何新内核或新 UEFI 镜像时，**默认仅允许使用 `fastboot boot <img_path>` 临时启动**。未经用户当次明确指令，**严禁执行 `fastboot flash`、`dd` 写分区或 EDL 烧录**。
+2. **持久化改造前置备份与免 9008 原则**：
+   - 在首次对任一开发板执行底层持久化变更前，必须核实 `resources/<board>/recovery/` 已存在该设备完整的 GPT 与关键分区原始备份，并先给出含完整回退路径的分步计划；方案设计应具备软件自愈/回退能力，避免依赖手动短接进入 9008 模式。
+3. **跨板隔离核验**：
+   - 执行 `fastboot`、`adb`、SSH 或串口指令前，先核对 `boards/<board>.yaml` 中的设备序列号、端口与镜像格式（FV01 为 Legacy `v0`，FV04 为 GKI `v4 + vendor_boot`），严禁跨板混用镜像或 Firehose programmer。
+4. **调试通道与测试效率**：
+   - 开发板系统在线时，优先使用 **SSH 或 ADB** 进行交互、传输和长耗时编译；**串口**主要用于 Bootloader 交互、崩溃现场与早期启动捕获。
+   - 后台监控串口时，将原始流静默写入 `scratch/<board>/logs/`，不要持续刷屏终端占用宿主机资源。
+   - 测试同一交换芯片（DSA `swp*`）下的等效物理网口时，仅抽测单个代表性网口即可，避免无意义的重复遍历测试。
+
+---
+
+## 4. 构建环境与 Git 卫生
+
+- **编译环境优先级**：开发板在线时优先在板端原生 `aarch64` 环境编译依赖与测试程序；板端不便或编译 UEFI 时，使用宿主机 WSL2 内的独立隔离目录（如 `/var/tmp/devkit-work/`）与独立 Python `venv`，严禁修改 WSL 全局系统环境，构建完产物回拷后立即清理 `Build/` 等大型中间目录。
+- **宿主机 Python 隔离**：Windows 侧所有脚本一律使用 `.\.venv\Scripts\python.exe` 执行，新增依赖同步更新至 `requirements.txt`，严禁污染宿主机全局 Python。
+- **换行符规范**：顶层与子项目 Git 仓库保持 `core.autocrlf=false`，确保同步至开发板或 WSL 的 `.sh`、`.patch`、`.dts`、`grub.cfg` 严格维持 `LF` 换行。
