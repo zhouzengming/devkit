@@ -1,0 +1,36 @@
+diff --git a/core/pta/qcom/pas/platform/kodiak/lpass.c b/core/pta/qcom/pas/platform/kodiak/lpass.c
+index d12f436..ded2db1 100644
+--- a/core/pta/qcom/pas/platform/kodiak/lpass.c
++++ b/core/pta/qcom/pas/platform/kodiak/lpass.c
+@@ -16,7 +16,7 @@
+ 
+ static const struct fw_rsc_devmem lpass_mem_res[] = {
+ 	{ .name = "efuse", .flags = IOMMU_READ,
+-		.da = 0x00786000, .pa = 0x00786000, .len = 0x00020000, },
++		.da = 0x00780000, .pa = 0x00780000, .len = 0x00026000, },
+ 	{ .name = "rng", .flags = IOMMU_READ | IOMMU_WRITE,
+ 		.da = 0x010d4000, .pa = 0x010d4000, .len = 0x00001000, },
+ 	{ .name = "mailbox", .flags = IOMMU_READ | IOMMU_WRITE,
+@@ -33,8 +33,20 @@ static const struct fw_rsc_devmem lpass_mem_res[] = {
+ 		.da = 0x00100000, .pa = 0x00100000, .len = 0x001F0000, },
+ 	{ .name = "cmd_db", .flags = IOMMU_READ | IOMMU_WRITE,
+ 		.da = 0x80860000, .pa = 0x80860000, .len = 0x00020000, },
+-	{ .name = "i2c", .flags = IOMMU_READ | IOMMU_WRITE,
+-		.da = 0x00a80000, .pa = 0x00a80000, .len = 0x00004000, },
++	{ .name = "qup0", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x00980000, .pa = 0x00980000, .len = 0x00020000, },
++	{ .name = "qup1", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x00a80000, .pa = 0x00a80000, .len = 0x00020000, },
++	{ .name = "usb_eud", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x088e0000, .pa = 0x088e0000, .len = 0x00010000, },
++	{ .name = "ddr_reg", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x09080000, .pa = 0x09080000, .len = 0x00001000, },
++	{ .name = "llcc0", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x09200000, .pa = 0x09200000, .len = 0x00058000, },
++	{ .name = "llcc1", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x09280000, .pa = 0x09280000, .len = 0x00058000, },
++	{ .name = "llcc_bdcast", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x09600000, .pa = 0x09600000, .len = 0x00058000, },
+ 	{ .name = "pinctrl", .flags = IOMMU_READ | IOMMU_WRITE,
+ 		.da = 0x0f100000, .pa = 0x0f100000, .len = 0x00300000, },
+ };
