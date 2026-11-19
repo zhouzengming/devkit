@@ -1,15 +1,18 @@
 [Unit]
-Description=aDSP RPC daemon
+Description=Qualcomm aDSP FastRPC Daemon
 After=dev-fastrpc\x2dadsp.device dev-fastrpc\x2dadsp\x2dsecure.device
 ConditionPathExists=|/dev/fastrpc-adsp
 ConditionPathExists=|/dev/fastrpc-adsp-secure
 
 [Service]
 Type=exec
-Environment=LD_LIBRARY_PATH=/data/fv01-build/fastrpc-stage/lib
-ExecStart=/data/fv01-build/fastrpc-stage/sbin/adsprpcd
+Environment=LD_LIBRARY_PATH=/usr/local/lib:/data/fv01-build/fastrpc-stage/lib
+ExecStart=/bin/sh -c 'if [ -x /usr/local/sbin/adsprpcd ]; then exec /usr/local/sbin/adsprpcd; else exec /data/fv01-build/fastrpc-stage/sbin/adsprpcd; fi'
 Restart=on-failure
 RestartSec=5
 RestartForceExitStatus=SIGTERM
 # AEE_EITEMBUSY
 RestartPreventExitStatus=32
+
+[Install]
+WantedBy=multi-user.target

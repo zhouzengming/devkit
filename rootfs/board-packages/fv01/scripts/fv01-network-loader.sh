@@ -15,7 +15,7 @@ fi
 
 if [ -f "$MODDIR/modules.dep" ] && grep -q "tc956x_pcie_eth" "$MODDIR/modules.dep"; then
     if [ ! -d /sys/bus/platform/drivers/fv01-pcie-power ] && [ ! -d /sys/module/fv01_pcie_power ]; then
-        modprobe fv01_pcie_power
+        modprobe fv01_pcie_power 2>/dev/null || insmod /data/fv01-build/network-dsa-v23-20261108/fv01_pcie_power.ko
     fi
 
     for attempt in $(seq 1 60); do

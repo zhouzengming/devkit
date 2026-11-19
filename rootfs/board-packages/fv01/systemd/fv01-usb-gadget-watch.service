@@ -1,0 +1,14 @@
+[Unit]
+Description=FV01 Type-C USB Gadget UDC Binder & Role-Switch Watcher
+After=fv01-usb-gadget-setup.service adbd.service
+Requires=fv01-usb-gadget-setup.service
+Wants=adbd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fv01-usb-gadget-watch.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

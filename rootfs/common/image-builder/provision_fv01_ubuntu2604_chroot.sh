@@ -1,0 +1,362 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Provision Ubuntu 26.04 LTS (resolute) Official GNOME Wayland Rootfs for FV01 (QCS6490)
+# Expects target rootfs mounted at $TARGET_ROOT (default: /mnt/nvme2604) and board-packages
+# staged at $STAGE_DIR (default: /tmp/fv01-rootfs-stage).
+set -euo pipefail
+umask 0022
+
+TARGET_ROOT="${TARGET_ROOT:-/mnt/nvme2604}"
+STAGE_DIR="${STAGE_DIR:-/tmp/fv01-rootfs-stage}"
+ROOT_UUID="${ROOT_UUID:-b9d1d9d9-51eb-4672-97ae-ec84ffcada54}"
+SWAP_UUID="${SWAP_UUID:-b631e1d4-3053-4049-9c39-8a8b95c782de}"
+
+echo "[1/8] Preparing chroot mounts and policy-rc.d..."
+mountpoint -q "$TARGET_ROOT"
+mountpoint -q "$TARGET_ROOT/dev"     || mount --bind /dev "$TARGET_ROOT/dev"
+mountpoint -q "$TARGET_ROOT/dev/pts" || mount --bind /dev/pts "$TARGET_ROOT/dev/pts"
+mountpoint -q "$TARGET_ROOT/proc"    || mount -t proc proc "$TARGET_ROOT/proc"
+mountpoint -q "$TARGET_ROOT/sys"     || mount -t sysfs sys "$TARGET_ROOT/sys"
+mountpoint -q "$TARGET_ROOT/run"     || mount -t tmpfs -o mode=0755 tmpfs "$TARGET_ROOT/run"
+
+mkdir -p "$TARGET_ROOT/run/systemd/resolve"
+cat > "$TARGET_ROOT/run/systemd/resolve/stub-resolv.conf" << 'EOF'
+nameserver 223.5.5.5
+nameserver 114.114.114.114
+EOF
+ln -snf ../run/systemd/resolve/stub-resolv.conf "$TARGET_ROOT/etc/resolv.conf"
+
+cat > "$TARGET_ROOT/usr/sbin/policy-rc.d" << 'EOF'
+#!/bin/sh
+exit 101
+EOF
+chmod 0755 "$TARGET_ROOT/usr/sbin/policy-rc.d"
+
+echo "[2/8] Installing Ubuntu 26.04 GNOME Wayland & FV01 hardware packages..."
+mkdir -p "$TARGET_ROOT/etc/apt/preferences.d"
+cat > "$TARGET_ROOT/etc/apt/preferences.d/nosnap.pref" << 'EOF'
+# Pure native .deb Ubuntu GNOME Wayland desktop on mainline ARM64 kernel
+Package: snapd
+Pin: release a=*
+Pin-Priority: -10
+EOF
+chroot "$TARGET_ROOT" dpkg --purge --force-all snapd 2>/dev/null || true
+
+# Defer file capability xattrs if host build kernel lacks CONFIG_EXT4_FS_SECURITY,
+# then replay them automatically on first boot into v19+ (CONFIG_EXT4_FS_SECURITY=y).
+if [ ! -f "$TARGET_ROOT/etc/fv01-firstboot-setcaps.sh" ]; then
+    cat > "$TARGET_ROOT/etc/fv01-firstboot-setcaps.sh" << 'EOF'
+#!/bin/sh
+set -e
+EOF
+    chmod 0755 "$TARGET_ROOT/etc/fv01-firstboot-setcaps.sh"
+fi
+if [ -x "$TARGET_ROOT/usr/sbin/setcap" ] && [ ! -e "$TARGET_ROOT/usr/sbin/setcap.distrib" ]; then
+    chroot "$TARGET_ROOT" dpkg-divert --local --rename --add /usr/sbin/setcap
+    cat > "$TARGET_ROOT/usr/sbin/setcap" << 'EOF'
+#!/bin/bash
+if /usr/sbin/setcap.distrib "$@" 2>/dev/null; then
+    exit 0
+fi
+printf '/usr/sbin/setcap' >> /etc/fv01-firstboot-setcaps.sh
+for arg in "$@"; do
+    printf ' %q' "$arg" >> /etc/fv01-firstboot-setcaps.sh
+done
+printf ' || true\n' >> /etc/fv01-firstboot-setcaps.sh
+exit 0
+EOF
+    chmod 0755 "$TARGET_ROOT/usr/sbin/setcap"
+fi
+
+chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive dpkg --configure -a
+chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    systemd systemd-sysv systemd-timesyncd systemd-resolved dbus udev kmod acl \
+    sudo locales tzdata ca-certificates dconf-cli \
+    iproute2 iputils-ping net-tools ethtool iw wireless-regdb wpasupplicant \
+    network-manager openssh-server dnsmasq-base adbd curl wget rsync \
+    protection-domain-mapper qrtr-tools \
+    bluez rfkill alsa-utils alsa-ucm-conf pipewire pipewire-alsa pipewire-pulse \
+    wireplumber libspa-0.2-bluetooth \
+    parted gdisk e2fsprogs dosfstools btrfs-progs nvme-cli pciutils usbutils \
+    i2c-tools gpiod lm-sensors util-linux psmisc file lsof htop vim git python3 \
+    build-essential autoconf automake libtool pkg-config libyaml-dev libbsd-dev \
+    ubuntu-desktop-minimal gdm3 gnome-shell fonts-noto-cjk \
+    mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri \
+    mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils
+
+rm -f "$TARGET_ROOT/usr/sbin/policy-rc.d"
+if [ -e "$TARGET_ROOT/usr/sbin/setcap.distrib" ]; then
+    rm -f "$TARGET_ROOT/usr/sbin/setcap"
+    chroot "$TARGET_ROOT" dpkg-divert --local --rename --remove /usr/sbin/setcap
+fi
+chroot "$TARGET_ROOT" apt-get clean
+
+echo "[3/8] Configuring locale, timezone, hostname, /etc/hosts, and /etc/fstab..."
+echo "fv01-ubuntu" > "$TARGET_ROOT/etc/hostname"
+cat > "$TARGET_ROOT/etc/hosts" << 'EOF'
+127.0.0.1       localhost
+127.0.1.1       fv01-ubuntu
+::1             localhost ip6-localhost ip6-loopback
+ff02::1         ip6-allnodes
+ff02::2         ip6-allrouters
+EOF
+
+chroot "$TARGET_ROOT" locale-gen en_US.UTF-8 zh_CN.UTF-8
+cat > "$TARGET_ROOT/etc/default/locale" << 'EOF'
+LANG=en_US.UTF-8
+EOF
+ln -snf /usr/share/zoneinfo/Asia/Shanghai "$TARGET_ROOT/etc/localtime"
+echo "Asia/Shanghai" > "$TARGET_ROOT/etc/timezone"
+
+mkdir -p "$TARGET_ROOT/dsp"
+cat > "$TARGET_ROOT/etc/fstab" << EOF
+# FV01 Ubuntu 26.04 LTS (NVMe Phase-1 Trial)
+UUID=${ROOT_UUID}  /     ext4  defaults,noatime,errors=remount-ro  0  1
+UUID=${SWAP_UUID}  none  swap  sw,pri=100                          0  0
+/dev/disk/by-partlabel/dsp_a  /dsp  ext4  ro,nofail,x-systemd.device-timeout=5s  0  2
+EOF
+
+echo "[4/8] Creating user ubuntu, migrating credentials/SSH keys & saved Wi-Fi profiles..."
+chroot "$TARGET_ROOT" /bin/sh -c 'getent group fastrpc >/dev/null || groupadd -r fastrpc'
+chroot "$TARGET_ROOT" /bin/sh -c 'id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ubuntu'
+for grp in adm sudo video render audio plugdev netdev input fastrpc; do
+    if chroot "$TARGET_ROOT" getent group "$grp" >/dev/null 2>&1; then
+        chroot "$TARGET_ROOT" usermod -aG "$grp" ubuntu
+    fi
+done
+
+USER_HASH="$(awk -F: '$1=="ubuntu"{print $2}' /etc/shadow)"
+if [ -n "$USER_HASH" ] && [ "$USER_HASH" != "!" ] && [ "$USER_HASH" != "*" ]; then
+    awk -F: -v OFS=: -v h="$USER_HASH" '$1=="ubuntu"{$2=h} {print}' "$TARGET_ROOT/etc/shadow" > "$TARGET_ROOT/etc/shadow.tmp"
+    chmod 0640 "$TARGET_ROOT/etc/shadow.tmp"
+    chown root:shadow "$TARGET_ROOT/etc/shadow.tmp"
+    mv "$TARGET_ROOT/etc/shadow.tmp" "$TARGET_ROOT/etc/shadow"
+fi
+
+if [ -d /home/ubuntu/.ssh ]; then
+    mkdir -p "$TARGET_ROOT/home/ubuntu/.ssh"
+    cp -a /home/ubuntu/.ssh/. "$TARGET_ROOT/home/ubuntu/.ssh/"
+    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.ssh
+    chmod 0700 "$TARGET_ROOT/home/ubuntu/.ssh"
+    [ ! -f "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys" ] || chmod 0600 "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys"
+fi
+mkdir -p "$TARGET_ROOT/home/ubuntu/.config"
+echo "yes" > "$TARGET_ROOT/home/ubuntu/.config/gnome-initial-setup-done"
+chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
+
+mkdir -p "$TARGET_ROOT/etc/sudoers.d"
+cat > "$TARGET_ROOT/etc/sudoers.d/90-fv01-ubuntu" << 'EOF'
+ubuntu ALL=(ALL) NOPASSWD:ALL
+EOF
+chmod 0440 "$TARGET_ROOT/etc/sudoers.d/90-fv01-ubuntu"
+
+mkdir -p "$TARGET_ROOT/etc/NetworkManager/system-connections"
+for nmf in /etc/NetworkManager/system-connections/*.nmconnection; do
+    [ -f "$nmf" ] || continue
+    cp -f "$nmf" "$TARGET_ROOT/etc/NetworkManager/system-connections/"
+done
+chmod 0600 "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
+chown root:root "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
+
+# Ensure NetworkManager manages Ethernet and Wi-Fi on Ubuntu Desktop
+mkdir -p "$TARGET_ROOT/etc/netplan"
+rm -f "$TARGET_ROOT/etc/netplan/"*.yaml
+cat > "$TARGET_ROOT/etc/netplan/01-network-manager-all.yaml" << 'EOF'
+network:
+  version: 2
+  renderer: NetworkManager
+EOF
+chmod 0600 "$TARGET_ROOT/etc/netplan/01-network-manager-all.yaml"
+
+echo "[5/8] Populating Qualcomm/FV01 firmware into /lib/firmware..."
+mkdir -p "$TARGET_ROOT/lib/firmware/qcom"
+for fw_item in /lib/firmware/*; do
+    [ -e "$fw_item" ] || continue
+    base="$(basename "$fw_item")"
+    [ "$base" = ".debug" ] && continue
+    if [ ! -e "$TARGET_ROOT/lib/firmware/$base" ]; then
+        cp -a "$fw_item" "$TARGET_ROOT/lib/firmware/$base"
+    fi
+done
+for gfw in a660_sqe.fw a660_gmu.bin a660_zap.mdt a660_zap.b00 a660_zap.b01 a660_zap.b02 a660_zap.elf; do
+    if [ -e "$TARGET_ROOT/lib/firmware/$gfw" ] && [ ! -e "$TARGET_ROOT/lib/firmware/qcom/$gfw" ]; then
+        cp -a "$TARGET_ROOT/lib/firmware/$gfw" "$TARGET_ROOT/lib/firmware/qcom/$gfw"
+    fi
+done
+
+echo "[6/8] Building Qualcomm public FastRPC (adsprpcd, cdsprpcd, libcdsprpc) natively in chroot..."
+rm -rf "$TARGET_ROOT/tmp/fastrpc-build"
+mkdir -p "$TARGET_ROOT/tmp/fastrpc-build"
+cp -a "$STAGE_DIR/userspace-src/fastrpc-public" "$TARGET_ROOT/tmp/fastrpc-build/fastrpc-public"
+cp -f "$STAGE_DIR/userspace-src/fastrpc-public-local.patch" "$TARGET_ROOT/tmp/fastrpc-build/"
+cp -f "$STAGE_DIR/userspace-src/patch_fastrpc_listener_shutdown.py" "$TARGET_ROOT/tmp/fastrpc-build/"
+
+chroot "$TARGET_ROOT" /bin/bash -c '
+set -euo pipefail
+umask 0022
+find /tmp/fastrpc-build -path "*/.git" -prune -o -type f -exec sed -i "s/\r$//" {} +
+cd /tmp/fastrpc-build/fastrpc-public
+mkdir -p m4
+git apply --check ../fastrpc-public-local.patch 2>/dev/null && git apply ../fastrpc-public-local.patch || true
+python3 ../patch_fastrpc_listener_shutdown.py .
+autoreconf -fi
+./configure --prefix=/usr/local
+make -j"$(nproc)"
+make install
+echo "/usr/local/lib" > /etc/ld.so.conf.d/fastrpc-local.conf
+ldconfig
+'
+rm -rf "$TARGET_ROOT/tmp/fastrpc-build"
+
+echo "[7/8] Installing FV01 board-packages, USB NCM+ADB composite gadget, and GNOME Wayland policies..."
+install -d "$TARGET_ROOT/etc/modprobe.d" "$TARGET_ROOT/etc/modules-load.d" \
+           "$TARGET_ROOT/etc/udev/rules.d" "$TARGET_ROOT/etc/sysctl.d" \
+           "$TARGET_ROOT/etc/systemd/system" "$TARGET_ROOT/etc/systemd/logind.conf.d" \
+           "$TARGET_ROOT/usr/lib/systemd/system-sleep" \
+           "$TARGET_ROOT/etc/NetworkManager/conf.d" "$TARGET_ROOT/usr/local/sbin" \
+           "$TARGET_ROOT/etc/dconf/profile" "$TARGET_ROOT/etc/dconf/db/local.d"
+
+install -m 0755 "$STAGE_DIR/fv01/systemd/system-sleep/fv01-adbd-resume" \
+    "$TARGET_ROOT/usr/lib/systemd/system-sleep/fv01-adbd-resume"
+
+install -m 0644 "$STAGE_DIR/fv01/modprobe.d/"*.conf "$TARGET_ROOT/etc/modprobe.d/"
+install -m 0644 "$STAGE_DIR/fv01/modules-load.d/"*.conf "$TARGET_ROOT/etc/modules-load.d/"
+install -m 0644 "$STAGE_DIR/fv01/udev/60-fastrpc.rules" "$TARGET_ROOT/etc/udev/rules.d/60-fastrpc.rules"
+install -m 0644 "$STAGE_DIR/fv01/udev/90-fv01-ufs-boot-luns.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-ufs-boot-luns.rules"
+install -m 0644 "$STAGE_DIR/overlay-base/sysctl.d/90-qcom-fv.conf" "$TARGET_ROOT/etc/sysctl.d/90-qcom-fv.conf"
+install -m 0644 "$STAGE_DIR/fv01/NetworkManager/conf.d/90-fv01-unmanaged.conf" "$TARGET_ROOT/etc/NetworkManager/conf.d/90-fv01-unmanaged.conf"
+install -m 0644 "$STAGE_DIR/fv01/systemd/logind.conf.d/fv01-powerkey.conf" "$TARGET_ROOT/etc/systemd/logind.conf.d/fv01-powerkey.conf"
+
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
+install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
+
+for unit in fv01-network-loader.service fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service adsprpcd.service cdsprpcd.service; do
+    install -m 0644 "$STAGE_DIR/fv01/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
+done
+
+cat > "$TARGET_ROOT/etc/systemd/system/fv01-firstboot-setcaps.service" << 'EOF'
+[Unit]
+Description=Apply Deferred File Capabilities on First Boot (EXT4_FS_SECURITY)
+ConditionPathExists=/etc/fv01-firstboot-setcaps.sh
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/etc/fv01-firstboot-setcaps.sh && rm -f /etc/fv01-firstboot-setcaps.sh'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Override Ubuntu adbd.service so fv01-usb-gadget-setup.service owns ConfigFS g1 (NCM + ADB)
+# instead of adbd-usb-gadget overwriting g1 with ADB-only descriptors/serial.
+rm -rf "$TARGET_ROOT/etc/systemd/system/adbd.service.d"
+ADBD_BIN="/usr/lib/android-sdk/platform-tools/adbd"
+if [ ! -x "$TARGET_ROOT$ADBD_BIN" ]; then
+    ADBD_BIN="$(chroot "$TARGET_ROOT" which adbd || echo /usr/bin/adbd)"
+fi
+cat > "$TARGET_ROOT/etc/systemd/system/adbd.service" << EOF
+[Unit]
+Description=Android Debug Bridge Daemon (FV01 FunctionFS Composite NCM+ADB)
+After=fv01-usb-gadget-setup.service
+Requires=fv01-usb-gadget-setup.service
+ConditionPathExists=/dev/usb-ffs/adb
+
+[Service]
+Type=notify
+ExecStart=${ADBD_BIN}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 "$TARGET_ROOT/etc/systemd/system/adbd.service"
+
+# Configure GDM3 Wayland auto-login for ubuntu and prevent idle suspend / blanking on devboard
+if [ -f "$TARGET_ROOT/etc/gdm3/custom.conf" ]; then
+    cat > "$TARGET_ROOT/etc/gdm3/custom.conf" << 'EOF'
+[daemon]
+WaylandEnable=true
+AutomaticLoginEnable=true
+AutomaticLogin=ubuntu
+
+[security]
+
+[xdmcp]
+
+[chooser]
+
+[debug]
+EOF
+fi
+
+cat > "$TARGET_ROOT/etc/dconf/profile/user" << 'EOF'
+user-db:user
+system-db:local
+EOF
+cat > "$TARGET_ROOT/etc/dconf/db/local.d/00-fv01-power" << 'EOF'
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+power-button-action='nothing'
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+EOF
+chroot "$TARGET_ROOT" dconf update
+
+# Install dedicated FV01 ALSA UCM2 profile (WCD9385 3.5mm Headphones/Headset + VA DMIC)
+install -d "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01" \
+           "$TARGET_ROOT/usr/share/alsa/ucm2/conf.d/sm8250"
+install -m 0644 "$STAGE_DIR/fv01/ucm2/Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
+    "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf"
+install -m 0644 "$STAGE_DIR/fv01/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf" \
+    "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf"
+ln -snf "../../Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
+    "$TARGET_ROOT/usr/share/alsa/ucm2/conf.d/sm8250/QCS6490-FV01.conf"
+
+echo "[8/8] Enabling systemd services & graphical.target..."
+mkdir -p "$TARGET_ROOT/var/lib/systemd/timesync"
+touch "$TARGET_ROOT/var/lib/systemd/timesync/clock"
+chroot "$TARGET_ROOT" chown -R systemd-timesync:systemd-timesync /var/lib/systemd/timesync 2>/dev/null || true
+if ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+    cp -f /etc/ssh/ssh_host_*_key "$TARGET_ROOT/etc/ssh/"
+    cp -f /etc/ssh/ssh_host_*_key.pub "$TARGET_ROOT/etc/ssh/"
+    chmod 0600 "$TARGET_ROOT/etc/ssh/"ssh_host_*_key
+    chmod 0644 "$TARGET_ROOT/etc/ssh/"ssh_host_*_key.pub
+    chown root:root "$TARGET_ROOT/etc/ssh/"ssh_host_*_key*
+else
+    chroot "$TARGET_ROOT" ssh-keygen -A
+fi
+
+chroot "$TARGET_ROOT" systemctl set-default graphical.target
+chroot "$TARGET_ROOT" systemctl enable \
+    NetworkManager.service \
+    wpa_supplicant.service \
+    systemd-timesyncd.service \
+    systemd-resolved.service \
+    bluetooth.service \
+    fv01-network-loader.service \
+    fv01-usb-gadget-setup.service \
+    adbd.service \
+    fv01-usb-gadget-watch.service \
+    fv01-usb-ncm-dhcp.service \
+    fv01-firstboot-setcaps.service
+
+chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
+chroot "$TARGET_ROOT" systemctl disable ModemManager.service pd-mapper.service 2>/dev/null || true
+
+if chroot "$TARGET_ROOT" systemctl list-unit-files qrtr-ns.service >/dev/null 2>&1; then
+    chroot "$TARGET_ROOT" systemctl enable qrtr-ns.service || true
+fi
+
+ln -snf ../run/systemd/resolve/stub-resolv.conf "$TARGET_ROOT/etc/resolv.conf"
+sync
+echo "PROVISION_UBUNTU2604_OK"

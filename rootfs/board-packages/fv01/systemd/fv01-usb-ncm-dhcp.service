@@ -1,0 +1,13 @@
+[Unit]
+Description=FV01 USB-NCM (usb0) On-Link DHCP Server (No Default Route / No DNS Hijack)
+After=fv01-usb-gadget-setup.service network-pre.target
+Requires=fv01-usb-gadget-setup.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --bind-dynamic --interface=usb0 --except-interface=lo --port=0 --dhcp-range=172.16.42.10,172.16.42.50,255.255.255.0,12h --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/var/lib/misc/dnsmasq.usb0.leases --pid-file=/run/dnsmasq-usb0.pid
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

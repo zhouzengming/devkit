@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# FV01 Type-C USB ConfigFS Composite Gadget: CDC-NCM (usb0) + FunctionFS ADB (ffs.adb)
+set -eu
+
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p "$G"
+
+if [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
+    printf '\n' > "$G/UDC" 2>/dev/null || true
+    sleep 0.5
+fi
+
+# Linux Foundation Multifunction Composite Gadget (IAD: 0xEF / 0x02 / 0x01)
+echo 0x1d6b > "$G/idVendor"
+echo 0x0104 > "$G/idProduct"
+echo 0x0210 > "$G/bcdUSB"
+echo 0x0100 > "$G/bcdDevice"
+echo 0xEF   > "$G/bDeviceClass"
+echo 0x02   > "$G/bDeviceSubClass"
+echo 0x01   > "$G/bDeviceProtocol"
+
+if [ -w "$G/max_speed" ]; then
+    echo super-speed > "$G/max_speed" 2>/dev/null || true
+fi
+
+mkdir -p "$G/strings/0x409"
+SERIAL="fv01-dev"
+if [ -r /proc/cmdline ]; then
+    for tok in $(cat /proc/cmdline); do
+        case "$tok" in
+            androidboot.serialno=*) SERIAL="${tok#androidboot.serialno=}" ;;
+        esac
+    done
+fi
+echo "AidLux / FAIOT" > "$G/strings/0x409/manufacturer"
+echo "FV01 QCS6490 Ubuntu (NCM+ADB)" > "$G/strings/0x409/product"
+echo "$SERIAL" > "$G/strings/0x409/serialnumber"
+
+mkdir -p "$G/configs/c.1/strings/0x409"
+echo "CDC-NCM + ADB" > "$G/configs/c.1/strings/0x409/configuration"
+echo 500 > "$G/configs/c.1/MaxPower"
+
+mkdir -p "$G/functions/ncm.usb0"
+# Deterministic locally-administered MACs prevent duplicate host adapter profiles across reboots
+if [ ! -L "$G/configs/c.1/f1" ]; then
+    echo "02:64:90:4a:70:01" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+    echo "02:64:90:4a:70:02" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
+fi
+
+mkdir -p "$G/functions/ffs.adb"
+
+rm -f "$G/configs/c.1/f1" "$G/configs/c.1/f2"
+ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/f1"
+ln -s "$G/functions/ffs.adb"  "$G/configs/c.1/f2"
+
+mkdir -p /dev/usb-ffs/adb
+mountpoint -q /dev/usb-ffs/adb || mount -t functionfs adb /dev/usb-ffs/adb
+
+if [ -d /sys/class/net/usb0 ]; then
+    ip addr replace 172.16.42.1/24 dev usb0 || true
+    ip link set dev usb0 up || true
+fi
+mkdir -p /var/lib/misc
+sync
