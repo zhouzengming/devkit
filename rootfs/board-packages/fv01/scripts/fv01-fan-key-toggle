@@ -8,12 +8,13 @@ FV01 Simultaneous Volume+ & Volume- Fan Off / Auto Thermal Toggle Service & CLI.
   * "pmic_resin" -> KEY_VOLUMEDOWN (114)
   (Power key "pmic_pwrkey" is intentionally untouched.)
 - Off state:
-  * Sets `cpu1-thermal` mode -> `disabled`
-  * Sets `fv01-fan` cooling `cur_state` -> `0`
-  * Sets `/sys/devices/platform/faiot-fan/fan/fan_power` -> `0` (0% PWM + cuts GPIO82 power)
+  * Keeps `cpu1-thermal` mode -> `enabled` (prevents Qualcomm `tsens` v2.8 level-IRQ
+    storm on `IRQ 119` / `cpu0` and preserves `90C/95C/110C` CPU thermal protection;
+    `drivers/hwmon/fv01-fan.c` keeps `fan_power` independent of `cooling_state`)
+  * Sets `/sys/devices/platform/faiot-fan/fan/fan_power` -> `0` (cuts GPIO82 power -> 0 RPM)
 - Auto state:
+  * Ensures `cpu1-thermal` mode -> `enabled` (`step_wise` automatic thermal control)
   * Sets `/sys/devices/platform/faiot-fan/fan/fan_power` -> `1`
-  * Sets `cpu1-thermal` mode -> `enabled` (`step_wise` automatic thermal control)
 - Persists `auto` or `off` atomically in `/var/lib/fv01-fan/state` and restores on boot.
 - Subcommands: `status`, `off`, `auto`, `toggle`, `daemon` (default).
 """
@@ -104,13 +105,18 @@ def apply_fan_mode(mode: str, persist: bool = True) -> None:
     cdev = find_fan_cooling_dev()
     fan_power_path = os.path.join(FAN_SYSFS_DIR, "fan_power")
 
+    # Always keep cpu1-thermal enabled: disabling a Qualcomm TSENS v2.8 zone
+    # freezes its armed hardware trip window while thermal_zone_device_update()
+    # early-returns, causing a level-triggered IRQ 119 storm on cpu0 ("CPU 1")
+    # and disabling 90C/95C/110C CPU thermal protection. fv01-fan.c keeps GPIO82
+    # fan_power strictly independent of thermal cooling_state (including resume).
+    if read_text(os.path.join(tz, "mode")) != "enabled":
+        write_text(os.path.join(tz, "mode"), "enabled")
+
     if mode == "off":
-        write_text(os.path.join(tz, "mode"), "disabled")
-        write_text(os.path.join(cdev, "cur_state"), "0")
         write_text(fan_power_path, "0")
     else:
         write_text(fan_power_path, "1")
-        write_text(os.path.join(tz, "mode"), "enabled")
 
     if persist:
         save_state_atomic(mode)
@@ -121,10 +127,8 @@ def apply_fan_mode(mode: str, persist: bool = True) -> None:
 
 
 def get_effective_mode() -> str:
-    tz = find_fan_thermal_zone()
     fan_power = read_text(os.path.join(FAN_SYSFS_DIR, "fan_power"), "1")
-    tz_mode = read_text(os.path.join(tz, "mode"), "enabled")
-    if fan_power == "0" or tz_mode == "disabled":
+    if fan_power == "0":
         return "off"
     return "auto"
 
