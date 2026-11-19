@@ -9,7 +9,7 @@ umask 0022
 TARGET_ROOT="${TARGET_ROOT:-/mnt/nvme2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv01-rootfs-stage}"
 ROOT_UUID="${ROOT_UUID:-b9d1d9d9-51eb-4672-97ae-ec84ffcada54}"
-SWAP_UUID="${SWAP_UUID:-b631e1d4-3053-4049-9c39-8a8b95c782de}"
+SWAP_SPEC="${SWAP_SPEC:-LABEL=fv01-optane}"
 
 echo "[1/8] Preparing chroot mounts and policy-rc.d..."
 mountpoint -q "$TARGET_ROOT"
@@ -111,11 +111,13 @@ echo "Asia/Shanghai" > "$TARGET_ROOT/etc/timezone"
 
 mkdir -p "$TARGET_ROOT/dsp"
 cat > "$TARGET_ROOT/etc/fstab" << EOF
-# FV01 Ubuntu 26.04 LTS (NVMe Phase-1 Trial)
+# FV01 Ubuntu 26.04 LTS
 UUID=${ROOT_UUID}  /     ext4  defaults,noatime,errors=remount-ro  0  1
-UUID=${SWAP_UUID}  none  swap  sw,pri=100                          0  0
 /dev/disk/by-partlabel/dsp_a  /dsp  ext4  ro,nofail,x-systemd.device-timeout=5s  0  2
 EOF
+if [ -n "$SWAP_SPEC" ] && [ "$SWAP_SPEC" != "none" ]; then
+    printf '%s  none  swap  sw,pri=100,discard=once,nofail,x-systemd.device-timeout=5s  0  0\n' "$SWAP_SPEC" >> "$TARGET_ROOT/etc/fstab"
+fi
 
 echo "[4/8] Creating user ubuntu, migrating credentials/SSH keys & saved Wi-Fi profiles..."
 chroot "$TARGET_ROOT" /bin/sh -c 'getent group fastrpc >/dev/null || groupadd -r fastrpc'
@@ -170,12 +172,15 @@ EOF
 chmod 0600 "$TARGET_ROOT/etc/netplan/01-network-manager-all.yaml"
 
 echo "[5/8] Populating Qualcomm/FV01 firmware into /lib/firmware..."
-mkdir -p "$TARGET_ROOT/lib/firmware/qcom"
+mkdir -p "$TARGET_ROOT/lib/firmware/qcom/fv01" "$TARGET_ROOT/lib/firmware/qcom/vpu-2.0"
 for fw_item in /lib/firmware/*; do
     [ -e "$fw_item" ] || continue
     base="$(basename "$fw_item")"
     [ "$base" = ".debug" ] && continue
-    if [ ! -e "$TARGET_ROOT/lib/firmware/$base" ]; then
+    if [ -d "$fw_item" ]; then
+        mkdir -p "$TARGET_ROOT/lib/firmware/$base"
+        cp -a "$fw_item/." "$TARGET_ROOT/lib/firmware/$base/"
+    elif [ ! -e "$TARGET_ROOT/lib/firmware/$base" ]; then
         cp -a "$fw_item" "$TARGET_ROOT/lib/firmware/$base"
     fi
 done
@@ -184,6 +189,12 @@ for gfw in a660_sqe.fw a660_gmu.bin a660_zap.mdt a660_zap.b00 a660_zap.b01 a660_
         cp -a "$TARGET_ROOT/lib/firmware/$gfw" "$TARGET_ROOT/lib/firmware/qcom/$gfw"
     fi
 done
+if [ -e "$TARGET_ROOT/lib/firmware/a660_zap.elf" ] && [ ! -e "$TARGET_ROOT/lib/firmware/qcom/fv01/a660_zap.elf" ]; then
+    cp -a "$TARGET_ROOT/lib/firmware/a660_zap.elf" "$TARGET_ROOT/lib/firmware/qcom/fv01/a660_zap.elf"
+fi
+if [ -e "$TARGET_ROOT/lib/firmware/K2026090.mem" ] && [ ! -e "$TARGET_ROOT/lib/firmware/renesas_usb_fw.mem" ]; then
+    cp -a "$TARGET_ROOT/lib/firmware/K2026090.mem" "$TARGET_ROOT/lib/firmware/renesas_usb_fw.mem"
+fi
 
 echo "[6/8] Building Qualcomm public FastRPC (adsprpcd, cdsprpcd, libcdsprpc) natively in chroot..."
 rm -rf "$TARGET_ROOT/tmp/fastrpc-build"

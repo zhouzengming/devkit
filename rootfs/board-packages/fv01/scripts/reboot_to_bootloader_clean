@@ -1,29 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Reboot FV01 cleanly into Qualcomm ABL Fastboot mode via PMK8350 PON/SDAM0 reason byte
+# Reboot FV01 cleanly into Qualcomm ABL Fastboot mode via Linux qcom-pon reboot-mode driver
 set -eu
 
-SDAM_NVMEM=""
-for cand in \
-    /sys/bus/nvmem/devices/*sdam*7000*/nvmem \
-    /sys/bus/nvmem/devices/*nvram*7000*/nvmem \
-    /sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*7000*/nvmem/*/nvmem \
-    /sys/devices/platform/soc/c440000.spmi/spmi-0/0-00/*7000*/nvmem/*/nvmem
-do
-    if [ -w "$cand" ]; then
-        SDAM_NVMEM="$cand"
-        break
-    fi
-done
-
-if [ -n "$SDAM_NVMEM" ]; then
-    # Offset 0x48 (72) = 0x02 signals ABL to enter fastboot on warm reboot
-    printf '\x02' | dd of="$SDAM_NVMEM" bs=1 seek=72 count=1 conv=notrunc 2>/dev/null
-    echo "Wrote fastboot reason 0x02 to $SDAM_NVMEM+0x48"
-    sync
-    exec systemctl reboot
-else
-    echo "SDAM0 nvmem not found; falling back to systemctl reboot bootloader" >&2
-    sync
-    exec systemctl --reboot-argument=bootloader reboot
-fi
+sync
+exec systemctl --no-block reboot bootloader
