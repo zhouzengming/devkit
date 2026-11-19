@@ -1,0 +1,13 @@
+[Unit]
+Description=Bind Renesas uPD720201 PCIe USB 3.0 Host Controller After Rootfs Mount
+DefaultDependencies=no
+After=systemd-remount-fs.service local-fs.target
+Before=sysinit.target gdm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "if [ -d /sys/bus/pci/devices/0001:04:00.0 ] && [ ! -e /sys/bus/pci/devices/0001:04:00.0/driver ]; then printf 0001:04:00.0 > /sys/bus/pci/drivers/xhci-pci-renesas/bind; fi"
+
+[Install]
+WantedBy=sysinit.target

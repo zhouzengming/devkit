@@ -226,6 +226,7 @@ install -d "$TARGET_ROOT/etc/modprobe.d" "$TARGET_ROOT/etc/modules-load.d" \
            "$TARGET_ROOT/etc/systemd/system" "$TARGET_ROOT/etc/systemd/logind.conf.d" \
            "$TARGET_ROOT/usr/lib/systemd/system-sleep" \
            "$TARGET_ROOT/etc/NetworkManager/conf.d" "$TARGET_ROOT/usr/local/sbin" \
+           "$TARGET_ROOT/usr/local/bin" "$TARGET_ROOT/var/lib/fv01-fan" \
            "$TARGET_ROOT/etc/dconf/profile" "$TARGET_ROOT/etc/dconf/db/local.d"
 
 install -m 0755 "$STAGE_DIR/fv01/systemd/system-sleep/fv01-adbd-resume" \
@@ -243,8 +244,18 @@ install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/u
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-fan-key-toggle" "$TARGET_ROOT/usr/local/sbin/fv01-fan-key-toggle"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-lscpu-wrapper.py" "$TARGET_ROOT/usr/local/bin/lscpu"
 
-for unit in fv01-network-loader.service fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service adsprpcd.service cdsprpcd.service; do
+if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
+    install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
+    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/ubuntu/.config/monitors.xml"
+    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
+    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
+    chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
+fi
+
+for unit in fv01-network-loader.service fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service fv01-renesas-usb3.service fv01-fan-key-toggle.service adsprpcd.service cdsprpcd.service; do
     install -m 0644 "$STAGE_DIR/fv01/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
 done
 
@@ -359,6 +370,8 @@ chroot "$TARGET_ROOT" systemctl enable \
     adbd.service \
     fv01-usb-gadget-watch.service \
     fv01-usb-ncm-dhcp.service \
+    fv01-renesas-usb3.service \
+    fv01-fan-key-toggle.service \
     fv01-firstboot-setcaps.service
 
 chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
