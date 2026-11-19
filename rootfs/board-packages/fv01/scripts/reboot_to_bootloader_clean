@@ -4,4 +4,4 @@
 set -eu
 
 sync
-exec systemctl --no-block reboot bootloader
+exec systemctl --no-block --reboot-argument=bootloader reboot
