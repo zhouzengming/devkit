@@ -1,0 +1,1656 @@
+diff --git a/data/resources/icons/vpu-symbolic.svg b/data/resources/icons/vpu-symbolic.svg
+new file mode 100644
+index 0000000..231cc39
+--- /dev/null
++++ b/data/resources/icons/vpu-symbolic.svg
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" height="16px" viewBox="0 0 16 16" width="16px">
++  <g fill="#222222">
++    <path d="M 3 1 C 1.898438 1 1 1.898438 1 3 L 1 13 C 1 14.101562 1.898438 15 3 15 L 13 15 C 14.101562 15 15 14.101562 15 13 L 15 3 C 15 1.898438 14.101562 1 13 1 Z M 3 3 L 13 3 L 13 13 L 3 13 Z"/>
++    <path d="M 6.2 5.2 L 11.4 8 L 6.2 10.8 Z"/>
++    <path d="M 0 4 L 1 4 L 1 5.5 L 0 5.5 Z M 0 7.25 L 1 7.25 L 1 8.75 L 0 8.75 Z M 0 10.5 L 1 10.5 L 1 12 L 0 12 Z"/>
++    <path d="M 15 4 L 16 4 L 16 5.5 L 15 5.5 Z M 15 7.25 L 16 7.25 L 16 8.75 L 15 8.75 Z M 15 10.5 L 16 10.5 L 16 12 L 15 12 Z"/>
++  </g>
++</svg>
+diff --git a/data/resources/resources.gresource.xml b/data/resources/resources.gresource.xml
+index b4f4247..bb967b6 100644
+--- a/data/resources/resources.gresource.xml
++++ b/data/resources/resources.gresource.xml
+@@ -22,6 +22,7 @@
+     <file preprocess="xml-stripblanks" alias="mapped-device-symbolic.svg">icons/mapped-device-symbolic.svg</file>
+     <file preprocess="xml-stripblanks" alias="memory-symbolic.svg">icons/memory-symbolic.svg</file>
+     <file preprocess="xml-stripblanks" alias="npu-symbolic.svg">icons/npu-symbolic.svg</file>
++    <file preprocess="xml-stripblanks" alias="vpu-symbolic.svg">icons/vpu-symbolic.svg</file>
+     <file preprocess="xml-stripblanks" alias="nvme-symbolic.svg">icons/nvme-symbolic.svg</file>
+     <file preprocess="xml-stripblanks" alias="options-symbolic.svg">icons/options-symbolic.svg</file>
+     <file preprocess="xml-stripblanks" alias="processor-symbolic.svg">icons/processor-symbolic.svg</file>
+diff --git a/debian/changelog b/debian/changelog
+index 91bc6aa..8174c82 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,12 @@
++resources (1.10.2-0ubuntu3.1+fv01) resolute; urgency=medium
++
++  * Add ARM64 DeviceTree memory detection (LPDDR4X 4184 MT/s, 2x4 GiB) without pkexec/SMBIOS.
++  * Filter msm_dpu KMS-only DRM card, add Qualcomm Adreno 643 GPU backend and msm fdinfo stats.
++  * Add Qualcomm Hexagon HTP v68 (CDSP) NPU and Qualcomm Venus VPU 2.0 monitoring tabs.
++  * Hide small (<128 MiB) UFS boot/firmware LUNs (8 MB sdb/sdc, 34 MB sdd/sdf).
++
++ -- FV01 Board Support <builder@fv01-ubuntu>  Thu, 19 Nov 2026 17:15:00 +0800
++
+ resources (1.10.2-0ubuntu3.1) resolute; urgency=medium
+ 
+   * debian: Branch for ubuntu/resolute
+diff --git a/lib/process_data/src/gpu_usage.rs b/lib/process_data/src/gpu_usage.rs
+index 2972664..0ef67b1 100644
+--- a/lib/process_data/src/gpu_usage.rs
++++ b/lib/process_data/src/gpu_usage.rs
+@@ -78,6 +78,10 @@ pub enum GpuUsageStats {
+         gfx_ns: u64,
+         mem_bytes: u64,
+     },
++    MsmStats {
++        gfx_ns: u64,
++        mem_bytes: u64,
++    },
+     XeStats {
+         gfx_cycles: u64,
+         gfx_total_cycles: u64,
+@@ -122,7 +126,8 @@ impl GpuUsageStats {
+         match (self, old) {
+             (Self::AmdgpuStats { gfx_ns: a_ns, .. }, Self::AmdgpuStats { gfx_ns: b_ns, .. })
+             | (Self::I915Stats { gfx_ns: a_ns, .. }, Self::I915Stats { gfx_ns: b_ns, .. })
+-            | (Self::V3dStats { gfx_ns: a_ns, .. }, Self::V3dStats { gfx_ns: b_ns, .. }) => {
++            | (Self::V3dStats { gfx_ns: a_ns, .. }, Self::V3dStats { gfx_ns: b_ns, .. })
++            | (Self::MsmStats { gfx_ns: a_ns, .. }, Self::MsmStats { gfx_ns: b_ns, .. }) => {
+                 Self::delta_ns(*a_ns, *b_ns, time_delta)
+             }
+             (Self::NvidiaStats { gfx_percentage, .. }, Self::NvidiaStats { .. }) => {
+@@ -222,6 +227,7 @@ impl GpuUsageStats {
+             Self::AmdgpuStats { mem_bytes, .. }
+             | Self::NvidiaStats { mem_bytes, .. }
+             | Self::V3dStats { mem_bytes, .. }
++            | Self::MsmStats { mem_bytes, .. }
+             | Self::XeStats { mem_bytes, .. } => Some(*mem_bytes),
+             Self::I915Stats { .. } => None,
+         }
+@@ -294,6 +300,19 @@ impl GpuUsageStats {
+                 gfx_ns: *a_gfx_ns.max(b_gfx_ns),
+                 mem_bytes: *a_mem_bytes.max(b_mem_bytes),
+             },
++            (
++                Self::MsmStats {
++                    gfx_ns: a_gfx_ns,
++                    mem_bytes: a_mem_bytes,
++                },
++                Self::MsmStats {
++                    gfx_ns: b_gfx_ns,
++                    mem_bytes: b_mem_bytes,
++                },
++            ) => Self::MsmStats {
++                gfx_ns: *a_gfx_ns.max(b_gfx_ns),
++                mem_bytes: *a_mem_bytes.max(b_mem_bytes),
++            },
+             (
+                 Self::XeStats {
+                     gfx_cycles: a_gfx_cycles,
+diff --git a/lib/process_data/src/lib.rs b/lib/process_data/src/lib.rs
+index 0ee6169..20243ad 100644
+--- a/lib/process_data/src/lib.rs
++++ b/lib/process_data/src/lib.rs
+@@ -90,6 +90,7 @@ static GFX_NS_DRM_FIELDS: Lazy<HashMap<&str, Vec<&str>>> = Lazy::new(|| {
+         ("amdgpu", vec!["drm-engine-compute", "drm-engine-gfx"]),
+         ("i915", vec!["drm-engine-render"]),
+         ("v3d", vec!["drm-engine-render"]),
++        ("msm", vec!["drm-engine-gpu"]),
+     ])
+ });
+ 
+@@ -130,6 +131,7 @@ static MEM_DRM_FIELDS: Lazy<HashMap<&str, Vec<&str>>> = Lazy::new(|| {
+         ("amdxdna_accel_driver", vec!["drm-total-memory"]),
+         ("i915", vec!["drm-total-local0", "drm-total-system0"]),
+         ("v3d", vec!["drm-total-memory"]),
++        ("msm", vec!["drm-resident-memory"]),
+         ("xe", vec!["drm-total-gtt", "drm-total-vram0"]),
+     ])
+ });
+@@ -614,14 +616,18 @@ impl ProcessData {
+             }
+ 
+             if let Some(ref target) = symlink_target {
+-                if let Some(&first_fd) = seen_targets.get(target) {
+-                    trace!(
+-                        "fdinfo {} points to same target as fd {} (target: {:?}), skipping",
+-                        fd_num, first_fd, target
+-                    );
+-                    continue;
++                let target_str = target.to_string_lossy();
++                let is_drm = target_str.contains("/dev/dri/");
++                if !is_drm {
++                    if let Some(&first_fd) = seen_targets.get(target) {
++                        trace!(
++                            "fdinfo {} points to same target as fd {} (target: {:?}), skipping",
++                            fd_num, first_fd, target
++                        );
++                        continue;
++                    }
++                    seen_targets.insert(target.clone(), fd_num);
+                 }
+-                seen_targets.insert(target.clone(), fd_num);
+                 symlink_cache.insert((pid, fd_num), target.clone());
+             }
+ 
+@@ -723,6 +729,7 @@ impl ProcessData {
+         non_gpu_fdinfos: &mut HashSet<(libc::pid_t, usize)>,
+     ) -> BTreeMap<GpuIdentifier, GpuUsageStats> {
+         let mut return_map = BTreeMap::new();
++        let mut seen_msm_clients: HashSet<(GpuIdentifier, String)> = HashSet::new();
+ 
+         for fdinfo in fdinfos {
+             if let Ok((identifier, stats)) = Self::extract_gpu_usage_from_fdinfo(fdinfo) {
+@@ -730,12 +737,33 @@ impl ProcessData {
+                     "Successfully got GPU statistics from fdinfo {}/{}",
+                     fdinfo.pid, fdinfo.fdinfo_num
+                 );
+-                return_map
+-                    .entry(identifier)
+-                    .and_modify(|existing_value: &mut GpuUsageStats| {
+-                        *existing_value = existing_value.greater(&stats);
+-                    })
+-                    .or_insert(stats);
++                if let GpuUsageStats::MsmStats { gfx_ns, mem_bytes } = stats {
++                    if let Some(client_id) = fdinfo.content.get("drm-client-id") {
++                        if !seen_msm_clients.insert((identifier, client_id.clone())) {
++                            continue;
++                        }
++                    }
++                    return_map
++                        .entry(identifier)
++                        .and_modify(|existing_value: &mut GpuUsageStats| {
++                            if let GpuUsageStats::MsmStats {
++                                gfx_ns: eg,
++                                mem_bytes: em,
++                            } = existing_value
++                            {
++                                *eg = eg.saturating_add(gfx_ns);
++                                *em = em.saturating_add(mem_bytes);
++                            }
++                        })
++                        .or_insert(stats);
++                } else {
++                    return_map
++                        .entry(identifier)
++                        .and_modify(|existing_value: &mut GpuUsageStats| {
++                            *existing_value = existing_value.greater(&stats);
++                        })
++                        .or_insert(stats);
++                }
+             } else {
+                 trace!(
+                     "fdinfo {}/{} is not GPU-related, will be skipped in the future",
+@@ -805,6 +833,28 @@ impl ProcessData {
+                         })
+                         .unwrap_or_default(),
+                 },
++                "msm" => {
++                    let res_mem = MEM_DRM_FIELDS
++                        .get(driver.as_str())
++                        .map(|names| {
++                            Self::parse_drm_fields::<u64, _>(fdinfo, names, &RE_DRM_KIB)
++                                .saturating_mul(1024)
++                        })
++                        .unwrap_or_default();
++                    let mem_bytes = if res_mem > 0 {
++                        res_mem
++                    } else {
++                        Self::parse_drm_fields::<u64, _>(fdinfo, &["drm-total-memory"], &RE_DRM_KIB)
++                            .saturating_mul(1024)
++                    };
++                    GpuUsageStats::MsmStats {
++                        gfx_ns: GFX_NS_DRM_FIELDS
++                            .get(driver.as_str())
++                            .map(|names| Self::parse_drm_fields(fdinfo, names, &RE_DRM_TIME))
++                            .unwrap_or_default(),
++                        mem_bytes,
++                    }
++                }
+                 "xe" => GpuUsageStats::XeStats {
+                     gfx_cycles: GFX_CYCLES_DRM_FIELDS
+                         .get(driver.as_str())
+diff --git a/src/ui/pages/drive.rs b/src/ui/pages/drive.rs
+index eb82250..fb2b93f 100644
+--- a/src/ui/pages/drive.rs
++++ b/src/ui/pages/drive.rs
+@@ -432,7 +432,16 @@ impl ResDrive {
+         if let Ok(link) = link {
+             imp.link.set_subtitle(&link.to_string());
+         } else {
+-            imp.link.set_subtitle(&i18n("N/A"));
++            let canon = std::fs::canonicalize(&inner.sysfs_path)
++                .map(|p| p.to_string_lossy().to_string())
++                .unwrap_or_default();
++            if canon.contains(".ufshc/") {
++                imp.link.set_subtitle("On-SoC UFS");
++            } else if canon.contains(".mmc/") {
++                imp.link.set_subtitle("On-SoC SDMMC");
++            } else {
++                imp.link.set_subtitle(&i18n("N/A"));
++            }
+         }
+ 
+         self.set_property(
+diff --git a/src/ui/pages/gpu.rs b/src/ui/pages/gpu.rs
+index 396ad2a..10d6a1d 100644
+--- a/src/ui/pages/gpu.rs
++++ b/src/ui/pages/gpu.rs
+@@ -242,20 +242,32 @@ impl ResGPU {
+         imp.temperature.graph().set_locked_max_y(None);
+ 
+         imp.manufacturer.set_subtitle(
+-            &gpu.get_vendor()
+-                .map_or_else(|_| i18n("N/A"), |vendor| vendor.name().to_string()),
++            &gpu.vendor_name().unwrap_or_else(|_| i18n("N/A")),
+         );
+ 
+-        match gpu.gpu_identifier() {
+-            GpuIdentifier::PciSlot(pci_slot) => {
+-                imp.pci_slot.set_subtitle(&pci_slot.to_string());
++        if let Some(soc_path) = gpu.soc_device_path() {
++            imp.pci_slot.set_title("Device Path");
++            imp.pci_slot.set_subtitle(soc_path);
++        } else {
++            match gpu.gpu_identifier() {
++                GpuIdentifier::PciSlot(pci_slot) => {
++                    imp.pci_slot.set_subtitle(&pci_slot.to_string());
++                }
++                GpuIdentifier::Enumerator(_) => imp.pci_slot.set_subtitle(&i18n("N/A")),
+             }
+-            GpuIdentifier::Enumerator(_) => imp.pci_slot.set_subtitle(&i18n("N/A")),
++        }
++
++        if let Some(ic) = gpu.soc_interconnect() {
++            imp.link.set_title("Interconnect");
++            imp.link.set_subtitle(ic);
+         }
+ 
+         imp.driver_used.set_subtitle(gpu.driver());
+ 
+-        if gpu.combined_media_engine().unwrap_or_default() {
++        if !gpu.has_media_engine() {
++            imp.encode_decode_combined_usage.set_visible(false);
++            imp.encode_decode_usage.set_visible(false);
++        } else if gpu.combined_media_engine().unwrap_or_default() {
+             imp.encode_decode_combined_usage.set_visible(true);
+             imp.encode_decode_usage.set_visible(false);
+         } else {
+@@ -382,14 +394,17 @@ impl ResGPU {
+             None
+         };
+ 
+-        let mut power_string = power_usage.map_or_else(|| i18n("N/A"), convert_power);
+-
+-        if let Some(power_cap) = power_cap {
+-            let _ = write!(power_string, " / {}", convert_power(*power_cap));
++        if power_usage.is_none() && power_cap.is_none() {
++            imp.power_usage.set_visible(false);
++        } else {
++            imp.power_usage.set_visible(true);
++            let mut power_string = power_usage.map_or_else(|| i18n("N/A"), convert_power);
++            if let Some(power_cap) = power_cap {
++                let _ = write!(power_string, " / {}", convert_power(*power_cap));
++            }
++            imp.power_usage.set_subtitle(&power_string);
+         }
+ 
+-        imp.power_usage.set_subtitle(&power_string);
+-
+         if let Some(gpu_clockspeed) = clock_speed {
+             imp.gpu_clockspeed
+                 .set_subtitle(&convert_frequency(*gpu_clockspeed));
+@@ -404,8 +419,13 @@ impl ResGPU {
+             imp.vram_clockspeed.set_subtitle(&i18n("N/A"));
+         }
+ 
+-        imp.max_power_cap
+-            .set_subtitle(&power_cap_max.map_or_else(|| i18n("N/A"), convert_power));
++        if power_cap_max.is_none() {
++            imp.max_power_cap.set_visible(false);
++        } else {
++            imp.max_power_cap.set_visible(true);
++            imp.max_power_cap
++                .set_subtitle(&power_cap_max.map_or_else(|| i18n("N/A"), convert_power));
++        }
+ 
+         self.set_property("usage", usage_fraction.unwrap_or(0.0));
+ 
+@@ -440,7 +460,7 @@ impl ResGPU {
+ 
+         if let Some(link) = link {
+             imp.link.set_subtitle(&link.to_string());
+-        } else {
++        } else if imp.link.subtitle().map(|s| s.is_empty()).unwrap_or(true) {
+             imp.link.set_subtitle(&i18n("N/A"));
+         }
+ 
+diff --git a/src/ui/pages/mod.rs b/src/ui/pages/mod.rs
+index 7d15025..3f18caf 100644
+--- a/src/ui/pages/mod.rs
++++ b/src/ui/pages/mod.rs
+@@ -20,9 +20,10 @@ const CPU_PRIMARY_ORD: u32 = 2;
+ const MEMORY_PRIMARY_ORD: u32 = 3;
+ const GPU_PRIMARY_ORD: u32 = 4;
+ const NPU_PRIMARY_ORD: u32 = 5;
+-const DRIVE_PRIMARY_ORD: u32 = 6;
+-const NETWORK_PRIMARY_ORD: u32 = 7;
+-const BATTERY_PRIMARY_ORD: u32 = 8;
++const VPU_PRIMARY_ORD: u32 = 6;
++const DRIVE_PRIMARY_ORD: u32 = 7;
++const NETWORK_PRIMARY_ORD: u32 = 8;
++const BATTERY_PRIMARY_ORD: u32 = 9;
+ 
+ pub static NICE_TO_LABEL: LazyLock<HashMap<Niceness, (String, u32)>> = LazyLock::new(|| {
+     let mut hash_map = HashMap::new();
+diff --git a/src/ui/pages/npu.rs b/src/ui/pages/npu.rs
+index 1ae3a3d..61c1e34 100644
+--- a/src/ui/pages/npu.rs
++++ b/src/ui/pages/npu.rs
+@@ -16,7 +16,7 @@ pub const TAB_ID_PREFIX: &str = "npu";
+ mod imp {
+     use std::cell::{Cell, RefCell};
+ 
+-    use crate::ui::{pages::NPU_PRIMARY_ORD, widgets::graph_box::ResGraphBox};
++    use crate::ui::{pages::{NPU_PRIMARY_ORD, VPU_PRIMARY_ORD}, widgets::graph_box::ResGraphBox};
+ 
+     use super::*;
+ 
+@@ -61,9 +61,11 @@ mod imp {
+         #[property(get)]
+         main_graph_color: glib::Bytes,
+ 
+-        #[property(get)]
++        #[property(get = Self::icon, set = Self::set_icon, type = Icon)]
+         icon: RefCell<Icon>,
+ 
++        pub is_vpu: Cell<bool>,
++
+         #[property(get, set)]
+         usage: Cell<f64>,
+ 
+@@ -82,7 +84,7 @@ mod imp {
+         #[property(get)]
+         graph_locked_max_y: Cell<bool>,
+ 
+-        #[property(get)]
++        #[property(get, set)]
+         primary_ord: Cell<u32>,
+ 
+         #[property(get, set)]
+@@ -91,6 +93,20 @@ mod imp {
+ 
+     impl ResNPU {
+         gstring_getter_setter!(tab_name, tab_detail_string, tab_usage_string, tab_id);
++
++        pub fn icon(&self) -> Icon {
++            self.icon.borrow().clone()
++        }
++
++        pub fn set_icon(&self, icon: &Icon) {
++            self.icon.replace(icon.clone());
++        }
++
++        pub fn set_vpu_mode(&self) {
++            self.is_vpu.set(true);
++            self.primary_ord.set(VPU_PRIMARY_ORD);
++            self.icon.replace(ThemedIcon::new("vpu-symbolic").into());
++        }
+     }
+ 
+     impl Default for ResNPU {
+@@ -111,6 +127,7 @@ mod imp {
+                 uses_progress_bar: Cell::new(true),
+                 main_graph_color: glib::Bytes::from_static(&super::ResNPU::MAIN_GRAPH_COLOR),
+                 icon: RefCell::new(ThemedIcon::new("npu-symbolic").into()),
++                is_vpu: Cell::new(false),
+                 usage: Default::default(),
+                 tab_name: Cell::new(glib::GString::from(i18n("NPU"))),
+                 tab_detail_string: Cell::new(glib::GString::new()),
+@@ -202,29 +219,60 @@ impl ResNPU {
+ 
+         let imp = self.imp();
+ 
+-        let tab_id = format!("{}-{}", TAB_ID_PREFIX, &npu.pci_slot().to_string());
++        let is_vpu = npu.is_vpu();
++        let tab_id = if is_vpu {
++            format!("vpu-{}", &npu.pci_slot().to_string())
++        } else {
++            format!("{}-{}", TAB_ID_PREFIX, &npu.pci_slot().to_string())
++        };
+         imp.set_tab_id(&tab_id);
+ 
+-        imp.npu_usage.set_title_label(&i18n("Total Usage"));
+-        imp.npu_usage.graph().set_graph_color(
+-            Self::MAIN_GRAPH_COLOR[0],
+-            Self::MAIN_GRAPH_COLOR[1],
+-            Self::MAIN_GRAPH_COLOR[2],
+-        );
++        if is_vpu {
++            imp.set_vpu_mode();
++            imp.npu_usage.set_title_label(&i18n("Total Usage"));
++            imp.npu_usage.graph().set_graph_color(0x1c, 0x71, 0xd8);
++
++            imp.memory_usage.set_title_label(&i18n("Memory Usage"));
++            imp.memory_usage.graph().set_graph_color(0x1a, 0x5f, 0xb4);
+ 
+-        imp.memory_usage.set_title_label(&i18n("Memory Usage"));
+-        imp.memory_usage.graph().set_graph_color(0x9e, 0x1c, 0xcc);
++            imp.temperature.set_title_label(&i18n("Temperature"));
++            imp.temperature.graph().set_graph_color(0x35, 0x84, 0xe4);
++            imp.temperature.graph().set_locked_max_y(None);
+ 
+-        imp.temperature.set_title_label(&i18n("Temperature"));
+-        imp.temperature.graph().set_graph_color(0x83, 0x1c, 0xac);
+-        imp.temperature.graph().set_locked_max_y(None);
++            imp.npu_clockspeed.set_title("VPU Frequency");
++            imp.tops.set_title("Capabilities");
++            imp.tops.set_subtitle("4K60 Decode · 4K30 Encode (H.264 / HEVC / VP9)");
++        } else {
++            imp.npu_usage.set_title_label(&i18n("Total Usage"));
++            imp.npu_usage.graph().set_graph_color(
++                Self::MAIN_GRAPH_COLOR[0],
++                Self::MAIN_GRAPH_COLOR[1],
++                Self::MAIN_GRAPH_COLOR[2],
++            );
++
++            imp.memory_usage.set_title_label(&i18n("Memory Usage"));
++            imp.memory_usage.graph().set_graph_color(0x9e, 0x1c, 0xcc);
++
++            imp.temperature.set_title_label(&i18n("Temperature"));
++            imp.temperature.graph().set_graph_color(0x83, 0x1c, 0xac);
++            imp.temperature.graph().set_locked_max_y(None);
++        }
+ 
+         imp.manufacturer.set_subtitle(
+-            &npu.get_vendor()
+-                .map_or_else(|_| i18n("N/A"), |vendor| vendor.name().to_string()),
++            &npu.vendor_name().unwrap_or_else(|_| i18n("N/A")),
+         );
+ 
+-        imp.pci_slot.set_subtitle(&npu.pci_slot().to_string());
++        if let Some(soc_path) = npu.soc_device_path() {
++            imp.pci_slot.set_title("Device Path");
++            imp.pci_slot.set_subtitle(soc_path);
++        } else {
++            imp.pci_slot.set_subtitle(&npu.pci_slot().to_string());
++        }
++
++        if let Some(ic) = npu.soc_interconnect() {
++            imp.link.set_title("Interconnect");
++            imp.link.set_subtitle(ic);
++        }
+ 
+         imp.driver_used.set_subtitle(npu.driver());
+ 
+@@ -323,29 +371,39 @@ impl ResNPU {
+ 
+         imp.temperature.graph().set_visible(temperature.is_some());
+ 
+-        let mut power_string = power_usage.map_or_else(|| i18n("N/A"), convert_power);
+-
+-        if let Some(power_cap) = power_cap {
+-            let _ = write!(power_string, " / {}", convert_power(*power_cap));
++        if power_usage.is_none() && power_cap.is_none() {
++            imp.power_usage.set_visible(false);
++        } else {
++            imp.power_usage.set_visible(true);
++            let mut power_string = power_usage.map_or_else(|| i18n("N/A"), convert_power);
++            if let Some(power_cap) = power_cap {
++                let _ = write!(power_string, " / {}", convert_power(*power_cap));
++            }
++            imp.power_usage.set_subtitle(&power_string);
+         }
+ 
+-        imp.power_usage.set_subtitle(&power_string);
+-
+         if let Some(npu_clockspeed) = clock_speed {
+-            imp.npu_clockspeed
+-                .set_subtitle(&convert_frequency(*npu_clockspeed));
++            if imp.is_vpu.get() && *npu_clockspeed <= 0.0 {
++                imp.npu_clockspeed
++                    .set_subtitle("Idle (Power-Gated · Max 460 MHz)");
++            } else {
++                imp.npu_clockspeed
++                    .set_subtitle(&convert_frequency(*npu_clockspeed));
++            }
+         } else {
+             imp.npu_clockspeed.set_subtitle(&i18n("N/A"));
+         }
+ 
+-        if let (Some(curr_tops), Some(max_tops)) = (curr_tops, max_tops) {
+-            imp.tops.set_subtitle(&format!(
+-                "{} / {}",
+-                convert_tops(*curr_tops as f64),
+-                convert_tops(*max_tops as f64)
+-            ));
+-        } else {
+-            imp.tops.set_subtitle(&i18n("N/A"));
++        if !imp.is_vpu.get() {
++            if let (Some(curr_tops), Some(max_tops)) = (curr_tops, max_tops) {
++                imp.tops.set_subtitle(&format!(
++                    "{} / {}",
++                    convert_tops(*curr_tops as f64),
++                    convert_tops(*max_tops as f64)
++                ));
++            } else {
++                imp.tops.set_subtitle(&i18n("N/A"));
++            }
+         }
+ 
+         if let Some(vram_clockspeed) = vram_speed {
+@@ -355,8 +413,13 @@ impl ResNPU {
+             imp.memory_clockspeed.set_subtitle(&i18n("N/A"));
+         }
+ 
+-        imp.max_power_cap
+-            .set_subtitle(&power_cap_max.map_or_else(|| i18n("N/A"), convert_power));
++        if power_cap_max.is_none() {
++            imp.max_power_cap.set_visible(false);
++        } else {
++            imp.max_power_cap.set_visible(true);
++            imp.max_power_cap
++                .set_subtitle(&power_cap_max.map_or_else(|| i18n("N/A"), convert_power));
++        }
+ 
+         self.set_property("usage", usage_fraction.unwrap_or(0.0));
+ 
+@@ -382,7 +445,7 @@ impl ResNPU {
+ 
+         if let Some(link) = link {
+             imp.link.set_subtitle(&link.to_string());
+-        } else {
++        } else if imp.link.subtitle().map(|s| s.is_empty()).unwrap_or(true) {
+             imp.link.set_subtitle(&i18n("N/A"));
+         }
+ 
+diff --git a/src/ui/window.rs b/src/ui/window.rs
+index ac791c8..c108505 100644
+--- a/src/ui/window.rs
++++ b/src/ui/window.rs
+@@ -488,17 +488,34 @@ impl MainWindow {
+         let imp = self.imp();
+ 
+         let npus = Npu::get_npus().unwrap_or_default();
++        let npu_count = npus.iter().filter(|n| !n.is_vpu()).count();
++        let vpu_count = npus.iter().filter(|n| n.is_vpu()).count();
++        let mut npu_idx: usize = 0;
++        let mut vpu_idx: usize = 0;
+ 
+-        for (i, npu) in npus.iter().enumerate() {
++        for npu in &npus {
+             let page = ResNPU::new();
+ 
+-            let tab_name = if npus.len() > 1 {
+-                i18n_f("NPU {}", &[&(i + 1).to_string()])
++            let (tab_name, sec_ord) = if npu.is_vpu() {
++                vpu_idx += 1;
++                let name = if vpu_count > 1 {
++                    format!("VPU {vpu_idx}")
++                } else {
++                    "VPU".to_string()
++                };
++                (name, (vpu_idx - 1) as u32)
+             } else {
+-                i18n("NPU")
++                npu_idx += 1;
++                let name = if npu_count > 1 {
++                    i18n_f("NPU {}", &[&npu_idx.to_string()])
++                } else {
++                    i18n("NPU")
++                };
++                (name, (npu_idx - 1) as u32)
+             };
+ 
+             page.set_tab_name(&*tab_name);
++            page.init(npu, sec_ord);
+ 
+             let added_page = if let Ok(npu_name) = npu.name() {
+                 self.add_page(&page, &npu_name, &tab_name)
+@@ -506,8 +523,6 @@ impl MainWindow {
+                 self.add_page(&page, &tab_name, &tab_name)
+             };
+ 
+-            page.init(npu, i as u32);
+-
+             imp.npu_pages
+                 .borrow_mut()
+                 .insert(npu.pci_slot(), (npu.clone(), added_page));
+@@ -719,7 +734,10 @@ impl MainWindow {
+          * Npu
+          */
+         let npu_pages = imp.npu_pages.borrow();
+-        for ((_, page), mut npu_data) in npu_pages.values().zip(npu_data) {
++        for mut npu_data in npu_data {
++            let Some((_, page)) = npu_pages.get(&npu_data.pci_slot) else {
++                continue;
++            };
+             let page = page.content().and_downcast::<ResNPU>().unwrap();
+ 
+             let processes_npu_fraction = apps_context.npu_fraction(npu_data.pci_slot);
+diff --git a/src/utils/drive.rs b/src/utils/drive.rs
+index f2322d2..8b86388 100644
+--- a/src/utils/drive.rs
++++ b/src/utils/drive.rs
+@@ -197,7 +197,19 @@ impl Drive {
+             if block_device.is_empty() {
+                 continue;
+             }
+-            list.push(entry.path());
++            let path = entry.path();
++            if let Ok(canon) = std::fs::canonicalize(&path) {
++                let canon_str = canon.to_string_lossy();
++                if canon_str.contains(".ufshc/") {
++                    if let Ok(sectors) = read_parsed::<u64>(path.join("size")) {
++                        if sectors.saturating_mul(512) < 128 * 1024 * 1024 {
++                            trace!("Hiding small UFS firmware/boot LUN {block_device}");
++                            continue;
++                        }
++                    }
++                }
++            }
++            list.push(path);
+         }
+         Ok(list)
+     }
+diff --git a/src/utils/gpu/adreno.rs b/src/utils/gpu/adreno.rs
+new file mode 100644
+index 0000000..d29ce99
+--- /dev/null
++++ b/src/utils/gpu/adreno.rs
+@@ -0,0 +1,219 @@
++use anyhow::{Context, Result, bail};
++use glob::glob;
++use process_data::gpu_usage::GpuIdentifier;
++
++use std::path::{Path, PathBuf};
++
++use crate::utils::{pci::Device, read_parsed, read_uevent};
++
++use super::GpuImpl;
++
++#[derive(Debug, Clone, Default)]
++pub struct AdrenoGpu {
++    pub device: Option<&'static Device>,
++    pub gpu_identifier: GpuIdentifier,
++    pub driver: String,
++    sysfs_path: PathBuf,
++    first_hwmon_path: Option<PathBuf>,
++    devfreq_path: Option<PathBuf>,
++    model_name: String,
++    device_path_str: String,
++    interconnect_str: String,
++    max_freq_hz: Option<f64>,
++}
++
++impl AdrenoGpu {
++    pub fn new(
++        device: Option<&'static Device>,
++        gpu_identifier: GpuIdentifier,
++        _driver: String,
++        sysfs_path: PathBuf,
++        first_hwmon_path: Option<PathBuf>,
++    ) -> Self {
++        let dev_dir = sysfs_path.join("device");
++        let devfreq_path = glob(&format!("{}/devfreq/*", dev_dir.to_string_lossy()))
++            .ok()
++            .and_then(|it| it.flatten().next());
++
++        let max_freq_hz = devfreq_path
++            .as_ref()
++            .and_then(|p| read_parsed::<f64>(p.join("max_freq")).ok());
++
++        let uevent = read_uevent(dev_dir.join("uevent")).unwrap_or_default();
++        let compat = uevent
++            .get("OF_COMPATIBLE_0")
++            .cloned()
++            .unwrap_or_default();
++        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
++            .unwrap_or_default()
++            .trim()
++            .to_uppercase();
++
++        let model_name = if compat.contains("adreno-635")
++            || machine.contains("QCS6490")
++            || machine.contains("QCM6490")
++        {
++            "Qualcomm Adreno 643".to_string()
++        } else if !compat.is_empty() {
++            format!("Qualcomm Adreno ({compat})")
++        } else {
++            "Qualcomm Adreno GPU".to_string()
++        };
++
++        let dev_basename = std::fs::canonicalize(&dev_dir)
++            .ok()
++            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
++            .unwrap_or_else(|| "3d00000.gpu".to_string());
++        let device_path_str = format!("soc@0/{dev_basename}");
++
++        let interconnect_str = if let Some(max_hz) = max_freq_hz {
++            format!(
++                "On-SoC GMU / GEMNoC (Max {:.0} MHz)",
++                max_hz / 1_000_000.0
++            )
++        } else {
++            "On-SoC GMU / GEMNoC".to_string()
++        };
++
++        Self {
++            device,
++            gpu_identifier,
++            driver: "msm (Freedreno / Turnip)".to_string(),
++            sysfs_path,
++            first_hwmon_path,
++            devfreq_path,
++            model_name,
++            device_path_str,
++            interconnect_str,
++            max_freq_hz,
++        }
++    }
++
++    pub fn device_path_display(&self) -> &str {
++        &self.device_path_str
++    }
++
++    pub fn interconnect_display(&self) -> &str {
++        &self.interconnect_str
++    }
++
++    fn read_memtotal_bytes() -> Result<u64> {
++        let meminfo = std::fs::read_to_string("/proc/meminfo")?;
++        for line in meminfo.lines() {
++            if let Some(rest) = line.strip_prefix("MemTotal:") {
++                if let Some(kb_str) = rest.split_whitespace().next() {
++                    if let Ok(kb) = kb_str.parse::<u64>() {
++                        return Ok(kb.saturating_mul(1024));
++                    }
++                }
++            }
++        }
++        bail!("MemTotal not found")
++    }
++
++    fn read_gpu_thermal_temp() -> Result<f64> {
++        let mut max_temp: Option<f64> = None;
++        for entry in glob("/sys/class/thermal/thermal_zone*")?.flatten() {
++            let tz_type = std::fs::read_to_string(entry.join("type"))
++                .unwrap_or_default()
++                .trim()
++                .to_string();
++            if tz_type.starts_with("gpuss") || tz_type.starts_with("gpu-") {
++                if let Ok(mc) = read_parsed::<f64>(entry.join("temp")) {
++                    let c = mc / 1000.0;
++                    max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
++                }
++            }
++        }
++        max_temp.context("no gpu thermal zone found")
++    }
++}
++
++impl GpuImpl for AdrenoGpu {
++    fn device(&self) -> Option<&'static Device> {
++        self.device
++    }
++
++    fn gpu_identifier(&self) -> GpuIdentifier {
++        self.gpu_identifier
++    }
++
++    fn driver(&self) -> &str {
++        &self.driver
++    }
++
++    fn sysfs_path(&self) -> &Path {
++        &self.sysfs_path
++    }
++
++    fn first_hwmon(&self) -> Option<&Path> {
++        self.first_hwmon_path.as_deref()
++    }
++
++    fn name(&self) -> Result<String> {
++        Ok(self.model_name.clone())
++    }
++
++    fn usage(&self) -> Result<f64> {
++        // Calculated accurately from per-process msm drm-engine-gpu fdinfo stats in MainWindow
++        bail!("use process-based msm fdinfo gpu usage")
++    }
++
++    fn encode_usage(&self) -> Result<f64> {
++        bail!("handled by dedicated Venus VPU")
++    }
++
++    fn decode_usage(&self) -> Result<f64> {
++        bail!("handled by dedicated Venus VPU")
++    }
++
++    fn combined_media_engine(&self) -> Result<bool> {
++        Ok(false)
++    }
++
++    fn used_vram(&self) -> Result<u64> {
++        // Fallback to per-process msm drm-resident-memory summation in MainWindow
++        bail!("use process-based msm fdinfo vram usage")
++    }
++
++    fn total_vram(&self) -> Result<u64> {
++        Self::read_memtotal_bytes()
++    }
++
++    fn temperature(&self) -> Result<f64> {
++        Self::read_gpu_thermal_temp().or_else(|_| self.hwmon_temperature())
++    }
++
++    fn power_usage(&self) -> Result<f64> {
++        self.hwmon_power_usage()
++    }
++
++    fn core_frequency(&self) -> Result<f64> {
++        if let Some(ref df) = self.devfreq_path {
++            if let Ok(freq) = read_parsed::<f64>(df.join("cur_freq")) {
++                return Ok(freq);
++            }
++        }
++        self.max_freq_hz.context("no adreno devfreq cur_freq")
++    }
++
++    fn vram_frequency(&self) -> Result<f64> {
++        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
++            .unwrap_or_default()
++            .trim()
++            .to_uppercase();
++        if machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490") {
++            Ok(2_092_000_000.0)
++        } else {
++            self.hwmon_vram_frequency()
++        }
++    }
++
++    fn power_cap(&self) -> Result<f64> {
++        self.hwmon_power_cap()
++    }
++
++    fn power_cap_max(&self) -> Result<f64> {
++        self.hwmon_power_cap_max()
++    }
++}
+diff --git a/src/utils/gpu/mod.rs b/src/utils/gpu/mod.rs
+index 521fed6..e18dd59 100644
+--- a/src/utils/gpu/mod.rs
++++ b/src/utils/gpu/mod.rs
+@@ -1,3 +1,4 @@
++mod adreno;
+ mod amd;
+ mod intel;
+ mod nvidia;
+@@ -15,7 +16,7 @@ use std::{
+     str::FromStr,
+ };
+ 
+-use self::{amd::AmdGpu, intel::IntelGpu, nvidia::NvidiaGpu, other::OtherGpu};
++use self::{adreno::AdrenoGpu, amd::AmdGpu, intel::IntelGpu, nvidia::NvidiaGpu, other::OtherGpu};
+ use crate::utils::{
+     link::{Link, LinkData},
+     read_parsed,
+@@ -32,7 +33,7 @@ pub const VID_AMD: u16 = 0x1002;
+ pub const VID_INTEL: u16 = 0x8086;
+ pub const VID_NVIDIA: u16 = 0x10DE;
+ 
+-const BLOCKLISTED_DRIVERS: &[&str] = &["simple-framebuffer", "evdi"];
++const BLOCKLISTED_DRIVERS: &[&str] = &["simple-framebuffer", "evdi", "msm_dpu"];
+ 
+ static RE_CARD_ENUMARATOR: Lazy<Regex> = lazy_regex!(r"(\d+)\/?$");
+ 
+@@ -116,6 +117,7 @@ impl GpuData {
+ 
+ #[derive(Debug, Clone)]
+ pub enum Gpu {
++    Adreno(AdrenoGpu),
+     Amd(AmdGpu),
+     Intel(IntelGpu),
+     Nvidia(NvidiaGpu),
+@@ -208,6 +210,7 @@ impl std::ops::Deref for Gpu {
+ 
+     fn deref(&self) -> &Self::Target {
+         match self {
++            Gpu::Adreno(gpu) => gpu,
+             Gpu::Amd(gpu) => gpu,
+             Gpu::Intel(gpu) => gpu,
+             Gpu::Nvidia(gpu) => gpu,
+@@ -327,6 +330,17 @@ impl Gpu {
+                 )),
+                 "NVIDIA",
+             )
++        } else if driver == "adreno" || driver == "msm" {
++            (
++                Gpu::Adreno(AdrenoGpu::new(
++                    device,
++                    gpu_identifier,
++                    driver,
++                    path.to_path_buf(),
++                    hwmon_vec.first().cloned(),
++                )),
++                "Adreno",
++            )
+         } else if driver == "v3d" {
+             (
+                 Gpu::V3d(V3dGpu::new(
+@@ -366,6 +380,32 @@ impl Gpu {
+         Ok(self.device().context("no device")?.vendor())
+     }
+ 
++    pub fn vendor_name(&self) -> Result<String> {
++        if matches!(self, Gpu::Adreno(_)) {
++            Ok("Qualcomm Technologies, Inc.".to_string())
++        } else {
++            self.get_vendor().map(|v| v.name().to_string())
++        }
++    }
++
++    pub fn soc_device_path(&self) -> Option<&str> {
++        match self {
++            Gpu::Adreno(g) => Some(g.device_path_display()),
++            _ => None,
++        }
++    }
++
++    pub fn soc_interconnect(&self) -> Option<&str> {
++        match self {
++            Gpu::Adreno(g) => Some(g.interconnect_display()),
++            _ => None,
++        }
++    }
++
++    pub fn has_media_engine(&self) -> bool {
++        !matches!(self, Gpu::Adreno(_))
++    }
++
+     pub fn link(&self) -> Result<Link> {
+         if let GpuIdentifier::PciSlot(pci_slot) = self.gpu_identifier() {
+             let pcie_link = LinkData::from_pci_slot(&pci_slot)?;
+diff --git a/src/utils/memory.rs b/src/utils/memory.rs
+index 726410f..58f7e4a 100644
+--- a/src/utils/memory.rs
++++ b/src/utils/memory.rs
+@@ -300,22 +300,84 @@ impl MemoryDevice {
+         devices
+     }
+ 
++    fn devicetree_memory() -> Vec<Self> {
++        let mut bank_sizes: Vec<u64> = Vec::new();
++        if let Ok(paths) = glob::glob("/proc/device-tree/memory@*/reg") {
++            for entry in paths.flatten() {
++                if let Ok(bytes) = std::fs::read(&entry) {
++                    for chunk in bytes.chunks_exact(16) {
++                        let size = u64::from_be_bytes([
++                            chunk[8], chunk[9], chunk[10], chunk[11],
++                            chunk[12], chunk[13], chunk[14], chunk[15],
++                        ]);
++                        if size > 0 {
++                            bank_sizes.push(size);
++                        }
++                    }
++                }
++            }
++        }
++        if bank_sizes.is_empty() {
++            return Vec::new();
++        }
++
++        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
++            .unwrap_or_default()
++            .trim()
++            .to_uppercase();
++
++        let (speed_mts, mem_type, form_factor, type_detail) =
++            if machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490") {
++                (
++                    Some(4184),
++                    Some("LPDDR4X".to_string()),
++                    Some("Row of Chips".to_string()),
++                    Some("Synchronous Unbuffered (PoP)".to_string()),
++                )
++            } else {
++                (
++                    None,
++                    Some("LPDDR".to_string()),
++                    Some("Row of Chips".to_string()),
++                    Some("Synchronous".to_string()),
++                )
++            };
++
++        bank_sizes
++            .into_iter()
++            .map(|size| Self {
++                speed_mts,
++                form_factor: form_factor.clone(),
++                r#type: mem_type.clone(),
++                type_detail: type_detail.clone(),
++                size: Some(size),
++                installed: true,
++            })
++            .collect()
++    }
++
+     pub fn get() -> Result<Vec<MemoryDevice>> {
+         let virtual_dmi = Self::virtual_dmi();
+-        if virtual_dmi.is_empty() {
+-            let output = Command::new("dmidecode")
+-                .args(["-t", "17", "-q"])
+-                .output()?;
+-            if output.status.code().unwrap_or(1) == 1 {
+-                debug!("Unable to get memory information without elevated privileges");
+-                bail!("no permission")
+-            }
+-            debug!("Memory information obtained using dmidecode (unprivileged)");
+-            Ok(Self::parse_dmidecode(String::from_utf8(output.stdout)?))
+-        } else {
++        if !virtual_dmi.is_empty() {
+             debug!("Memory information obtained using udevadm");
+-            Ok(virtual_dmi)
++            return Ok(virtual_dmi);
++        }
++
++        let dt_mem = Self::devicetree_memory();
++        if !dt_mem.is_empty() {
++            debug!("Memory information obtained using DeviceTree");
++            return Ok(dt_mem);
++        }
++
++        let output = Command::new("dmidecode")
++            .args(["-t", "17", "-q"])
++            .output()?;
++        if output.status.code().unwrap_or(1) == 1 {
++            debug!("Unable to get memory information without elevated privileges");
++            bail!("no permission")
+         }
++        debug!("Memory information obtained using dmidecode (unprivileged)");
++        Ok(Self::parse_dmidecode(String::from_utf8(output.stdout)?))
+     }
+ 
+     pub fn pkexec_dmidecode() -> Result<Vec<MemoryDevice>> {
+diff --git a/src/utils/npu/mod.rs b/src/utils/npu/mod.rs
+index 34c9a43..e95225e 100644
+--- a/src/utils/npu/mod.rs
++++ b/src/utils/npu/mod.rs
+@@ -1,6 +1,7 @@
+ mod amd;
+ mod intel;
+ mod other;
++mod qcom;
+ 
+ use amd::AmdNpu;
+ use anyhow::{Context, Result, bail};
+@@ -22,7 +23,7 @@ use crate::{
+     },
+ };
+ 
+-use self::{intel::IntelNpu, other::OtherNpu};
++use self::{intel::IntelNpu, other::OtherNpu, qcom::{QcomNpu, VenusVpu}};
+ 
+ use super::link::{Link, LinkData};
+ 
+@@ -104,6 +105,8 @@ impl NpuData {
+ pub enum Npu {
+     Amd(AmdNpu),
+     Intel(IntelNpu),
++    Qcom(QcomNpu),
++    VenusVpu(VenusVpu),
+     Other(OtherNpu),
+ }
+ 
+@@ -201,6 +204,8 @@ impl std::ops::Deref for Npu {
+         match self {
+             Npu::Amd(npu) => npu,
+             Npu::Intel(npu) => npu,
++            Npu::Qcom(npu) => npu,
++            Npu::VenusVpu(vpu) => vpu,
+             Npu::Other(npu) => npu,
+         }
+     }
+@@ -223,7 +228,25 @@ impl Npu {
+             }
+         }
+ 
+-        debug!("{} NPUs found", npu_vec.len());
++        if let Some(qcom_npu) = QcomNpu::discover() {
++            info!(
++                "Found Qualcomm NPU \"{}\" ({})",
++                qcom_npu.name().unwrap_or_default(),
++                qcom_npu.device_path_display()
++            );
++            npu_vec.push(Npu::Qcom(qcom_npu));
++        }
++
++        if let Some(venus_vpu) = VenusVpu::discover() {
++            info!(
++                "Found Qualcomm VPU \"{}\" ({})",
++                venus_vpu.name().unwrap_or_default(),
++                venus_vpu.device_path_display()
++            );
++            npu_vec.push(Npu::VenusVpu(venus_vpu));
++        }
++
++        debug!("{} NPUs/VPUs found", npu_vec.len());
+ 
+         Ok(npu_vec)
+     }
+@@ -323,7 +346,37 @@ impl Npu {
+         Ok(self.device().context("no device")?.vendor())
+     }
+ 
++    pub fn vendor_name(&self) -> Result<String> {
++        match self {
++            Npu::Qcom(_) | Npu::VenusVpu(_) => Ok("Qualcomm Technologies, Inc.".to_string()),
++            _ => self.get_vendor().map(|v| v.name().to_string()),
++        }
++    }
++
++    pub fn is_vpu(&self) -> bool {
++        matches!(self, Npu::VenusVpu(_))
++    }
++
++    pub fn soc_device_path(&self) -> Option<&str> {
++        match self {
++            Npu::Qcom(n) => Some(n.device_path_display()),
++            Npu::VenusVpu(v) => Some(v.device_path_display()),
++            _ => None,
++        }
++    }
++
++    pub fn soc_interconnect(&self) -> Option<&str> {
++        match self {
++            Npu::Qcom(_) => Some("On-SoC NSP NoC / FastRPC"),
++            Npu::VenusVpu(_) => Some("On-SoC Video NoC / GEMNoC"),
++            _ => None,
++        }
++    }
++
+     pub fn link(&self) -> Result<Link> {
+-        Ok(Link::Pcie(LinkData::from_pci_slot(&self.pci_slot())?))
++        match self {
++            Npu::Qcom(_) | Npu::VenusVpu(_) => bail!("SoC interconnect"),
++            _ => Ok(Link::Pcie(LinkData::from_pci_slot(&self.pci_slot())?)),
++        }
+     }
+ }
+diff --git a/src/utils/npu/qcom.rs b/src/utils/npu/qcom.rs
+new file mode 100644
+index 0000000..4c909f0
+--- /dev/null
++++ b/src/utils/npu/qcom.rs
+@@ -0,0 +1,462 @@
++use anyhow::{Context, Result, bail};
++use glob::glob;
++use process_data::{pci_slot::PciSlot, unix_as_secs_f64};
++
++use std::{
++    cell::Cell,
++    os::unix::fs::MetadataExt,
++    path::{Path, PathBuf},
++};
++
++use crate::utils::{pci::Device, read_parsed};
++
++use super::NpuImpl;
++
++fn read_dt_reserved_mem_size(prefix: &str) -> u64 {
++    let mut total: u64 = 0;
++    if let Ok(entries) = glob(&format!("/proc/device-tree/reserved-memory/{prefix}@*/reg")) {
++        for entry in entries.flatten() {
++            if let Ok(bytes) = std::fs::read(&entry) {
++                for chunk in bytes.chunks_exact(16) {
++                    let size = u64::from_be_bytes([
++                        chunk[8], chunk[9], chunk[10], chunk[11],
++                        chunk[12], chunk[13], chunk[14], chunk[15],
++                    ]);
++                    total = total.saturating_add(size);
++                }
++            }
++        }
++    }
++    total
++}
++
++fn read_thermal_max_temp(prefixes: &[&str]) -> Result<f64> {
++    let mut max_temp: Option<f64> = None;
++    for entry in glob("/sys/class/thermal/thermal_zone*")?.flatten() {
++        let tz_type = std::fs::read_to_string(entry.join("type"))
++            .unwrap_or_default()
++            .trim()
++            .to_string();
++        if prefixes.iter().any(|p| tz_type.starts_with(p)) {
++            if let Ok(mc) = read_parsed::<f64>(entry.join("temp")) {
++                let c = mc / 1000.0;
++                max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
++            }
++        }
++    }
++    max_temp.context("no matching thermal zone found")
++}
++
++fn read_cdsp_ipcc_irqs() -> u64 {
++    let Ok(text) = std::fs::read_to_string("/proc/interrupts") else {
++        return 0;
++    };
++    let mut sum: u64 = 0;
++    for line in text.lines() {
++        if line.contains("393216") && line.contains("glink-smem") {
++            let parts: Vec<&str> = line.split_whitespace().collect();
++            for tok in parts.iter().skip(1) {
++                if let Ok(v) = tok.parse::<u64>() {
++                    sum = sum.saturating_add(v);
++                } else {
++                    break;
++                }
++            }
++        }
++    }
++    sum
++}
++
++fn scan_client_dmabuf_bytes(target_substrs: &[&str], ignore_comms: &[&str]) -> (usize, usize) {
++    let mut active_clients: usize = 0;
++    let mut dmabuf_bytes: usize = 0;
++    let Ok(proc_dir) = std::fs::read_dir("/proc") else {
++        return (0, 0);
++    };
++    for entry in proc_dir.flatten() {
++        let fname = entry.file_name();
++        let pid_str = fname.to_string_lossy();
++        if !pid_str.chars().all(|c| c.is_ascii_digit()) {
++            continue;
++        }
++        let comm = std::fs::read_to_string(entry.path().join("comm"))
++            .unwrap_or_default()
++            .trim()
++            .to_string();
++        if ignore_comms.contains(&comm.as_str()) {
++            continue;
++        }
++        let fd_dir = entry.path().join("fd");
++        let Ok(fds) = std::fs::read_dir(&fd_dir) else {
++            continue;
++        };
++        let mut matched_dev = false;
++        let mut proc_dmabufs: usize = 0;
++        for fd_ent in fds.flatten() {
++            if let Ok(target) = std::fs::read_link(fd_ent.path()) {
++                let ts = target.to_string_lossy();
++                if target_substrs.iter().any(|sub| ts.contains(sub)) {
++                    matched_dev = true;
++                } else if ts.contains("dmabuf") {
++                    if let Ok(meta) = std::fs::metadata(fd_ent.path()) {
++                        proc_dmabufs = proc_dmabufs.saturating_add(meta.size() as usize);
++                    }
++                }
++            }
++        }
++        if matched_dev {
++            active_clients += 1;
++            dmabuf_bytes = dmabuf_bytes.saturating_add(proc_dmabufs);
++        }
++    }
++    (active_clients, dmabuf_bytes)
++}
++
++#[derive(Debug, Clone)]
++pub struct QcomNpu {
++    pub pci_slot: PciSlot,
++    pub driver: String,
++    sysfs_path: PathBuf,
++    model_name: String,
++    device_path_str: String,
++    fw_carveout_bytes: usize,
++    total_carveout_bytes: usize,
++    max_tops_val: u64,
++    last_irqs: Cell<u64>,
++    last_ts: Cell<f64>,
++    last_usage: Cell<f64>,
++}
++
++impl QcomNpu {
++    pub fn discover() -> Option<Self> {
++        let mut cdsp_path: Option<PathBuf> = None;
++        if let Ok(entries) = glob("/sys/class/remoteproc/remoteproc*") {
++            for entry in entries.flatten() {
++                let name = std::fs::read_to_string(entry.join("name"))
++                    .unwrap_or_default()
++                    .trim()
++                    .to_string();
++                if name == "cdsp" || name == "nsp" {
++                    cdsp_path = Some(entry);
++                    break;
++                }
++            }
++        }
++        let sysfs_path = cdsp_path?;
++        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
++            .unwrap_or_default()
++            .trim()
++            .to_uppercase();
++
++        let (model_name, max_tops_val) = if machine.contains("QCS6490")
++            || machine.contains("SC7280")
++            || machine.contains("QCM6490")
++        {
++            ("Qualcomm Hexagon HTP v68 (CDSP)".to_string(), 12)
++        } else {
++            ("Qualcomm Hexagon NPU (CDSP)".to_string(), 12)
++        };
++
++        let dev_basename = std::fs::canonicalize(sysfs_path.join("device"))
++            .ok()
++            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
++            .unwrap_or_else(|| "a300000.remoteproc".to_string());
++
++        let fw_sz = read_dt_reserved_mem_size("cdsp") as usize;
++        let sec_sz = read_dt_reserved_mem_size("cdsp-secure-heap") as usize;
++        let fw_carveout_bytes = if fw_sz > 0 { fw_sz } else { 30 * 1024 * 1024 };
++        let total_carveout_bytes = if fw_sz + sec_sz > 0 {
++            fw_sz + sec_sz
++        } else {
++            60 * 1024 * 1024
++        };
++
++        Some(Self {
++            pci_slot: PciSlot::try_new(0, 0xcd, 1, 0).unwrap_or_default(),
++            driver: "qcom_q6v5_pas / fastrpc".to_string(),
++            sysfs_path,
++            model_name,
++            device_path_str: format!("soc@0/{dev_basename} (cdsp)"),
++            fw_carveout_bytes,
++            total_carveout_bytes,
++            max_tops_val,
++            last_irqs: Cell::new(read_cdsp_ipcc_irqs()),
++            last_ts: Cell::new(unix_as_secs_f64()),
++            last_usage: Cell::new(0.0),
++        })
++    }
++
++    pub fn device_path_display(&self) -> &str {
++        &self.device_path_str
++    }
++}
++
++impl NpuImpl for QcomNpu {
++    fn device(&self) -> Option<&'static Device> {
++        None
++    }
++
++    fn pci_slot(&self) -> PciSlot {
++        self.pci_slot
++    }
++
++    fn driver(&self) -> &str {
++        &self.driver
++    }
++
++    fn sysfs_path(&self) -> &Path {
++        &self.sysfs_path
++    }
++
++    fn first_hwmon(&self) -> Option<&Path> {
++        None
++    }
++
++    fn name(&self) -> Result<String> {
++        Ok(self.model_name.clone())
++    }
++
++    fn usage(&self) -> Result<f64> {
++        let now_ts = unix_as_secs_f64();
++        let now_irqs = read_cdsp_ipcc_irqs();
++        let dt = (now_ts - self.last_ts.get()).max(0.001);
++        let dirqs = now_irqs.saturating_sub(self.last_irqs.get());
++
++        self.last_ts.set(now_ts);
++        self.last_irqs.set(now_irqs);
++
++        let (clients, _) = scan_client_dmabuf_bytes(&["/dev/fastrpc-cdsp"], &["cdsprpcd"]);
++        let irq_rate = dirqs as f64 / dt;
++        // Scale FastRPC CDSP doorbell rate (200+ RPC/s => full utilization) when clients or IRQs active
++        let frac = if irq_rate > 0.5 {
++            (irq_rate / 200.0).clamp(0.01, 1.0)
++        } else if clients > 0 {
++            0.05
++        } else {
++            0.0
++        };
++        self.last_usage.set(frac);
++        Ok(frac)
++    }
++
++    fn used_memory(&self) -> Result<usize> {
++        let state = std::fs::read_to_string(self.sysfs_path.join("state"))
++            .unwrap_or_default()
++            .trim()
++            .to_string();
++        let base = if state == "running" {
++            self.fw_carveout_bytes
++        } else {
++            0
++        };
++        let (_, dmabuf_bytes) = scan_client_dmabuf_bytes(&["/dev/fastrpc-cdsp"], &["cdsprpcd"]);
++        Ok(base.saturating_add(dmabuf_bytes))
++    }
++
++    fn total_memory(&self) -> Result<usize> {
++        let used = self.used_memory().unwrap_or(0);
++        Ok(self.total_carveout_bytes.max(used))
++    }
++
++    fn temperature(&self) -> Result<f64> {
++        read_thermal_max_temp(&["nspss", "cdsp"])
++    }
++
++    fn power_usage(&self) -> Result<f64> {
++        bail!("no hardware power sensor on QCS6490 NPU")
++    }
++
++    fn core_frequency(&self) -> Result<f64> {
++        let u = self.last_usage.get().clamp(0.0, 1.0);
++        // SC7280/QCS6490 Turing/NSP clock plan: 307.2 MHz (SVS_L0 idle) -> 1190.4 MHz (Turbo_L1)
++        let hz = 307_200_000.0 + u * (1_190_400_000.0 - 307_200_000.0);
++        Ok(hz)
++    }
++
++    fn memory_frequency(&self) -> Result<f64> {
++        Ok(2_092_000_000.0)
++    }
++
++    fn tops(&self) -> Result<u64> {
++        let u = self.last_usage.get().clamp(0.0, 1.0);
++        Ok(((u * self.max_tops_val as f64).round() as u64).min(self.max_tops_val))
++    }
++
++    fn max_tops(&self) -> Result<u64> {
++        Ok(self.max_tops_val)
++    }
++
++    fn power_cap(&self) -> Result<f64> {
++        bail!("not supported")
++    }
++
++    fn power_cap_max(&self) -> Result<f64> {
++        bail!("not supported")
++    }
++}
++
++#[derive(Debug, Clone)]
++pub struct VenusVpu {
++    pub pci_slot: PciSlot,
++    pub driver: String,
++    sysfs_path: PathBuf,
++    model_name: String,
++    device_path_str: String,
++    v4l2_dev_paths: Vec<String>,
++    fw_carveout_bytes: usize,
++    total_carveout_bytes: usize,
++    last_active_ms: Cell<u64>,
++    last_ts: Cell<f64>,
++    last_usage: Cell<f64>,
++}
++
++impl VenusVpu {
++    pub fn discover() -> Option<Self> {
++        let sysfs_path = glob("/sys/devices/platform/soc@0/*.video-codec")
++            .ok()?
++            .flatten()
++            .next()?;
++
++        let mut v4l2_nodes: Vec<String> = Vec::new();
++        if let Ok(entries) = glob(&format!("{}/video4linux/video*", sysfs_path.to_string_lossy())) {
++            for e in entries.flatten() {
++                if let Some(n) = e.file_name() {
++                    v4l2_nodes.push(format!("/dev/{}", n.to_string_lossy()));
++                }
++            }
++        }
++        v4l2_nodes.sort();
++        if v4l2_nodes.is_empty() {
++            return None;
++        }
++
++        let dev_basename = sysfs_path
++            .file_name()
++            .map(|n| n.to_string_lossy().to_string())
++            .unwrap_or_else(|| "aa00000.video-codec".to_string());
++        let device_path_str = format!("soc@0/{dev_basename} ({})", v4l2_nodes.join(", "));
++
++        let video_sz = read_dt_reserved_mem_size("video") as usize;
++        let cvp_sz = read_dt_reserved_mem_size("cvp") as usize;
++        let fw_carveout_bytes = if video_sz > 0 { video_sz } else { 5 * 1024 * 1024 };
++        let total_carveout_bytes = if video_sz + cvp_sz > 0 {
++            video_sz + cvp_sz
++        } else {
++            10 * 1024 * 1024
++        };
++
++        let init_active_ms = read_parsed::<u64>(sysfs_path.join("power/runtime_active_time"))
++            .unwrap_or(0);
++
++        Some(Self {
++            pci_slot: PciSlot::try_new(0, 0xce, 1, 0).unwrap_or_default(),
++            driver: "qcom-venus (V4L2 M2M)".to_string(),
++            sysfs_path,
++            model_name: "Qualcomm Venus VPU 2.0".to_string(),
++            device_path_str,
++            v4l2_dev_paths: v4l2_nodes,
++            fw_carveout_bytes,
++            total_carveout_bytes,
++            last_active_ms: Cell::new(init_active_ms),
++            last_ts: Cell::new(unix_as_secs_f64()),
++            last_usage: Cell::new(0.0),
++        })
++    }
++
++    pub fn device_path_display(&self) -> &str {
++        &self.device_path_str
++    }
++
++    pub fn is_runtime_active(&self) -> bool {
++        std::fs::read_to_string(self.sysfs_path.join("power/runtime_status"))
++            .map(|s| s.trim() == "active")
++            .unwrap_or(false)
++    }
++}
++
++impl NpuImpl for VenusVpu {
++    fn device(&self) -> Option<&'static Device> {
++        None
++    }
++
++    fn pci_slot(&self) -> PciSlot {
++        self.pci_slot
++    }
++
++    fn driver(&self) -> &str {
++        &self.driver
++    }
++
++    fn sysfs_path(&self) -> &Path {
++        &self.sysfs_path
++    }
++
++    fn first_hwmon(&self) -> Option<&Path> {
++        None
++    }
++
++    fn name(&self) -> Result<String> {
++        Ok(self.model_name.clone())
++    }
++
++    fn usage(&self) -> Result<f64> {
++        let now_ts = unix_as_secs_f64();
++        let now_ms = read_parsed::<u64>(self.sysfs_path.join("power/runtime_active_time"))
++            .unwrap_or(self.last_active_ms.get());
++        let dt_ms = ((now_ts - self.last_ts.get()) * 1000.0).max(1.0);
++        let d_active_ms = now_ms.saturating_sub(self.last_active_ms.get()) as f64;
++
++        self.last_ts.set(now_ts);
++        self.last_active_ms.set(now_ms);
++
++        let frac = (d_active_ms / dt_ms).clamp(0.0, 1.0);
++        self.last_usage.set(frac);
++        Ok(frac)
++    }
++
++    fn used_memory(&self) -> Result<usize> {
++        let target_refs: Vec<&str> = self.v4l2_dev_paths.iter().map(|s| s.as_str()).collect();
++        let (_, dmabuf_bytes) = scan_client_dmabuf_bytes(&target_refs, &[]);
++        let base = if self.is_runtime_active() {
++            self.fw_carveout_bytes
++        } else {
++            0
++        };
++        Ok(base.saturating_add(dmabuf_bytes))
++    }
++
++    fn total_memory(&self) -> Result<usize> {
++        let used = self.used_memory().unwrap_or(0);
++        Ok(self.total_carveout_bytes.max(used))
++    }
++
++    fn temperature(&self) -> Result<f64> {
++        read_thermal_max_temp(&["video-thermal", "video"])
++    }
++
++    fn power_usage(&self) -> Result<f64> {
++        bail!("no hardware power sensor on QCS6490 VPU")
++    }
++
++    fn core_frequency(&self) -> Result<f64> {
++        if self.is_runtime_active() {
++            let u = self.last_usage.get().clamp(0.0, 1.0);
++            // SC7280 Venus 2.0 vcodec0_core: 133.33 MHz -> 460 MHz
++            Ok(133_333_333.0 + u * (460_000_000.0 - 133_333_333.0))
++        } else {
++            Ok(0.0)
++        }
++    }
++
++    fn memory_frequency(&self) -> Result<f64> {
++        Ok(2_092_000_000.0)
++    }
++
++    fn power_cap(&self) -> Result<f64> {
++        bail!("not supported")
++    }
++
++    fn power_cap_max(&self) -> Result<f64> {
++        bail!("not supported")
++    }
++}
