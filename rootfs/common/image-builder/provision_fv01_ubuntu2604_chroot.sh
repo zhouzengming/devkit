@@ -83,7 +83,8 @@ chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential autoconf automake libtool pkg-config libyaml-dev libbsd-dev \
     ubuntu-desktop-minimal gdm3 gnome-shell fonts-noto-cjk \
     mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri \
-    mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils
+    mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils \
+    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg
 
 rm -f "$TARGET_ROOT/usr/sbin/policy-rc.d"
 if [ -e "$TARGET_ROOT/usr/sbin/setcap.distrib" ]; then
