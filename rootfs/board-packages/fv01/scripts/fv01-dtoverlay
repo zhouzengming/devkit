@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""fv01-dtoverlay — AidLux FV01 (QCS6490 EL2) Raspberry Pi-style DT Overlay & 40-Pin Manager.
+
+Supports:
+  - Runtime hot load/unload via of_configfs (/sys/kernel/config/device-tree/overlays/)
+  - Persistent runtime auto-load via /etc/fv01-dtoverlay.conf (remains hot-unloadable!)
+  - Boot-early U-Boot FDTOVERLAYS management in /boot/extlinux/extlinux.conf
+  - Live 40-Pin (Raspberry Pi + Qualcomm) header pinmux & conflict inspection
+"""
+
+import argparse
+import glob
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+OVERLAY_DIR = pathlib.Path("/boot/overlays")
+CFS_ROOT = pathlib.Path("/sys/kernel/config/device-tree/overlays")
+PERSIST_CONF = pathlib.Path("/etc/fv01-dtoverlay.conf")
+EXTLINUX_CONF = pathlib.Path("/boot/extlinux/extlinux.conf")
+
+# Metadata: name -> (header, pins, qup_group, description)
+CATALOG = {
+    # Raspberry Pi 40-Pin Header (Table 2)
+    "fv01-rpi-i2c0":           ("RPi-40P",  "Pins 3/5 (GPIO0/1)",        "QUP0_SE0", "I2C0 bus (100 kHz)"),
+    "fv01-rpi-i2c2":           ("RPi-40P",  "Pins 27/28 (GPIO8/9)",      "QUP0_SE2", "ID I2C2 bus (100 kHz)"),
+    "fv01-rpi-uart3":          ("RPi-40P",  "Pins 8/10 (GPIO14/15)",     "QUP0_SE3", "2-wire UART3"),
+    "fv01-rpi-spi12":          ("RPi-40P",  "Pins 19/21/23/24 (G48-51)", "QUP1_SE4", "Hardware SPI12 (/dev/spidev12.0)"),
+    "fv01-rpi-i2c12":          ("RPi-40P",  "Pins 21/19 (GPIO48/49)",    "QUP1_SE4", "I2C12 bus (Pins 23/24 remain GPIO)"),
+    "fv01-rpi-uart12":         ("RPi-40P",  "Pins 23/24 (GPIO50/51)",    "QUP1_SE4", "2-wire UART12 (Pins 19/21 remain GPIO)"),
+    "fv01-rpi-40pin-gpclk":    ("RPi-40P",  "Pins 7/32/33 (G76-78)",     "GPCLK",    "GCC_GP1/2/3 clock outputs (boot-enable)"),
+    "fv01-rpi-40pin-i2c-uart": ("RPi-40P",  "Pins 3/5/8/10/27/28",       "RPI_COMBO","Legacy combo: i2c0 + i2c2 + uart3"),
+    "fv01-rpi-40pin-spi-gpio": ("RPi-40P",  "Pins 19/21/23/24 (G48-51)", "QUP1_SE4", "Legacy bitbang spi-gpio"),
+    # Qualcomm 40-Pin Header (Table 3)
+    "fv01-qcom-spi9":          ("Qcom-40P", "Pins 1/3/5/7 (G36-39)",     "QUP1_SE1", "Hardware SPI9 (/dev/spidev9.0)"),
+    "fv01-qcom-i2c9":          ("Qcom-40P", "Pins 1/3 (GPIO36/37)",      "QUP1_SE1", "I2C9 bus (Pins 5/7 remain GPIO)"),
+    "fv01-qcom-uart9":         ("Qcom-40P", "Pins 5/7 (GPIO38/39)",      "QUP1_SE1", "2-wire UART9 (Pins 1/3 remain GPIO)"),
+    "fv01-qcom-spi14":         ("Qcom-40P", "Pins 11/13/15/17 (G56-59)", "QUP1_SE6", "Hardware SPI14 (/dev/spidev14.0)"),
+    "fv01-qcom-i2c14":         ("Qcom-40P", "Pins 11/13 (GPIO56/57)",    "QUP1_SE6", "I2C14 bus (Pins 15/17 remain GPIO)"),
+    "fv01-qcom-uart14":        ("Qcom-40P", "Pins 15/17 (GPIO58/59)",    "QUP1_SE6", "2-wire UART14 (Pins 11/13 remain GPIO)"),
+    "fv01-qcom-40pin-qup-lpi": ("Qcom-40P", "Pins 11/13/15/17 (G56-59)", "QUP1_SE6", "Legacy QUP1_SE6 SPI14 alias"),
+    "fv01-can-mcp2517fd":      ("Qcom-40P", "Pins 37/39 (G16-19,24)",    "QUP0_SE4", "SPI4 + MCP2517FD/18FD CAN (if populated)"),
+    # Display / Camera Connectors
+    "fv01-dsi-rpi-7inch":      ("DSI-22P",  "MIPI DSI0 + I2C13",         "DSI0",     "RPi 7-inch DSI display (boot-enable only)"),
+    "fv01-csi1-imx477":        ("CSI-30P",  "CSIPHY1 + CCI0",            "CSI1",     "IMX477/IMX577 camera (boot-enable)"),
+    "fv01-csi2-csi3-rpi-cam":  ("CSI-22P",  "CSIPHY2/3 + CCI1",          "CSI23",    "RPi CSI2/CSI3 cameras (boot-enable)"),
+}
+
+COMBO_GROUPS = {
+    "fv01-rpi-40pin-i2c-uart": {"QUP0_SE0", "QUP0_SE2", "QUP0_SE3"},
+}
+
+
+def require_root():
+    if os.geteuid() != 0:
+        sys.exit("error: this command requires root (use sudo)")
+
+
+def normalize_name(arg: str):
+    p = pathlib.Path(arg)
+    if p.is_file():
+        return p.stem, p.resolve()
+    name = arg[:-5] if arg.endswith(".dtbo") else arg
+    cand = OVERLAY_DIR / f"{name}.dtbo"
+    return name, cand
+
+
+def groups_for(name: str) -> set:
+    if name in COMBO_GROUPS:
+        return set(COMBO_GROUPS[name])
+    meta = CATALOG.get(name)
+    return {meta[2]} if meta else set()
+
+
+def ensure_configfs():
+    if not CFS_ROOT.is_dir():
+        subprocess.run(["modprobe", "of_configfs"], check=False)
+    if not CFS_ROOT.is_dir():
+        sys.exit(f"error: {CFS_ROOT} not available (is of_configfs module installed?)")
+
+
+def get_live_overlays() -> dict:
+    res = {}
+    if not CFS_ROOT.is_dir():
+        return res
+    for entry in sorted(CFS_ROOT.iterdir()):
+        if entry.is_dir():
+            st_file = entry / "status"
+            st = st_file.read_text().strip() if st_file.exists() else "unknown"
+            res[entry.name] = st
+    return res
+
+
+def read_persist_list() -> list:
+    if not PERSIST_CONF.exists():
+        return []
+    items = []
+    for raw in PERSIST_CONF.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line and line not in items:
+            items.append(line)
+    return items
+
+
+def write_persist_list(items: list):
+    header = [
+        "# /etc/fv01-dtoverlay.conf — Runtime DT overlays auto-loaded at boot via of_configfs",
+        "# Managed by `fv01-dtoverlay enable/disable`. Hot-unloadable anytime at runtime.",
+        "",
+    ]
+    PERSIST_CONF.write_text("\n".join(header + items) + "\n")
+
+
+def read_extlinux_overlays() -> list:
+    if not EXTLINUX_CONF.exists():
+        return []
+    in_default = False
+    for line in EXTLINUX_CONF.read_text().splitlines():
+        s = line.strip()
+        if s.startswith("LABEL "):
+            in_default = (s == "LABEL fv01-el2")
+        elif in_default and s.upper().startswith("FDTOVERLAYS "):
+            paths = s.split()[1:]
+            return [pathlib.Path(x).stem for x in paths]
+    return []
+
+
+def update_extlinux_overlays(names: list):
+    if not EXTLINUX_CONF.exists():
+        sys.exit(f"error: {EXTLINUX_CONF} not found")
+    lines = EXTLINUX_CONF.read_text().splitlines()
+    out = []
+    in_default = False
+    replaced = False
+    fdt_line = "    FDTOVERLAYS " + " ".join(f"/boot/overlays/{n}.dtbo" for n in names) if names else None
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith("LABEL "):
+            if in_default and not replaced and fdt_line:
+                out.append(fdt_line)
+                replaced = True
+            in_default = (s == "LABEL fv01-el2")
+            out.append(line)
+        elif in_default and s.upper().startswith("FDTOVERLAYS "):
+            if fdt_line:
+                out.append(fdt_line)
+            replaced = True
+        elif in_default and s.upper().startswith("FDT "):
+            out.append(line)
+            if fdt_line and not replaced:
+                out.append(fdt_line)
+                replaced = True
+        else:
+            out.append(line)
+    if in_default and not replaced and fdt_line:
+        out.append(fdt_line)
+    EXTLINUX_CONF.write_text("\n".join(out) + "\n")
+
+
+def check_conflicts(target_name: str, active_names, label: str, force: bool = False):
+    tgroups = groups_for(target_name)
+    if not tgroups:
+        return
+    for other in active_names:
+        if other == target_name:
+            continue
+        overlap = tgroups & groups_for(other)
+        if overlap:
+            msg = (f"conflict ({label}): '{target_name}' shares {', '.join(sorted(overlap))} "
+                   f"with already active '{other}'")
+            if force:
+                print(f"warn: {msg} (--force set)", file=sys.stderr)
+            else:
+                sys.exit(f"error: {msg}\nRun `sudo fv01-dtoverlay unload {other}` (or disable) first.")
+
+
+def cmd_list(_args):
+    live = get_live_overlays()
+    persist = set(read_persist_list())
+    uboot = set(read_extlinux_overlays())
+
+    avail = set(CATALOG.keys())
+    if OVERLAY_DIR.is_dir():
+        for p in OVERLAY_DIR.glob("*.dtbo"):
+            avail.add(p.stem)
+    avail.update(live.keys())
+
+    print(f"{'OVERLAY':<26} {'HEADER':<9} {'LIVE':<8} {'PERSIST':<8} {'UBOOT':<7} {'PINS / DESCRIPTION'}")
+    print("-" * 108)
+    for name in sorted(avail):
+        dtbo_exists = (OVERLAY_DIR / f"{name}.dtbo").exists()
+        hdr, pins, _, desc = CATALOG.get(name, ("custom", "-", "-", "Custom overlay"))
+        live_s = live.get(name, "-")
+        per_s = "yes" if name in persist else "-"
+        ub_s = "yes" if name in uboot else "-"
+        suffix = "" if dtbo_exists or name in live else " [missing .dtbo]"
+        print(f"{name:<26} {hdr:<9} {live_s:<8} {per_s:<8} {ub_s:<7} {pins} — {desc}{suffix}")
+
+
+def cmd_pins(_args):
+    live = get_live_overlays()
+    print("=== Active Runtime Overlays (/sys/kernel/config/device-tree/overlays) ===")
+    if live:
+        for k, v in live.items():
+            hdr, pins, grp, desc = CATALOG.get(k, ("custom", "-", "-", ""))
+            print(f"  {k:<26} [{v}]  {hdr} {pins} ({grp}) {desc}")
+    else:
+        print("  (none)")
+
+    print("\n=== Active Expansion Device Nodes ===")
+    spis = sorted(glob.glob("/dev/spidev*"))
+    print("  SPI  :", ", ".join(spis) if spis else "(none)")
+    i2cs = []
+    for p in sorted(glob.glob("/sys/bus/i2c/devices/i2c-*")):
+        devlink = os.path.realpath(p)
+        for addr in ("980000.i2c", "988000.i2c", "a84000.i2c", "a90000.i2c", "a94000.i2c", "a98000.i2c"):
+            if addr in devlink:
+                i2cs.append(f"/dev/{os.path.basename(p)} ({addr})")
+                break
+    print("  I2C  :", ", ".join(i2cs) if i2cs else "(none on 40-pin headers)")
+    uarts = []
+    for p in sorted(glob.glob("/sys/class/tty/ttyHS*")):
+        devlink = os.path.realpath(p)
+        for addr in ("98c000.serial", "a84000.serial", "a90000.serial", "a98000.serial"):
+            if addr in devlink:
+                uarts.append(f"/dev/{os.path.basename(p)} ({addr})")
+                break
+    print("  UART :", ", ".join(uarts) if uarts else "(none on 40-pin headers)")
+    print("  GPIO : gpiochip4 [f100000.pinctrl] (TLMM 0..175), gpiochip6 [33c0000.pinctrl] (LPI)")
+
+
+def cmd_load(args):
+    require_root()
+    ensure_configfs()
+    name, dtbo_path = normalize_name(args.overlay)
+    if not dtbo_path.is_file():
+        sys.exit(f"error: overlay file not found: {dtbo_path}")
+
+    live = get_live_overlays()
+    if name in live:
+        print(f"overlay '{name}' is already loaded (status={live[name]})")
+        return
+
+    check_conflicts(name, live.keys(), "runtime", force=args.force)
+
+    # Pre-load spidev module if SPI overlay so /dev/spidev* appears immediately
+    if "spi" in name:
+        subprocess.run(["modprobe", "spidev"], check=False)
+    if "can" in name:
+        subprocess.run(["modprobe", "mcp251xfd"], check=False)
+
+    target_dir = CFS_ROOT / name
+    target_dir.mkdir(exist_ok=False)
+    try:
+        data = dtbo_path.read_bytes()
+        with open(target_dir / "dtbo", "wb") as f:
+            f.write(data)
+    except OSError as e:
+        try:
+            target_dir.rmdir()
+        except OSError:
+            pass
+        sys.exit(f"error: failed to apply '{name}' ({dtbo_path}): {e}\nCheck `dmesg | tail -n 15` for details.")
+
+    status = (target_dir / "status").read_text().strip()
+    print(f"Loaded '{name}' from {dtbo_path} (status={status})")
+
+
+def cmd_unload(args):
+    require_root()
+    ensure_configfs()
+    name, _ = normalize_name(args.overlay)
+    target_dir = CFS_ROOT / name
+    if not target_dir.is_dir():
+        print(f"overlay '{name}' is not currently loaded")
+        return
+    target_dir.rmdir()
+    print(f"Unloaded '{name}' (pins released back to GPIO)")
+
+
+def cmd_enable(args):
+    require_root()
+    name, dtbo_path = normalize_name(args.overlay)
+    if not dtbo_path.is_file():
+        sys.exit(f"error: overlay file not found: {dtbo_path}")
+    items = read_persist_list()
+    if name not in items:
+        check_conflicts(name, items, "/etc/fv01-dtoverlay.conf", force=args.force)
+        items.append(name)
+        write_persist_list(items)
+        print(f"Enabled '{name}' in {PERSIST_CONF} (will auto-load on boot via of_configfs)")
+    else:
+        print(f"'{name}' is already enabled in {PERSIST_CONF}")
+    if args.now:
+        cmd_load(args)
+
+
+def cmd_disable(args):
+    require_root()
+    name, _ = normalize_name(args.overlay)
+    items = read_persist_list()
+    if name in items:
+        items = [x for x in items if x != name]
+        write_persist_list(items)
+        print(f"Disabled '{name}' in {PERSIST_CONF}")
+    else:
+        print(f"'{name}' was not in {PERSIST_CONF}")
+    if args.now:
+        cmd_unload(args)
+
+
+def cmd_boot_enable(args):
+    require_root()
+    name, dtbo_path = normalize_name(args.overlay)
+    if not dtbo_path.is_file():
+        sys.exit(f"error: overlay file not found: {dtbo_path}")
+    items = read_extlinux_overlays()
+    if name not in items:
+        check_conflicts(name, items, "U-Boot FDTOVERLAYS", force=args.force)
+        items.append(name)
+        update_extlinux_overlays(items)
+        print(f"Added /boot/overlays/{name}.dtbo to U-Boot FDTOVERLAYS in {EXTLINUX_CONF} (reboot to apply)")
+    else:
+        print(f"'{name}' is already in U-Boot FDTOVERLAYS")
+
+
+def cmd_boot_disable(args):
+    require_root()
+    name, _ = normalize_name(args.overlay)
+    items = read_extlinux_overlays()
+    if name in items:
+        items = [x for x in items if x != name]
+        update_extlinux_overlays(items)
+        print(f"Removed '{name}' from U-Boot FDTOVERLAYS in {EXTLINUX_CONF} (reboot to apply)")
+    else:
+        print(f"'{name}' was not in U-Boot FDTOVERLAYS")
+
+
+def cmd_apply_boot_config(_args):
+    require_root()
+    ensure_configfs()
+    items = read_persist_list()
+    live = get_live_overlays()
+    for name in items:
+        if name in live:
+            continue
+        ns = argparse.Namespace(overlay=name, force=False)
+        try:
+            cmd_load(ns)
+        except SystemExit as e:
+            print(f"warn: skipping '{name}': {e}", file=sys.stderr)
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="fv01-dtoverlay",
+        description="AidLux FV01 (QCS6490 EL2) Dynamic 40-Pin Device Tree Overlay Manager",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("list", help="List available overlays and live/persistent/U-Boot status").set_defaults(func=cmd_list)
+    sub.add_parser("pins", help="Show active 40-pin overlays and live SPI/I2C/UART/GPIO nodes").set_defaults(func=cmd_pins)
+
+    p_load = sub.add_parser("load", help="Hot-load an overlay immediately without rebooting")
+    p_load.add_argument("overlay", help="Overlay name (e.g. fv01-rpi-i2c0) or path to .dtbo")
+    p_load.add_argument("--force", action="store_true", help="Ignore QUP pinmux conflict guard")
+    p_load.set_defaults(func=cmd_load)
+
+    p_unload = sub.add_parser("unload", help="Hot-unload a runtime overlay and release pins back to GPIO")
+    p_unload.add_argument("overlay", help="Overlay name")
+    p_unload.set_defaults(func=cmd_unload)
+
+    p_en = sub.add_parser("enable", help="Persist overlay in /etc/fv01-dtoverlay.conf (hot-unloadable after boot)")
+    p_en.add_argument("overlay", help="Overlay name")
+    p_en.add_argument("--now", action="store_true", help="Also hot-load immediately")
+    p_en.add_argument("--force", action="store_true", help="Ignore QUP pinmux conflict guard")
+    p_en.set_defaults(func=cmd_enable)
+
+    p_dis = sub.add_parser("disable", help="Remove overlay from /etc/fv01-dtoverlay.conf")
+    p_dis.add_argument("overlay", help="Overlay name")
+    p_dis.add_argument("--now", action="store_true", help="Also hot-unload immediately")
+    p_dis.set_defaults(func=cmd_disable)
+
+    p_ben = sub.add_parser("boot-enable", help="Add overlay to U-Boot extlinux.conf FDTOVERLAYS (early-boot / reboot)")
+    p_ben.add_argument("overlay", help="Overlay name")
+    p_ben.add_argument("--force", action="store_true", help="Ignore QUP pinmux conflict guard")
+    p_ben.set_defaults(func=cmd_boot_enable)
+
+    p_bdis = sub.add_parser("boot-disable", help="Remove overlay from U-Boot extlinux.conf FDTOVERLAYS")
+    p_bdis.add_argument("overlay", help="Overlay name")
+    p_bdis.set_defaults(func=cmd_boot_disable)
+
+    sub.add_parser("apply-boot-config", help="Load all overlays listed in /etc/fv01-dtoverlay.conf").set_defaults(func=cmd_apply_boot_config)
+
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

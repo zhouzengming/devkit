@@ -1,0 +1,12 @@
+[Unit]
+Description=FV01 Dynamic Device Tree Overlay Loader (40-Pin Expansion Headers)
+After=local-fs.target systemd-modules-load.service systemd-udevd.service
+ConditionPathExists=/etc/fv01-dtoverlay.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/fv01-dtoverlay apply-boot-config
+
+[Install]
+WantedBy=multi-user.target
