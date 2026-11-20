@@ -28,6 +28,7 @@ if [ -f "$MODDIR/modules.dep" ] && grep -q "tc956x_pcie_eth" "$MODDIR/modules.de
         printf 'fv01-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override || true
     fi
 
+    modprobe ledtrig_netdev 2>/dev/null || true
     modprobe qca83xx
     modprobe tag_qca
     modprobe tc956x_pcie_eth
@@ -48,6 +49,7 @@ else
     sleep 0.5
 
     printf 'fv01-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override
+    modprobe ledtrig_netdev 2>/dev/null || true
     modprobe -d "$BASE/modules" qca83xx
     modprobe -d "$BASE/modules" tag_qca
     if [ ! -d /sys/module/tc956x_pcie_eth ]; then
@@ -58,9 +60,9 @@ else
     modprobe -d "$BASE/modules" qca8k
 fi
 
-# Wait briefly for qca8k DSA user ports swp1..swp5 to register if asynchronously probing
-for attempt in $(seq 1 20); do
-    [ -d /sys/class/net/swp1 ] && break
+# Wait for all qca8k DSA user ports swp1..swp5 to finish registering before configuring LEDs
+for attempt in $(seq 1 30); do
+    [ -d /sys/class/net/swp5 ] && break
     sleep 0.2
 done
 
@@ -71,9 +73,12 @@ done
 # Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
 #   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link
 #   - Left amber LED  (led@0): blink on TX/RX activity
+# Cycle none -> netdev after swp1..swp5 are registered so hw_control_get_device()
+# deterministically binds each LED to its registered netdev with offloaded=1.
 modprobe ledtrig_netdev 2>/dev/null || true
 for led in /sys/class/leds/qca8k-*:green:*; do
     [ -d "$led" ] || continue
+    echo none > "$led/trigger" 2>/dev/null || true
     echo netdev > "$led/trigger" 2>/dev/null || continue
     echo 0 > "$led/tx" 2>/dev/null || true
     echo 0 > "$led/rx" 2>/dev/null || true
@@ -85,6 +90,7 @@ for led in /sys/class/leds/qca8k-*:green:*; do
 done
 for led in /sys/class/leds/qca8k-*:amber:*; do
     [ -d "$led" ] || continue
+    echo none > "$led/trigger" 2>/dev/null || true
     echo netdev > "$led/trigger" 2>/dev/null || continue
     echo 0 > "$led/link_10" 2>/dev/null || true
     echo 0 > "$led/link_100" 2>/dev/null || true

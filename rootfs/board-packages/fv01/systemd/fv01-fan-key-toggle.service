@@ -1,7 +1,6 @@
 [Unit]
 Description=FV01 Volume+ & Volume- Simultaneous Fan Off / Auto Thermal Toggle
-After=multi-user.target systemd-udev-settle.service
-Wants=multi-user.target
+After=local-fs.target systemd-udevd.service
 
 [Service]
 Type=simple
