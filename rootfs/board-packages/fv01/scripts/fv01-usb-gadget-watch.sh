@@ -143,7 +143,7 @@ while :; do
         if [ "$state" = "not attached" ]; then
             recovery_attempts=0
             recovery_exhausted=0
-            if [ "$boot_phy_reinit_done" -eq 0 ] && [ "$UDC_NAME" = "a600000.usb" ]; then
+            if [ "$boot_phy_reinit_done" -eq 0 ] && [ "$UDC_NAME" = "a600000.usb" ] && [ ! -d /sys/class/typec/port0 ]; then
                 not_attached_boot_polls=$((not_attached_boot_polls + 1))
                 if [ "$not_attached_boot_polls" -ge 5 ]; then
                     boot_phy_reinit_done=1

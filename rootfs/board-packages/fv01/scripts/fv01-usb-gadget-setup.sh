@@ -13,11 +13,11 @@ if [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
     sleep 0.5
 fi
 
-# With on-chip USB EUD disabled in BL31, ADSP charger_pd may run BC1.2/APSD on
-# usb_1_hsphy (88e3000.phy) during early boot after dwc3-qcom's initial probe.
-# Re-probe dwc3-qcom cleanly while UDC is unbound so 88e3000.phy is freshly
-# initialized in UTMI device mode before binding the gadget.
-if [ -w /sys/bus/platform/drivers/dwc3-qcom/unbind ] && [ -e /sys/bus/platform/drivers/dwc3-qcom/a600000.usb ]; then
+# Fallback only when pmic_glink_ucsi (/sys/class/typec/port0) is unavailable:
+# re-probe dwc3-qcom cleanly while UDC is unbound so 88e3000.phy is freshly
+# initialized in UTMI device mode. Never unbind dwc3-qcom when typec/port0 is
+# active, as pmic_glink_ucsi holds the usb_role_switch and orientation handles.
+if [ ! -d /sys/class/typec/port0 ] && [ -w /sys/bus/platform/drivers/dwc3-qcom/unbind ] && [ -e /sys/bus/platform/drivers/dwc3-qcom/a600000.usb ]; then
     echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/unbind 2>/dev/null || true
     sleep 0.3
     echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/bind 2>/dev/null || true
@@ -30,8 +30,8 @@ if [ -w /sys/bus/platform/drivers/dwc3-qcom/unbind ] && [ -e /sys/bus/platform/d
 fi
 
 # Match gadget bcdUSB / max_speed to the active UDC capability.
-# On FV01 the Type-C SuperSpeed redriver (14-001c) is unpopulated and the DTB
-# configures a600000.usb as high-speed (usb2-phy + qcom,select-utmi-as-pipe-clk).
+# Under SuperSpeed UDC (USB 3.2 Gen 1), Linux composite.c automatically sets
+# bcdUSB=0x0320 on SuperSpeed links and 0x0210 (BOS-capable) on High-Speed cables.
 UDC_MAX_SPEED="high-speed"
 for udc_spd in /sys/class/udc/*/maximum_speed; do
     if [ -r "$udc_spd" ]; then

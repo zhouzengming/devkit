@@ -1,5 +1,5 @@
 diff --git a/core/pta/qcom/pas/platform/kodiak/lpass.c b/core/pta/qcom/pas/platform/kodiak/lpass.c
-index d12f436..ded2db1 100644
+index d12f436..4e81aab 100644
 --- a/core/pta/qcom/pas/platform/kodiak/lpass.c
 +++ b/core/pta/qcom/pas/platform/kodiak/lpass.c
 @@ -16,7 +16,7 @@
@@ -11,7 +11,13 @@ index d12f436..ded2db1 100644
  	{ .name = "rng", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x010d4000, .pa = 0x010d4000, .len = 0x00001000, },
  	{ .name = "mailbox", .flags = IOMMU_READ | IOMMU_WRITE,
-@@ -33,8 +33,20 @@ static const struct fw_rsc_devmem lpass_mem_res[] = {
+@@ -29,12 +29,26 @@ static const struct fw_rsc_devmem lpass_mem_res[] = {
+ 		.da = 0x01f40000, .pa = 0x01f40000, .len = 0x00020000, },
+ 	{ .name = "smem", .flags = IOMMU_READ | IOMMU_WRITE,
+ 		.da = 0x80900000, .pa = 0x80900000, .len = 0x00200000, },
++	{ .name = "adsp_rpc_heap", .flags = IOMMU_READ | IOMMU_WRITE,
++		.da = 0x9cb80000, .pa = 0x9cb80000, .len = 0x00800000, },
+ 	{ .name = "gcc", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x00100000, .pa = 0x00100000, .len = 0x001F0000, },
  	{ .name = "cmd_db", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x80860000, .pa = 0x80860000, .len = 0x00020000, },
