@@ -1,13 +1,15 @@
 [Unit]
 Description=Qualcomm cDSP FastRPC Daemon
-After=dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
+After=dsp.mount dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
 ConditionPathExists=|/dev/fastrpc-cdsp
 ConditionPathExists=|/dev/fastrpc-cdsp-secure
 
 [Service]
 Type=exec
-Environment=LD_LIBRARY_PATH=/usr/local/lib:/data/fv01-build/fastrpc-stage/lib
-ExecStart=/bin/sh -c 'if [ -x /usr/local/sbin/cdsprpcd ]; then exec /usr/local/sbin/cdsprpcd; else exec /data/fv01-build/fastrpc-stage/sbin/cdsprpcd; fi'
+Environment=LD_LIBRARY_PATH=/usr/local/lib:/opt/qairt/lib/aarch64-oe-linux-gcc11.2
+Environment="DSP_LIBRARY_PATH=/dsp/cdsp;/opt/qairt/lib/hexagon-v68/unsigned;/usr/lib/dsp;/usr/local/share/fastrpc_test/v68"
+Environment="ADSP_LIBRARY_PATH=/dsp/cdsp;/opt/qairt/lib/hexagon-v68/unsigned;/usr/lib/dsp;/usr/local/share/fastrpc_test/v68"
+ExecStart=/usr/local/sbin/cdsprpcd
 Restart=on-failure
 RestartSec=5
 RestartForceExitStatus=SIGTERM

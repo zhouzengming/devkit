@@ -256,6 +256,20 @@ if [ -f "$TARGET_ROOT/usr/share/misc/pci.ids" ]; then
     ln -snf /usr/share/misc/pci.ids "$TARGET_ROOT/usr/share/hwdata/pci.ids"
 fi
 
+# Standard FastRPC / QAIRT DSP shell symlinks backed by /dsp (dsp_a partition)
+install -d "$TARGET_ROOT/usr/lib/dsp" "$TARGET_ROOT/usr/lib/rfsa" \
+           "$TARGET_ROOT/etc/profile.d" "$TARGET_ROOT/etc/ld.so.conf.d"
+ln -snf /dsp/cdsp "$TARGET_ROOT/usr/lib/dsp/cdsp"
+ln -snf /dsp/adsp "$TARGET_ROOT/usr/lib/dsp/adsp"
+ln -snf /dsp/cdsp/fastrpc_shell_3 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_3"
+ln -snf /dsp/cdsp/fastrpc_shell_unsigned_3 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_unsigned_3"
+ln -snf /dsp/adsp/fastrpc_shell_0 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_0"
+ln -snf /usr/lib/dsp "$TARGET_ROOT/usr/lib/rfsa/adsp"
+install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv01-qairt-dsp.sh"
+cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
+/opt/qairt/lib/aarch64-oe-linux-gcc11.2
+EOF
+
 if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
     install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
     install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/ubuntu/.config/monitors.xml"
