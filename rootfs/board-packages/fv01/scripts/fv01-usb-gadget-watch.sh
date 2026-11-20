@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# FV01 Type-C USB Gadget UDC Binder, usb0 Link Keeper, and Role-Switch Recovery Daemon
+# FV01 Type-C USB Gadget UDC Binder, usb0 Link Keeper, and Bounded Soft-Rebind Watcher
 set -u
 
 G=/sys/kernel/config/usb_gadget/g1
@@ -9,7 +9,9 @@ UDC_NAME=
 STATE=
 unconfigured_polls=0
 ffs_dead_polls=0
-stage1_tried=0
+recovery_attempts=0
+MAX_RECOVERY_ATTEMPTS=1
+recovery_exhausted=0
 
 log() {
     printf 'FV01 usb-gadget-watch: %s\n' "$*" >&2
@@ -48,21 +50,6 @@ wait_ffs_ready() {
     return 1
 }
 
-wait_udc_ready() {
-    target_udc="$1"
-    i=0
-    while [ "$i" -lt 35 ]; do
-        if [ -e "/sys/class/udc/$target_udc/state" ] && [ ! -d /sys/bus/usb/devices/usb4 ]; then
-            UDC_NAME="$target_udc"
-            STATE="/sys/class/udc/$target_udc/state"
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 0.2
-    done
-    discover_udc || return 1
-}
-
 wait_configured() {
     i=0
     while [ "$i" -lt 14 ]; do
@@ -77,8 +64,9 @@ wait_configured() {
 }
 
 bind_gadget_clean() {
-    if [ -w "$G/max_speed" ]; then
-        printf 'super-speed\n' > "$G/max_speed" 2>/dev/null || true
+    if [ -w "$G/max_speed" ] && [ -r "/sys/class/udc/$UDC_NAME/maximum_speed" ]; then
+        udc_max=$(cat "/sys/class/udc/$UDC_NAME/maximum_speed" 2>/dev/null || echo "high-speed")
+        printf '%s\n' "$udc_max" > "$G/max_speed" 2>/dev/null || true
     fi
     printf '%s\n' "$UDC_NAME" > "$G/UDC" 2>/dev/null
 }
@@ -100,93 +88,85 @@ while :; do
     state=$(cat "$STATE" 2>/dev/null || true)
     udc=$(cat "$G/UDC" 2>/dev/null || true)
     cur_role=$(cat "$ROLE_SW" 2>/dev/null || true)
-    up_int=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 20)
 
-    vbus=0
     if [ "$cur_role" = "host" ]; then
-        vbus=0
-    elif [ -d /sys/class/typec/port0 ] && [ ! -e /sys/class/typec/port0-partner ]; then
-        vbus=0
-    elif [ "$cur_role" = "none" ] && [ "$up_int" -lt 14 ]; then
-        vbus=0
-    elif [ -e /dev/usb-ffs/adb/ep1 ]; then
-        vbus=1
+        unconfigured_polls=0
+        recovery_attempts=0
+        recovery_exhausted=0
+        sleep 1
+        continue
     fi
 
-    if [ "$vbus" -eq 1 ]; then
-        if [ "$state" = "configured" ]; then
-            unconfigured_polls=0
-            stage1_tried=0
-            adbd_pid=$(pidof adbd 2>/dev/null | awk '{print $1}')
-            if [ -n "$adbd_pid" ] && ! grep -qx 'UsbFfs-worker' /proc/"$adbd_pid"/task/*/comm 2>/dev/null; then
-                ffs_dead_polls=$((ffs_dead_polls + 1))
-                if [ "$ffs_dead_polls" -ge 3 ]; then
-                    log "UDC configured (NCM active) but adbd missing UsbFfs-worker; rebinding UDC ($UDC_NAME)"
-                    ffs_dead_polls=0
-                    printf '\n' > "$G/UDC" 2>/dev/null || true
-                    sleep 0.5
-                    systemctl restart adbd.service 2>/dev/null || true
-                    wait_ffs_ready && bind_gadget_clean || true
-                    wait_configured || true
-                fi
-            else
+    if [ -d /sys/class/typec/port0 ] && [ ! -e /sys/class/typec/port0-partner ]; then
+        unconfigured_polls=0
+        recovery_attempts=0
+        recovery_exhausted=0
+        sleep 1
+        continue
+    fi
+
+    if [ "$state" = "configured" ]; then
+        unconfigured_polls=0
+        recovery_attempts=0
+        recovery_exhausted=0
+        adbd_pid=$(pidof adbd 2>/dev/null | awk '{print $1}')
+        if [ -n "$adbd_pid" ] && ! grep -qx 'UsbFfs-worker' /proc/"$adbd_pid"/task/*/comm 2>/dev/null; then
+            ffs_dead_polls=$((ffs_dead_polls + 1))
+            if [ "$ffs_dead_polls" -ge 3 ]; then
+                log "UDC configured (NCM active) but adbd missing UsbFfs-worker; rebinding UDC ($UDC_NAME)"
                 ffs_dead_polls=0
-            fi
-        elif [ -z "$udc" ]; then
-            if wait_ffs_ready && bind_gadget_clean; then
-                log "bound UDC ($UDC_NAME) after FunctionFS ADB ready"
+                printf '\n' > "$G/UDC" 2>/dev/null || true
+                sleep 1
+                systemctl restart adbd.service 2>/dev/null || true
+                wait_ffs_ready && bind_gadget_clean || true
                 wait_configured || true
             fi
-            unconfigured_polls=0
         else
+            ffs_dead_polls=0
+        fi
+    elif [ -z "$udc" ]; then
+        if wait_ffs_ready && bind_gadget_clean; then
+            log "bound UDC ($UDC_NAME) after FunctionFS ADB ready"
+            wait_configured || true
+        fi
+        unconfigured_polls=0
+    elif [ "$state" = "not attached" ] || [ "$state" = "suspended" ] || [ "$state" = "powered" ]; then
+        # Cable unplugged or host idle: keep UDC bound passively and reset recovery latch
+        # so the next physical plug/reset gets a fresh recovery budget. Never cycle to host mode.
+        unconfigured_polls=0
+        if [ "$state" = "not attached" ]; then
+            recovery_attempts=0
+            recovery_exhausted=0
+        fi
+    elif [ "$state" = "default" ] || [ "$state" = "addressed" ]; then
+        # Host attached but enumeration has not completed (e.g., Windows EUD 05C6:9501 DevAddr=2 collision).
+        # Wait past Windows usbhub3's ~21s enumeration timeout, perform at most MAX_RECOVERY_ATTEMPTS
+        # clean soft-rebinds (NEVER switch role to host against an upstream PC/EUD hub!), then stay quiet.
+        if [ "$recovery_exhausted" -eq 0 ]; then
             unconfigured_polls=$((unconfigured_polls + 1))
-            threshold=10
-            [ "$state" = "addressed" ] && threshold=15
-            if [ "$unconfigured_polls" -ge "$threshold" ]; then
-                saved_udc="$UDC_NAME"
-                if [ "$stage1_tried" -eq 0 ]; then
-                    log "UDC ($saved_udc) state='$state' for ${unconfigured_polls}s; Stage-1 USB role cycle"
-                    stage1_tried=1
+            if [ "$unconfigured_polls" -ge 25 ]; then
+                if [ "$recovery_attempts" -lt "$MAX_RECOVERY_ATTEMPTS" ]; then
+                    recovery_attempts=$((recovery_attempts + 1))
+                    log "UDC ($UDC_NAME) stalled in state='$state' for ${unconfigured_polls}s; clean soft-rebind attempt ${recovery_attempts}/${MAX_RECOVERY_ATTEMPTS} (no host role switch)"
                     printf '\n' > "$G/UDC" 2>/dev/null || true
-                    sleep 0.5
-                    if [ -w "$ROLE_SW" ]; then
-                        printf 'host\n' > "$ROLE_SW" 2>/dev/null || true
-                        sleep 2
-                        printf 'device\n' > "$ROLE_SW" 2>/dev/null || true
-                    fi
-                    if wait_udc_ready "$saved_udc" && wait_ffs_ready && bind_gadget_clean; then
+                    sleep 1.5
+                    systemctl restart adbd.service 2>/dev/null || true
+                    if wait_ffs_ready && bind_gadget_clean; then
                         if wait_configured; then
-                            log "Stage-1 recovery succeeded: UDC ($UDC_NAME) configured"
-                            stage1_tried=0
+                            log "soft-rebind succeeded: UDC ($UDC_NAME) configured"
+                            recovery_attempts=0
+                            recovery_exhausted=0
                         fi
                     fi
                 else
-                    log "UDC ($saved_udc) state='$state' after Stage-1; Stage-2 adbd + role reset"
-                    stage1_tried=0
-                    printf '\n' > "$G/UDC" 2>/dev/null || true
-                    sleep 0.5
-                    if [ -w "$ROLE_SW" ]; then
-                        printf 'host\n' > "$ROLE_SW" 2>/dev/null || true
-                        sleep 2
-                        printf 'device\n' > "$ROLE_SW" 2>/dev/null || true
-                    fi
-                    if wait_udc_ready "$saved_udc"; then
-                        systemctl restart adbd.service 2>/dev/null || true
-                        sleep 1.5
-                        if [ -z "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
-                            wait_ffs_ready && bind_gadget_clean || true
-                        fi
-                        if wait_configured; then
-                            log "Stage-2 recovery succeeded: UDC ($UDC_NAME) configured"
-                        fi
-                    fi
+                    log "UDC ($UDC_NAME) still in state='$state' after ${MAX_RECOVERY_ATTEMPTS} soft-rebind(s); stopping retries to prevent host error popup storm (replug USB cable or resolve EUD 05C6:9501 address collision)"
+                    recovery_exhausted=1
                 fi
                 unconfigured_polls=0
             fi
         fi
     else
         unconfigured_polls=0
-        stage1_tried=0
     fi
 
     sleep 1

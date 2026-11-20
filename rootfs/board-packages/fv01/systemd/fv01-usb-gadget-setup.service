@@ -8,6 +8,7 @@ Before=adbd.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/fv01-usb-gadget-setup.sh
+ExecStop=/bin/sh -c 'G=/sys/kernel/config/usb_gadget/g1; [ -w "$G/UDC" ] && echo "" > "$G/UDC" 2>/dev/null || true'
 
 [Install]
 WantedBy=sysinit.target multi-user.target

@@ -13,17 +13,33 @@ if [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
     sleep 0.5
 fi
 
+# Match gadget bcdUSB / max_speed to the active UDC capability.
+# On FV01 the Type-C SuperSpeed redriver (14-001c) is unpopulated and the DTB
+# configures a600000.usb as high-speed (usb2-phy + qcom,select-utmi-as-pipe-clk).
+UDC_MAX_SPEED="high-speed"
+for udc_spd in /sys/class/udc/*/maximum_speed; do
+    if [ -r "$udc_spd" ]; then
+        UDC_MAX_SPEED=$(cat "$udc_spd" 2>/dev/null || echo "high-speed")
+        break
+    fi
+done
+
+case "$UDC_MAX_SPEED" in
+    super-speed*) GADGET_BCD_USB=0x0210 ;;
+    *)            GADGET_BCD_USB=0x0200 ;;
+esac
+
 # Linux Foundation Multifunction Composite Gadget (IAD: 0xEF / 0x02 / 0x01)
-echo 0x1d6b > "$G/idVendor"
-echo 0x0104 > "$G/idProduct"
-echo 0x0210 > "$G/bcdUSB"
-echo 0x0100 > "$G/bcdDevice"
-echo 0xEF   > "$G/bDeviceClass"
-echo 0x02   > "$G/bDeviceSubClass"
-echo 0x01   > "$G/bDeviceProtocol"
+echo 0x1d6b          > "$G/idVendor"
+echo 0x0104          > "$G/idProduct"
+echo "$GADGET_BCD_USB" > "$G/bcdUSB"
+echo 0x0100          > "$G/bcdDevice"
+echo 0xEF            > "$G/bDeviceClass"
+echo 0x02            > "$G/bDeviceSubClass"
+echo 0x01            > "$G/bDeviceProtocol"
 
 if [ -w "$G/max_speed" ]; then
-    echo super-speed > "$G/max_speed" 2>/dev/null || true
+    echo "$UDC_MAX_SPEED" > "$G/max_speed" 2>/dev/null || true
 fi
 
 mkdir -p "$G/strings/0x409"
