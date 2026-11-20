@@ -26,18 +26,19 @@ index b4f4247..bb967b6 100644
      <file preprocess="xml-stripblanks" alias="options-symbolic.svg">icons/options-symbolic.svg</file>
      <file preprocess="xml-stripblanks" alias="processor-symbolic.svg">icons/processor-symbolic.svg</file>
 diff --git a/debian/changelog b/debian/changelog
-index 91bc6aa..af4f0f5 100644
+index 91bc6aa..6c3eb99 100644
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,12 @@
-+resources (1.10.2-0ubuntu3.1+fv02) resolute; urgency=medium
+@@ -1,3 +1,13 @@
++resources (1.10.2-0ubuntu3.1+fv03) resolute; urgency=medium
 +
++  * Search Debian/Ubuntu /usr/share/misc/pci.ids in addition to /usr/share/hwdata/pci.ids.
++  * Resolve Manufacturer, Display Name, and Link details for QCA8337 DSA Ethernet (swp*) and USB-NCM gadget (usb0).
 +  * Hide all non-LUN0 UFS firmware/boot LUNs (sdb/sdc/sdd/sde/sdf), keeping only main LUN0 sda.
-+  * Classify swp*/usb* as Ethernet, permanently hide DSA CPU conduit (eth0), unwired swp3, and sit*.
-+  * Dynamically show/hide DSA switch ports (swp1/2/4/5) and USB-NCM gadget (usb0) based on link operstate.
++  * Classify swp*/usb* as Ethernet, permanently hide DSA conduit (eth0), unwired swp3, and sit*; dynamically hide disconnected swp*/usb0.
 +  * Preserve ARM64 DeviceTree memory, Qualcomm Adreno 643 GPU + msm fdinfo, Hexagon HTP v68 NPU, and Venus VPU 2.0 support.
 +
-+ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 10:20:00 +0800
++ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 10:38:00 +0800
 +
  resources (1.10.2-0ubuntu3.1) resolute; urgency=medium
  
@@ -351,6 +352,45 @@ index 7d15025..3f18caf 100644
  
  pub static NICE_TO_LABEL: LazyLock<HashMap<Niceness, (String, u32)>> = LazyLock::new(|| {
      let mut hash_map = HashMap::new();
+diff --git a/src/ui/pages/network.rs b/src/ui/pages/network.rs
+index d787bbb..643cce7 100644
+--- a/src/ui/pages/network.rs
++++ b/src/ui/pages/network.rs
+@@ -248,8 +248,8 @@ impl ResNetwork {
+ 
+         imp.manufacturer.set_subtitle(
+             &network_interface
+-                .device
+-                .map_or_else(|| i18n("N/A"), |device| device.vendor().name().to_string()),
++                .manufacturer_name()
++                .unwrap_or_else(|| i18n("N/A")),
+         );
+ 
+         imp.driver.set_subtitle(
+@@ -291,7 +291,10 @@ impl ResNetwork {
+         imp.link.set_subtitle(
+             &wifi_link
+                 .as_ref()
+-                .map_or_else(|_| i18n("N/A"), std::string::ToString::to_string),
++                .map(std::string::ToString::to_string)
++                .ok()
++                .or_else(|| network_interface.wired_link_description())
++                .unwrap_or_else(|| i18n("N/A")),
+         );
+ 
+         imp.link_speed.set_subtitle(
+@@ -424,7 +427,10 @@ impl ResNetwork {
+         imp.link.set_subtitle(
+             &wifi_link
+                 .as_ref()
+-                .map_or_else(|_| i18n("N/A"), std::string::ToString::to_string),
++                .map(std::string::ToString::to_string)
++                .ok()
++                .or_else(|| network_data.inner.wired_link_description())
++                .unwrap_or_else(|| i18n("N/A")),
+         );
+ 
+         imp.link_speed.set_subtitle(
 diff --git a/src/ui/pages/npu.rs b/src/ui/pages/npu.rs
 index 1ae3a3d..61c1e34 100644
 --- a/src/ui/pages/npu.rs
@@ -1078,7 +1118,7 @@ index 726410f..58f7e4a 100644
  
      pub fn pkexec_dmidecode() -> Result<Vec<MemoryDevice>> {
 diff --git a/src/utils/network.rs b/src/utils/network.rs
-index abf4c6a..c9ea45a 100644
+index abf4c6a..8c1fad0 100644
 --- a/src/utils/network.rs
 +++ b/src/utils/network.rs
 @@ -21,6 +21,8 @@ const INTERFACE_TYPE_MAP: &[(&str, InterfaceType)] = &[
@@ -1141,6 +1181,59 @@ index abf4c6a..c9ea45a 100644
          }
          Ok(list)
      }
+@@ -242,9 +280,52 @@ impl NetworkInterface {
+         self.device_label
+             .clone()
+             .or_else(|| self.device.map(|device| device.name().to_string()))
++            .or_else(|| {
++                let ifname = self.interface_name.to_string_lossy();
++                match self.driver_name.as_deref() {
++                    Some("qca8k") => Some(format!("Qualcomm QCA8337 Gigabit Switch ({ifname})")),
++                    Some(d) if d.starts_with("configfs-gadget") => {
++                        Some(format!("Qualcomm USB-NCM Gadget ({ifname})"))
++                    }
++                    _ => None,
++                }
++            })
+             .unwrap_or_else(|| self.interface_name.to_string_lossy().to_string())
+     }
+ 
++    pub fn manufacturer_name(&self) -> Option<String> {
++        if let Some(device) = self.device {
++            return Some(device.vendor().name().to_string());
++        }
++        match self.driver_name.as_deref() {
++            Some("qca8k") => Some("Qualcomm Atheros, Inc.".to_string()),
++            Some(d) if d.starts_with("configfs-gadget") => {
++                Some("Qualcomm Technologies, Inc.".to_string())
++            }
++            _ => None,
++        }
++    }
++
++    pub fn wired_link_description(&self) -> Option<String> {
++        match self.driver_name.as_deref() {
++            Some("qca8k") => {
++                let duplex = std::fs::read_to_string(self.sysfs_path.join("duplex"))
++                    .unwrap_or_default()
++                    .trim()
++                    .to_string();
++                if let Ok(speed) = read_parsed::<usize>(self.sysfs_path.join("speed")) {
++                    if !duplex.is_empty() {
++                        return Some(format!("{speed}BASE-T ({duplex} duplex · QCA8337)"));
++                    }
++                    return Some(format!("{speed}BASE-T (QCA8337 DSA)"));
++                }
++                Some("QCA8337 Gigabit DSA".to_string())
++            }
++            Some(d) if d.starts_with("configfs-gadget") => Some("USB 2.0 High-Speed NCM".to_string()),
++            _ => None,
++        }
++    }
++
+     /// Returns the amount of bytes sent by this Network
+     /// Interface.
+     ///
 diff --git a/src/utils/npu/mod.rs b/src/utils/npu/mod.rs
 index 34c9a43..e95225e 100644
 --- a/src/utils/npu/mod.rs
@@ -1714,3 +1807,27 @@ index 0000000..4c909f0
 +        bail!("not supported")
 +    }
 +}
+diff --git a/src/utils/pci.rs b/src/utils/pci.rs
+index 1ea7c34..cf5dcd9 100644
+--- a/src/utils/pci.rs
++++ b/src/utils/pci.rs
+@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
+ use log::{debug, info, trace, warn};
+ 
+ const PATH_PCI_IDS: &str = "/usr/share/hwdata/pci.ids";
++const PATH_PCI_IDS_DEBIAN: &str = "/usr/share/misc/pci.ids";
+ const PATH_PCI_IDS_FLATPAK: &str = "/run/host/usr/share/hwdata/pci.ids";
+ 
+ static VENDORS: LazyLock<BTreeMap<u16, Vendor>> = LazyLock::new(|| {
+@@ -223,8 +224,9 @@ fn init() -> Result<BTreeMap<u16, Vendor>> {
+     //
+     // if that doesn't work, we're either not on flatpak or we're not allowed to see the host's pci.ids for some reason,
+     // so try to either access flatpak's own (probably older) pci.ids or the host's if we're not on flatpak
+-    let file =
+-        std::fs::File::open(PATH_PCI_IDS_FLATPAK).or_else(|_| std::fs::File::open(PATH_PCI_IDS))?;
++    let file = std::fs::File::open(PATH_PCI_IDS_FLATPAK)
++        .or_else(|_| std::fs::File::open(PATH_PCI_IDS))
++        .or_else(|_| std::fs::File::open(PATH_PCI_IDS_DEBIAN))?;
+     trace!("pci.ids file opened");
+ 
+     let reader = std::io::BufReader::new(file);

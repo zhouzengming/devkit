@@ -246,6 +246,14 @@ install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT
 install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-fan-key-toggle" "$TARGET_ROOT/usr/local/sbin/fv01-fan-key-toggle"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-lscpu-wrapper.py" "$TARGET_ROOT/usr/local/bin/lscpu"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-eject-wrapper.sh" "$TARGET_ROOT/usr/local/bin/eject"
+install -d "$TARGET_ROOT/etc/systemd/system/udisks2.service.d"
+install -m 0644 "$STAGE_DIR/fv01/systemd/udisks2.service.d/10-fv01-path.conf" \
+    "$TARGET_ROOT/etc/systemd/system/udisks2.service.d/10-fv01-path.conf"
+if [ -f "$TARGET_ROOT/usr/share/misc/pci.ids" ]; then
+    install -d "$TARGET_ROOT/usr/share/hwdata"
+    ln -snf /usr/share/misc/pci.ids "$TARGET_ROOT/usr/share/hwdata/pci.ids"
+fi
 
 if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
     install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
