@@ -9,6 +9,7 @@ Type=exec
 Environment=LD_LIBRARY_PATH=/usr/local/lib
 Environment="DSP_LIBRARY_PATH=/dsp/adsp;/usr/lib/dsp"
 Environment="ADSP_LIBRARY_PATH=/dsp/adsp;/usr/lib/dsp"
+Environment="ADSP_AVS_CFG_PATH=/usr/lib/dsp"
 ExecStart=/usr/local/sbin/adsprpcd
 Restart=on-failure
 RestartSec=5
