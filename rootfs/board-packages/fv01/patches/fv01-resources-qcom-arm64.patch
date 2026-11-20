@@ -26,10 +26,17 @@ index b4f4247..bb967b6 100644
      <file preprocess="xml-stripblanks" alias="options-symbolic.svg">icons/options-symbolic.svg</file>
      <file preprocess="xml-stripblanks" alias="processor-symbolic.svg">icons/processor-symbolic.svg</file>
 diff --git a/debian/changelog b/debian/changelog
-index 91bc6aa..6c3eb99 100644
+index 91bc6aa..98eaeed 100644
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,13 @@
+@@ -1,3 +1,20 @@
++resources (1.10.2-0ubuntu3.1+fv04) resolute; urgency=medium
++
++  * Support unified msm DRM device (msm_dpu owning renderD128) in addition to split gpu/kms mode, resolving Adreno devfreq from /sys/class/devfreq/*gpu*.
++  * Preserve all FV01 patches (pci.ids, QCA8337/USB-NCM Network, non-LUN0 UFS filtering, ARM64 DT Memory, Adreno 643 GPU + msm fdinfo, Hexagon HTP v68 NPU, Venus VPU 2.0).
++
++ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 12:18:00 +0800
++
 +resources (1.10.2-0ubuntu3.1+fv03) resolute; urgency=medium
 +
 +  * Search Debian/Ubuntu /usr/share/misc/pci.ids in addition to /usr/share/hwdata/pci.ids.
@@ -699,10 +706,10 @@ index f2322d2..b005e75 100644
      }
 diff --git a/src/utils/gpu/adreno.rs b/src/utils/gpu/adreno.rs
 new file mode 100644
-index 0000000..d29ce99
+index 0000000..69098d1
 --- /dev/null
 +++ b/src/utils/gpu/adreno.rs
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,237 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::gpu_usage::GpuIdentifier;
@@ -738,13 +745,31 @@ index 0000000..d29ce99
 +        let dev_dir = sysfs_path.join("device");
 +        let devfreq_path = glob(&format!("{}/devfreq/*", dev_dir.to_string_lossy()))
 +            .ok()
-+            .and_then(|it| it.flatten().next());
++            .and_then(|it| it.flatten().next())
++            .or_else(|| {
++                glob("/sys/class/devfreq/*gpu*")
++                    .ok()
++                    .and_then(|it| it.flatten().next())
++            });
 +
 +        let max_freq_hz = devfreq_path
 +            .as_ref()
 +            .and_then(|p| read_parsed::<f64>(p.join("max_freq")).ok());
 +
-+        let uevent = read_uevent(dev_dir.join("uevent")).unwrap_or_default();
++        let gpu_dev_dir = if dev_dir.join("devfreq").exists() {
++            dev_dir.clone()
++        } else if let Some(ref df) = devfreq_path {
++            let df_dev = df.join("device");
++            if df_dev.exists() {
++                df_dev
++            } else {
++                dev_dir.clone()
++            }
++        } else {
++            dev_dir.clone()
++        };
++
++        let uevent = read_uevent(gpu_dev_dir.join("uevent")).unwrap_or_default();
 +        let compat = uevent
 +            .get("OF_COMPATIBLE_0")
 +            .cloned()
@@ -765,7 +790,7 @@ index 0000000..d29ce99
 +            "Qualcomm Adreno GPU".to_string()
 +        };
 +
-+        let dev_basename = std::fs::canonicalize(&dev_dir)
++        let dev_basename = std::fs::canonicalize(&gpu_dev_dir)
 +            .ok()
 +            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
 +            .unwrap_or_else(|| "3d00000.gpu".to_string());
@@ -923,7 +948,7 @@ index 0000000..d29ce99
 +    }
 +}
 diff --git a/src/utils/gpu/mod.rs b/src/utils/gpu/mod.rs
-index 521fed6..e18dd59 100644
+index 521fed6..717d3f6 100644
 --- a/src/utils/gpu/mod.rs
 +++ b/src/utils/gpu/mod.rs
 @@ -1,3 +1,4 @@
@@ -940,15 +965,6 @@ index 521fed6..e18dd59 100644
  use crate::utils::{
      link::{Link, LinkData},
      read_parsed,
-@@ -32,7 +33,7 @@ pub const VID_AMD: u16 = 0x1002;
- pub const VID_INTEL: u16 = 0x8086;
- pub const VID_NVIDIA: u16 = 0x10DE;
- 
--const BLOCKLISTED_DRIVERS: &[&str] = &["simple-framebuffer", "evdi"];
-+const BLOCKLISTED_DRIVERS: &[&str] = &["simple-framebuffer", "evdi", "msm_dpu"];
- 
- static RE_CARD_ENUMARATOR: Lazy<Regex> = lazy_regex!(r"(\d+)\/?$");
- 
 @@ -116,6 +117,7 @@ impl GpuData {
  
  #[derive(Debug, Clone)]
@@ -965,11 +981,31 @@ index 521fed6..e18dd59 100644
              Gpu::Amd(gpu) => gpu,
              Gpu::Intel(gpu) => gpu,
              Gpu::Nvidia(gpu) => gpu,
-@@ -327,6 +330,17 @@ impl Gpu {
+@@ -294,6 +297,19 @@ impl Gpu {
+             bail!("blocklisted driver");
+         }
+ 
++        if driver == "msm_dpu" {
++            let has_render_node = glob(&format!(
++                "{}/drm/renderD*",
++                sysfs_device_path.to_string_lossy()
++            ))
++            .ok()
++            .and_then(|mut it| it.next())
++            .is_some();
++            if !has_render_node {
++                bail!("split display-only msm_dpu without render node");
++            }
++        }
++
+         let (gpu, gpu_category) = if vid == VID_AMD || driver == "amdgpu" {
+             (
+                 Gpu::Amd(AmdGpu::new(
+@@ -327,6 +343,17 @@ impl Gpu {
                  )),
                  "NVIDIA",
              )
-+        } else if driver == "adreno" || driver == "msm" {
++        } else if driver == "adreno" || driver == "msm" || driver == "msm_dpu" {
 +            (
 +                Gpu::Adreno(AdrenoGpu::new(
 +                    device,
@@ -983,7 +1019,7 @@ index 521fed6..e18dd59 100644
          } else if driver == "v3d" {
              (
                  Gpu::V3d(V3dGpu::new(
-@@ -366,6 +380,32 @@ impl Gpu {
+@@ -366,6 +393,32 @@ impl Gpu {
          Ok(self.device().context("no device")?.vendor())
      }
  

@@ -83,6 +83,8 @@ chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential autoconf automake libtool pkg-config libyaml-dev libbsd-dev \
     ubuntu-desktop-minimal gdm3 gnome-shell fonts-noto-cjk \
     mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri \
+    mesa-opencl-icd clinfo opencl-headers ocl-icd-opencl-dev \
+    glslang-tools spirv-tools vulkan-validationlayers libgbm-dev libdrm-dev \
     mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils \
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg
 
@@ -266,6 +268,9 @@ ln -snf /dsp/cdsp/fastrpc_shell_unsigned_3 "$TARGET_ROOT/usr/lib/dsp/fastrpc_she
 ln -snf /dsp/adsp/fastrpc_shell_0 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_0"
 ln -snf /usr/lib/dsp "$TARGET_ROOT/usr/lib/rfsa/adsp"
 install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv01-qairt-dsp.sh"
+install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-gpu-opencl.sh" "$TARGET_ROOT/etc/profile.d/fv01-gpu-opencl.sh"
+install -d "$TARGET_ROOT/etc/environment.d"
+install -m 0644 "$STAGE_DIR/fv01/environment.d/60-fv01-gpu.conf" "$TARGET_ROOT/etc/environment.d/60-fv01-gpu.conf"
 cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
 EOF
