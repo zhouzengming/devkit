@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# fv01-eud — AidLux FV01 (QCS6490 EL2) Dynamic EUD & Optional CoreSight Controller
+set -euo pipefail
+
+EUD_DEV="/sys/bus/platform/devices/88e0000.eud"
+EUD_ENABLE="${EUD_DEV}/enable"
+UDC_DIR="/sys/class/udc/a600000.usb"
+TYPEC_DIR="/sys/class/typec/port0"
+CS_DIR="/sys/bus/coresight/devices"
+
+CS_MODULES=(
+	coresight
+	coresight_dummy
+	coresight_funnel
+	coresight_replicator
+	coresight_tmc
+	coresight_catu
+	coresight_tpiu
+	coresight_stm
+	coresight_etm4x
+	coresight_cti
+	coresight_tpda
+	coresight_tpdm
+	stm_p_basic
+	stm_p_sys_t
+	stm_console
+	stm_heartbeat
+)
+
+CS_MODULES_REV=(
+	stm_heartbeat
+	stm_console
+	stm_p_sys_t
+	stm_p_basic
+	coresight_tpdm
+	coresight_tpda
+	coresight_cti
+	coresight_etm4x
+	coresight_stm
+	coresight_tpiu
+	coresight_catu
+	coresight_tmc
+	coresight_replicator
+	coresight_funnel
+	coresight_dummy
+	coresight
+	stm_core
+)
+
+usage() {
+	cat <<'EOF'
+Usage: fv01-eud <command> [options]
+
+Commands:
+  status                    Show EUD, USB 3.2 Gen 1 UDC, Type-C, and CoreSight status
+  on [--force]              Enable EUD (05C6:9500/9501) dynamically; requires SuperSpeed unless --force
+  off                       Disable EUD dynamically
+  coresight-on              Load optional CoreSight/QDSS & STM kernel modules on demand
+  coresight-off             Disable active trace paths and unload CoreSight/STM modules
+  trace-stm on [sink]       Enable CoreSight STM -> sink (default: dummy_sink0 for EUD; or tmc_etr0 / tmc_etf0)
+  trace-stm off             Disable CoreSight STM & active sinks
+
+Note: BL31 always disables EUD at boot so U-Boot Fastboot and USB 2.0 cables stay conflict-free.
+EOF
+}
+
+require_root() {
+	if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+		echo "error: this command requires root (use sudo)" >&2
+		exit 1
+	fi
+}
+
+read_or() {
+	local p="$1" def="$2"
+	if [ -r "$p" ]; then
+		tr -d '\r\n' < "$p"
+	else
+		printf '%s' "$def"
+	fi
+}
+
+cmd_status() {
+	local eud_mod="not loaded"
+	if grep -q '^qcom_eud ' /proc/modules 2>/dev/null; then
+		eud_mod="loaded"
+	fi
+	echo "EUD module     : ${eud_mod}"
+	echo "EUD enable     : $(read_or "$EUD_ENABLE" "unavailable")"
+	echo "UDC state      : $(read_or "${UDC_DIR}/state" "N/A")"
+	echo "UDC speed      : $(read_or "${UDC_DIR}/current_speed" "N/A")"
+	echo "Type-C orient  : $(read_or "${TYPEC_DIR}/orientation" "N/A")"
+	echo "Type-C roles   : data=$(read_or "${TYPEC_DIR}/data_role" "N/A") power=$(read_or "${TYPEC_DIR}/power_role" "N/A")"
+
+	local cs_mods
+	cs_mods="$(awk '$1 ~ /^(coresight|stm)/ {print $1}' /proc/modules | sort | tr '\n' ' ' || true)"
+	echo "CoreSight mods : ${cs_mods:-none (optional, unloaded)}"
+
+	if [ -d "$CS_DIR" ]; then
+		local count
+		count="$(find "$CS_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+		echo "CoreSight devs : ${count}"
+		if [ "$count" -gt 0 ]; then
+			local sinks="" sources=""
+			for d in "$CS_DIR"/*; do
+				[ -e "$d" ] || continue
+				local n
+				n="$(basename "$d")"
+				if [ -r "$d/enable_sink" ] && [ "$(cat "$d/enable_sink" 2>/dev/null || echo 0)" = "1" ]; then
+					sinks="${sinks} ${n}"
+				fi
+				if [ -r "$d/enable_source" ] && [ "$(cat "$d/enable_source" 2>/dev/null || echo 0)" = "1" ]; then
+					sources="${sources} ${n}"
+				fi
+			done
+			echo "Active sinks   :${sinks:- none}"
+			echo "Active sources :${sources:- none}"
+		fi
+	else
+		echo "CoreSight devs : 0 (bus not loaded)"
+	fi
+}
+
+cmd_on() {
+	require_root
+	local force=0
+	if [ "${1:-}" = "--force" ]; then
+		force=1
+	fi
+
+	local speed
+	speed="$(read_or "${UDC_DIR}/current_speed" "UNKNOWN")"
+	if [ "$force" -ne 1 ] && [ "$speed" != "super-speed" ] && [ "$speed" != "super-speed-plus" ]; then
+		echo "refusing to enable EUD: UDC current_speed='${speed}' (not SuperSpeed)." >&2
+		echo "On USB 2.0 High-Speed links, EUD Hub Port 7 may conflict with DWC3 enumeration." >&2
+		echo "Connect a USB 3.x cable (super-speed) or pass --force if intentional." >&2
+		exit 2
+	fi
+
+	modprobe qcom_eud
+	if [ ! -w "$EUD_ENABLE" ]; then
+		echo "error: ${EUD_ENABLE} not found (is qcs6490-fv01-el2.dtb with &eud enabled booted?)" >&2
+		exit 1
+	fi
+
+	echo 1 > "$EUD_ENABLE"
+	echo "EUD enabled (enable=$(cat "$EUD_ENABLE"), udc_speed=${speed})"
+}
+
+cmd_off() {
+	require_root
+	if [ ! -w "$EUD_ENABLE" ]; then
+		echo "EUD sysfs node not present; nothing to disable."
+		exit 0
+	fi
+	echo 0 > "$EUD_ENABLE"
+	echo "EUD disabled (enable=$(cat "$EUD_ENABLE"))"
+}
+
+cmd_coresight_on() {
+	require_root
+	local m
+	for m in "${CS_MODULES[@]}"; do
+		modprobe "$m" 2>/dev/null || echo "warn: modprobe $m skipped/failed" >&2
+	done
+	udevadm settle --timeout=3 2>/dev/null || true
+	echo "CoreSight loaded:"
+	if [ -d "$CS_DIR" ]; then
+		ls -1 "$CS_DIR" | sort | sed 's/^/  - /'
+	fi
+}
+
+disable_all_cs_paths() {
+	[ -d "$CS_DIR" ] || return 0
+	local d
+	for d in "$CS_DIR"/*; do
+		[ -e "$d" ] || continue
+		if [ -w "$d/enable_source" ]; then
+			echo 0 > "$d/enable_source" 2>/dev/null || true
+		fi
+	done
+	for d in "$CS_DIR"/*; do
+		[ -e "$d" ] || continue
+		if [ -w "$d/enable_sink" ]; then
+			echo 0 > "$d/enable_sink" 2>/dev/null || true
+		fi
+	done
+}
+
+cmd_coresight_off() {
+	require_root
+	local s
+	for s in /sys/class/stm_source/*; do
+		[ -w "$s/stm_source_link" ] && echo none > "$s/stm_source_link" 2>/dev/null || true
+	done
+	disable_all_cs_paths
+	local m
+	for m in "${CS_MODULES_REV[@]}"; do
+		if grep -q "^${m} " /proc/modules 2>/dev/null; then
+			modprobe -r "$m" 2>/dev/null || true
+		fi
+	done
+	echo "CoreSight unloaded (remaining: $(awk '$1 ~ /^(coresight|stm)/ {print $1}' /proc/modules | tr '\n' ' '))"
+}
+
+cmd_trace_stm() {
+	require_root
+	local action="${1:-}"
+	local sink="${2:-dummy_sink0}"
+	case "$action" in
+		on)
+			if [ ! -d "${CS_DIR}/stm0" ]; then
+				cmd_coresight_on >/dev/null
+			fi
+			if [ ! -w "${CS_DIR}/${sink}/enable_sink" ]; then
+				echo "error: sink '${sink}' not found under ${CS_DIR}" >&2
+				exit 1
+			fi
+			disable_all_cs_paths
+			echo 1 > "${CS_DIR}/${sink}/enable_sink"
+			echo 1 > "${CS_DIR}/stm0/enable_source"
+			echo "CoreSight STM trace active: stm0 -> ${sink}"
+			;;
+		off)
+			local s
+			for s in /sys/class/stm_source/*; do
+				[ -w "$s/stm_source_link" ] && echo none > "$s/stm_source_link" 2>/dev/null || true
+			done
+			disable_all_cs_paths
+			echo "CoreSight STM trace stopped."
+			;;
+		*)
+			echo "Usage: fv01-eud trace-stm <on [sink]|off>" >&2
+			exit 1
+			;;
+	esac
+}
+
+case "${1:-status}" in
+	status)
+		cmd_status
+		;;
+	on)
+		shift
+		cmd_on "${1:-}"
+		;;
+	off)
+		cmd_off
+		;;
+	coresight-on)
+		cmd_coresight_on
+		;;
+	coresight-off)
+		cmd_coresight_off
+		;;
+	trace-stm)
+		shift
+		cmd_trace_stm "${1:-}" "${2:-dummy_sink0}"
+		;;
+	-h|--help|help)
+		usage
+		;;
+	*)
+		usage >&2
+		exit 1
+		;;
+esac
