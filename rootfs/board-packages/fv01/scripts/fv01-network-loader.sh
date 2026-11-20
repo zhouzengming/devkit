@@ -67,3 +67,30 @@ done
 for port in eth0 swp1 swp2 swp3 swp4 swp5; do
     [ ! -d "/sys/class/net/$port" ] || ip link set dev "$port" up || true
 done
+
+# Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
+#   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link
+#   - Left amber LED  (led@0): blink on TX/RX activity
+modprobe ledtrig_netdev 2>/dev/null || true
+for led in /sys/class/leds/qca8k-*:green:*; do
+    [ -d "$led" ] || continue
+    echo netdev > "$led/trigger" 2>/dev/null || continue
+    echo 0 > "$led/tx" 2>/dev/null || true
+    echo 0 > "$led/rx" 2>/dev/null || true
+    echo 0 > "$led/full_duplex" 2>/dev/null || true
+    echo 0 > "$led/half_duplex" 2>/dev/null || true
+    echo 1 > "$led/link_10" 2>/dev/null || true
+    echo 1 > "$led/link_100" 2>/dev/null || true
+    echo 1 > "$led/link_1000" 2>/dev/null || true
+done
+for led in /sys/class/leds/qca8k-*:amber:*; do
+    [ -d "$led" ] || continue
+    echo netdev > "$led/trigger" 2>/dev/null || continue
+    echo 0 > "$led/link_10" 2>/dev/null || true
+    echo 0 > "$led/link_100" 2>/dev/null || true
+    echo 0 > "$led/link_1000" 2>/dev/null || true
+    echo 0 > "$led/full_duplex" 2>/dev/null || true
+    echo 0 > "$led/half_duplex" 2>/dev/null || true
+    echo 1 > "$led/tx" 2>/dev/null || true
+    echo 1 > "$led/rx" 2>/dev/null || true
+done
