@@ -1,8 +1,264 @@
+diff --git a/plat/qti/common/src/pm_ps_hold.c b/plat/qti/common/src/pm_ps_hold.c
+index 208345c..62302c9 100644
+--- a/plat/qti/common/src/pm_ps_hold.c
++++ b/plat/qti/common/src/pm_ps_hold.c
+@@ -4,14 +4,15 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ 
++#include <common/debug.h>
+ #include <drivers/delay_timer.h>
+ 
+ #include <qti_plat.h>
+ #include <spmi_arb.h>
+ 
+ /*
+- * This driver implements PON support for PM8998-compatible PMICs. This can
+- * include other part numbers like PM6150.
++ * This driver implements PON support for PM8998-compatible PMICs and
++ * PMK8350 + PM7250B PON_PBS on Kodiak / FV01.
+  */
+ 
+ #define RESET_TYPE_WARM_RESET		1
+@@ -19,6 +20,20 @@
+ 
+ #define S2_RESET_EN			BIT(7)
+ 
++/*
++ * On AidLux FV01 (QCS6490 + PMK8350 [SID 0] + PM7250B [SID 8]), XBL configures
++ * PM7250B SYSOK (0x8732: SID=8, PID=0x73, INT=2) as an active PON trigger in
++ * PMK8350 SDAM1 (0x07048 bits[1:0]=0x03) and SDAM48 (0x09f58..0x09f5f).
++ * When 12V DC remains connected during software poweroff, SYSOK stays high and
++ * immediately wakes PMK8350 out of S5 Shutdown ("PM: PON by SYSOK").
++ * Mask SYSOK right before SHUTDOWN; XBL automatically restores 0x09f58..0x09f5f
++ * and 0x07048=0x03 on the next PWRKEY or cold 12V plug-in boot.
++ */
++#define PMK8350_SDAM1_PON_TRIG_CFG	0x07048U
++#define PMK8350_SDAM48_SLAVE_SID	0x09F59U
++#define PMK8350_SDAM48_SLAVE_EN		0x09F5DU
++#define PM7250B_PBS_SYSOK_EN_CLR	0x87316U
++
+ static void configure_ps_hold(uint32_t reset_type)
+ {
+ 	/* QTI recommends disabling reset for 10 cycles before reconfiguring. */
+@@ -37,5 +52,20 @@ void qti_pmic_prepare_reset(void)
+ 
+ void qti_pmic_prepare_shutdown(void)
+ {
++	int sdam1_48 = spmi_arb_read8(PMK8350_SDAM1_PON_TRIG_CFG);
++	int slave_sid = spmi_arb_read8(PMK8350_SDAM48_SLAVE_SID);
++
++	if (sdam1_48 >= 0) {
++		(void)spmi_arb_write8(PMK8350_SDAM1_PON_TRIG_CFG,
++				      (uint8_t)((uint32_t)sdam1_48 & ~0x03U));
++	}
++	if (slave_sid == 0x08) {
++		(void)spmi_arb_write8(PMK8350_SDAM48_SLAVE_EN, 0x00U);
++		(void)spmi_arb_write8(PMK8350_SDAM48_SLAVE_SID, 0x00U);
++		(void)spmi_arb_write8(PM7250B_PBS_SYSOK_EN_CLR, 0x04U);
++	}
++	NOTICE("FV01: masked SYSOK PON trigger for shutdown (7048=0x%x->0x%x, sid=0x%x)\n",
++	       sdam1_48, spmi_arb_read8(PMK8350_SDAM1_PON_TRIG_CFG), slave_sid);
++
+ 	configure_ps_hold(RESET_TYPE_SHUTDOWN);
+ }
+diff --git a/plat/qti/common/src/spmi_arb.c b/plat/qti/common/src/spmi_arb.c
+index 4213ed1..9251873 100644
+--- a/plat/qti/common/src/spmi_arb.c
++++ b/plat/qti/common/src/spmi_arb.c
+@@ -4,23 +4,27 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ 
++#include <arch_helpers.h>
+ #include <common/debug.h>
+ #include <drivers/delay_timer.h>
+ #include <lib/mmio.h>
+ 
+ #include <spmi_arb.h>
+ 
+-#define REG_APID_MAP(apid)	(0x0C440900U + sizeof(uint32_t) * apid)
++#define REG_APID_MAP(apid)	(0x0C440900U + sizeof(uint32_t) * (apid))
++#define REG_APID_OWNER(apid)	(0x0C40A700U + sizeof(uint32_t) * (apid))
+ #define NUM_APID		((0x1100U - 0x900U) / sizeof(uint32_t))
+ 
+ #define PPID_MASK		(0xfffU << 8)
++#define APID_OWNER_MASK		0x7U
++#define APID_OWNER_TZ		0x1U
+ 
+-#define REG_ARB_CMD(apid)	(0x0C600000U + 0x10000U * apid)
++#define REG_ARB_CMD(apid)	(0x0C600000U + 0x10000U * (apid))
+ /* These are opcodes specific to this SPMI arbitrator, *not* SPMI commands. */
+ #define OPC_EXT_WRITEL		0
+ #define OPC_EXT_READL		1
+ 
+-#define REG_ARB_STATUS(apid)	(0x0C600008U + 0x10000U * apid)
++#define REG_ARB_STATUS(apid)	(0x0C600008U + 0x10000U * (apid))
+ #define ARB_STATUS_DONE		BIT(0)
+ #define ARB_STATUS_FAILURE	BIT(1)
+ #define ARB_STATUS_DENIED	BIT(2)
+@@ -29,22 +33,8 @@
+ /* Fake status to report driver errors. */
+ #define ARB_FAKE_STATUS_TIMEOUT	BIT(8)
+ 
+-#define REG_ARB_RDATA0(apid)	(0x0C600018U + 0x10000U * apid)
+-#define REG_ARB_WDATA0(apid)	(0x0C600010U + 0x10000U * apid)
+-
+-static int addr_to_apid(uint32_t addr)
+-{
+-	unsigned int i;
+-
+-	for (i = 0U; i < NUM_APID; i++) {
+-		uint32_t reg = mmio_read_32(REG_APID_MAP(i));
+-		if ((reg != 0U) && ((addr & PPID_MASK) == (reg & PPID_MASK))) {
+-			return i;
+-		}
+-	}
+-
+-	return -1;
+-}
++#define REG_ARB_RDATA0(apid)	(0x0C600018U + 0x10000U * (apid))
++#define REG_ARB_WDATA0(apid)	(0x0C600010U + 0x10000U * (apid))
+ 
+ static int wait_for_done(uint16_t apid)
+ {
+@@ -56,58 +46,108 @@ static int wait_for_done(uint16_t apid)
+ 			if ((status & ARB_STATUS_FAILURE) != 0U ||
+ 			    (status & ARB_STATUS_DENIED) != 0U ||
+ 			    (status & ARB_STATUS_DROPPED) != 0U) {
+-				return status & 0xff;
++				return (int)(status & 0xffU);
+ 			}
+ 			return 0;
+ 		}
+ 		mdelay(1);
+ 	}
+ 	ERROR("SPMI_ARB timeout!\n");
+-	return ARB_FAKE_STATUS_TIMEOUT;
++	return (int)ARB_FAKE_STATUS_TIMEOUT;
+ }
+ 
+ static void arb_command(uint16_t apid, uint8_t opcode, uint32_t addr,
+ 			uint8_t bytes)
+ {
+ 	mmio_write_32(REG_ARB_CMD(apid), (uint32_t)opcode << 27 |
+-					 (addr & 0xff) << 4 | (bytes - 1));
++					 (addr & 0xffU) << 4 | (bytes - 1U));
+ }
+ 
+ int spmi_arb_read8(uint32_t addr)
+ {
+-	int apid = addr_to_apid(addr);
++	unsigned int i;
++	int first_apid = -1;
++	int last_err = -1;
+ 
+-	if (apid < 0) {
+-		return apid;
++	for (i = 0U; i < NUM_APID; i++) {
++		uint32_t reg = mmio_read_32(REG_APID_MAP(i));
++
++		if ((reg == 0U) || ((addr & PPID_MASK) != (reg & PPID_MASK))) {
++			continue;
++		}
++		if (first_apid < 0) {
++			first_apid = (int)i;
++		}
++		arb_command((uint16_t)i, OPC_EXT_READL, addr, 1U);
++		last_err = wait_for_done((uint16_t)i);
++		if (last_err == 0) {
++			return (int)(mmio_read_32(REG_ARB_RDATA0(i)) & 0xffU);
++		}
+ 	}
+ 
+-	arb_command(apid, OPC_EXT_READL, addr, 1);
++	if ((first_apid >= 0) && (((uint32_t)last_err & ARB_STATUS_DENIED) != 0U)) {
++		uint32_t orig_owner = mmio_read_32(REG_APID_OWNER((uint32_t)first_apid));
+ 
+-	int ret = wait_for_done(apid);
+-	if (ret != 0) {
+-		ERROR("SPMI_ARB read error [0x%x]: 0x%x\n", addr, ret);
+-		return ret;
++		mmio_write_32(REG_APID_OWNER((uint32_t)first_apid),
++			      (orig_owner & ~APID_OWNER_MASK) | APID_OWNER_TZ);
++		dsb();
++		arb_command((uint16_t)first_apid, OPC_EXT_READL, addr, 1U);
++		last_err = wait_for_done((uint16_t)first_apid);
++		if (last_err == 0) {
++			int val = (int)(mmio_read_32(REG_ARB_RDATA0((uint32_t)first_apid)) & 0xffU);
++
++			mmio_write_32(REG_APID_OWNER((uint32_t)first_apid), orig_owner);
++			dsb();
++			return val;
++		}
++		mmio_write_32(REG_APID_OWNER((uint32_t)first_apid), orig_owner);
++		dsb();
+ 	}
+ 
+-	return mmio_read_32(REG_ARB_RDATA0(apid)) & 0xff;
++	ERROR("SPMI_ARB read error [0x%x]: 0x%x\n", addr, last_err);
++	return (last_err < 0) ? last_err : -last_err;
+ }
+ 
+ int spmi_arb_write8(uint32_t addr, uint8_t data)
+ {
+-	int apid = addr_to_apid(addr);
++	unsigned int i;
++	int first_apid = -1;
++	int last_err = -1;
+ 
+-	if (apid < 0) {
+-		return apid;
+-	}
++	for (i = 0U; i < NUM_APID; i++) {
++		uint32_t reg = mmio_read_32(REG_APID_MAP(i));
+ 
+-	mmio_write_32(REG_ARB_WDATA0(apid), data);
+-	arb_command(apid, OPC_EXT_WRITEL, addr, 1);
++		if ((reg == 0U) || ((addr & PPID_MASK) != (reg & PPID_MASK))) {
++			continue;
++		}
++		if (first_apid < 0) {
++			first_apid = (int)i;
++		}
++		mmio_write_32(REG_ARB_WDATA0(i), data);
++		arb_command((uint16_t)i, OPC_EXT_WRITEL, addr, 1U);
++		last_err = wait_for_done((uint16_t)i);
++		if (last_err == 0) {
++			return 0;
++		}
++	}
+ 
+-	int ret = wait_for_done(apid);
+-	if (ret != 0) {
+-		ERROR("SPMI_ARB write error [0x%x] = 0x%x: 0x%x\n",
+-		      addr, data, ret);
++	if ((first_apid >= 0) && (((uint32_t)last_err & ARB_STATUS_DENIED) != 0U)) {
++		uint32_t orig_owner = mmio_read_32(REG_APID_OWNER((uint32_t)first_apid));
++
++		mmio_write_32(REG_APID_OWNER((uint32_t)first_apid),
++			      (orig_owner & ~APID_OWNER_MASK) | APID_OWNER_TZ);
++		dsb();
++		mmio_write_32(REG_ARB_WDATA0((uint32_t)first_apid), data);
++		arb_command((uint16_t)first_apid, OPC_EXT_WRITEL, addr, 1U);
++		last_err = wait_for_done((uint16_t)first_apid);
++		mmio_write_32(REG_APID_OWNER((uint32_t)first_apid), orig_owner);
++		dsb();
++		if (last_err == 0) {
++			return 0;
++		}
+ 	}
+ 
+-	return ret;
++	ERROR("SPMI_ARB write error [0x%x] = 0x%x: 0x%x\n",
++	      addr, data, last_err);
++	return last_err;
+ }
 diff --git a/plat/qti/hoya/common/hoya_bl31_setup.c b/plat/qti/hoya/common/hoya_bl31_setup.c
-index 99c0709..ddc528e 100644
+index 99c0709..c72f2d8 100644
 --- a/plat/qti/hoya/common/hoya_bl31_setup.c
 +++ b/plat/qti/hoya/common/hoya_bl31_setup.c
-@@ -4,10 +4,16 @@
+@@ -4,9 +4,16 @@
   * SPDX-License-Identifier: BSD-3-Clause
   */
  
@@ -13,13 +269,13 @@ index 99c0709..ddc528e 100644
  #include <qti_plat.h>
 +#include <qti_secure_io_cfg.h>
  #include <qtiseclib_interface.h>
- 
-+#define KODIAK_EUD_CSR_EUD_EN		0x088E1014U
++#include <spmi_arb.h>
 +
++#define KODIAK_EUD_CSR_EUD_EN		0x088E1014U
+ 
  /*
   * Variable to hold bl31 cold boot status. Default value 0x0 means yet to boot.
-  * Any other value means cold booted.
-@@ -20,6 +26,25 @@ void plat_qti_bl31_setup_post(void)
+@@ -20,6 +27,29 @@ void plat_qti_bl31_setup_post(void)
  
  	qti_cpucp_init();
  
@@ -39,6 +295,10 @@ index 99c0709..ddc528e 100644
 +			NOTICE("FV01: disabled USB EUD (0x088e2000: 0x%x -> 0x%x)\n",
 +			       eud_before, mmio_read_32(EUD_MODE_MANAGER2_EN));
 +		}
++		NOTICE("FV01: PON SPMI check (7048=0x%x, 9f59=0x%x, wr_rc=%d)\n",
++		       spmi_arb_read8(0x07048U),
++		       spmi_arb_read8(0x09F59U),
++		       spmi_arb_write8(0x87316U, 0x00U));
 +	}
 +#endif
 +
