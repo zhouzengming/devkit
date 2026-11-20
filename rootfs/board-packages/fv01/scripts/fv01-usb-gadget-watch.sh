@@ -8,6 +8,8 @@ ROLE_SW=/sys/class/usb_role/a600000.usb-role-switch/role
 UDC_NAME=
 STATE=
 unconfigured_polls=0
+not_attached_boot_polls=0
+boot_phy_reinit_done=0
 ffs_dead_polls=0
 recovery_attempts=0
 MAX_RECOVERY_ATTEMPTS=1
@@ -107,6 +109,8 @@ while :; do
 
     if [ "$state" = "configured" ]; then
         unconfigured_polls=0
+        not_attached_boot_polls=0
+        boot_phy_reinit_done=1
         recovery_attempts=0
         recovery_exhausted=0
         adbd_pid=$(pidof adbd 2>/dev/null | awk '{print $1}')
@@ -133,10 +137,35 @@ while :; do
     elif [ "$state" = "not attached" ] || [ "$state" = "suspended" ] || [ "$state" = "powered" ]; then
         # Cable unplugged or host idle: keep UDC bound passively and reset recovery latch
         # so the next physical plug/reset gets a fresh recovery budget. Never cycle to host mode.
+        # One-shot boot safeguard: if ADSP/APSD touched 88e3000.phy after setup.sh ran,
+        # re-probe dwc3-qcom cleanly ONCE while UDC is unbound.
         unconfigured_polls=0
         if [ "$state" = "not attached" ]; then
             recovery_attempts=0
             recovery_exhausted=0
+            if [ "$boot_phy_reinit_done" -eq 0 ] && [ "$UDC_NAME" = "a600000.usb" ]; then
+                not_attached_boot_polls=$((not_attached_boot_polls + 1))
+                if [ "$not_attached_boot_polls" -ge 5 ]; then
+                    boot_phy_reinit_done=1
+                    if [ -w /sys/bus/platform/drivers/dwc3-qcom/unbind ]; then
+                        log "one-shot post-boot dwc3-qcom PHY re-init ($UDC_NAME)"
+                        printf '\n' > "$G/UDC" 2>/dev/null || true
+                        sleep 0.4
+                        echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/unbind 2>/dev/null || true
+                        sleep 0.3
+                        echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/bind 2>/dev/null || true
+                        i=0
+                        while [ "$i" -lt 25 ]; do
+                            [ -e "/sys/class/udc/a600000.usb/state" ] && break
+                            i=$((i + 1))
+                            sleep 0.1
+                        done
+                        discover_udc || true
+                        wait_ffs_ready && bind_gadget_clean || true
+                        wait_configured || true
+                    fi
+                fi
+            fi
         fi
     elif [ "$state" = "default" ] || [ "$state" = "addressed" ]; then
         # Host attached but enumeration has not completed (e.g., Windows EUD 05C6:9501 DevAddr=2 collision).
