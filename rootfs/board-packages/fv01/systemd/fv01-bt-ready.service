@@ -1,0 +1,11 @@
+[Unit]
+Description=Ensure WCN6855 Bluetooth hci0 recovery after concurrent MHI init
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'for i in 1 2 3 4 5 6; do [ -d /sys/class/bluetooth/hci0 ] && hciconfig hci0 2>/dev/null | grep -q "UP RUNNING" && exit 0; sleep 2; done; [ -d /sys/class/bluetooth/hci0 ] && hciconfig hci0 up >/dev/null 2>&1 || true'
+
+[Install]
+WantedBy=multi-user.target
