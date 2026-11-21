@@ -26,33 +26,24 @@ index b4f4247..bb967b6 100644
      <file preprocess="xml-stripblanks" alias="options-symbolic.svg">icons/options-symbolic.svg</file>
      <file preprocess="xml-stripblanks" alias="processor-symbolic.svg">icons/processor-symbolic.svg</file>
 diff --git a/debian/changelog b/debian/changelog
-index 91bc6aa..f511378 100644
+index 91bc6aa..a4f10e2 100644
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,27 @@
-+resources (1.10.2-0ubuntu3.1+fv05) resolute; urgency=medium
+@@ -1,3 +1,18 @@
++resources (1.10.2-0ubuntu3.1+fv01) resolute; urgency=medium
 +
-+  * Dynamically resolve USB-NCM gadget (usb0) link description and link speed from the bound UDC current_speed (supporting USB 3.2 Gen 1 5 Gbps SuperSpeed, USB 3.2 Gen 2 10 Gbps, and USB 2.0 High-Speed fallback).
-+  * Preserve all FV01 patches (unified msm DRM, pci.ids, QCA8337/USB-NCM Network, non-LUN0 UFS filtering, ARM64 DT Memory, Adreno 643 GPU + msm fdinfo, Hexagon HTP v68 NPU, Venus VPU 2.0).
++  * Add FAIOT FV01 (A6490PF1 / QCS6490) Ubuntu 26.04 ARM64 hardware support:
++    - Qualcomm Adreno 643 GPU (unified msm_dpu DRM + fdinfo + devfreq),
++      Hexagon HTP v68 NPU (CDSP FastRPC), and Venus VPU 2.0 video engine.
++    - ARM64 DeviceTree memory reporting and Debian/Ubuntu /usr/share/misc/pci.ids
++      lookup for PCIe peripherals.
++    - QCA8337 DSA switch port alignment 1-to-1 with Ubuntu Settings
++      ('Ethernet (swp1..swp4)' with deterministic hot-plug sidebar ordering,
++      hiding conduit eth0 and disconnected ports).
++    - Dynamic USB-NCM gadget (usb0) UDC link speed reporting (USB 3.2 / USB 2.0).
++    - Hide non-LUN0 UFS firmware/boot LUNs (sdb..sdf), keeping main LUN0 (sda).
 +
-+ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 16:08:00 +0800
-+
-+resources (1.10.2-0ubuntu3.1+fv04) resolute; urgency=medium
-+
-+  * Support unified msm DRM device (msm_dpu owning renderD128) in addition to split gpu/kms mode, resolving Adreno devfreq from /sys/class/devfreq/*gpu*.
-+  * Preserve all FV01 patches (pci.ids, QCA8337/USB-NCM Network, non-LUN0 UFS filtering, ARM64 DT Memory, Adreno 643 GPU + msm fdinfo, Hexagon HTP v68 NPU, Venus VPU 2.0).
-+
-+ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 12:18:00 +0800
-+
-+resources (1.10.2-0ubuntu3.1+fv03) resolute; urgency=medium
-+
-+  * Search Debian/Ubuntu /usr/share/misc/pci.ids in addition to /usr/share/hwdata/pci.ids.
-+  * Resolve Manufacturer, Display Name, and Link details for QCA8337 DSA Ethernet (swp*) and USB-NCM gadget (usb0).
-+  * Hide all non-LUN0 UFS firmware/boot LUNs (sdb/sdc/sdd/sde/sdf), keeping only main LUN0 sda.
-+  * Classify swp*/usb* as Ethernet, permanently hide DSA conduit (eth0), unwired swp3, and sit*; dynamically hide disconnected swp*/usb0.
-+  * Preserve ARM64 DeviceTree memory, Qualcomm Adreno 643 GPU + msm fdinfo, Hexagon HTP v68 NPU, and Venus VPU 2.0 support.
-+
-+ -- FV01 Board Support <builder@fv01-ubuntu>  Fri, 20 Nov 2026 10:38:00 +0800
++ -- FV01 Board Support <builder@fv01-ubuntu>  Sat, 21 Nov 2026 21:00:00 +0800
 +
  resources (1.10.2-0ubuntu3.1) resolute; urgency=medium
  
@@ -367,10 +358,25 @@ index 7d15025..3f18caf 100644
  pub static NICE_TO_LABEL: LazyLock<HashMap<Niceness, (String, u32)>> = LazyLock::new(|| {
      let mut hash_map = HashMap::new();
 diff --git a/src/ui/pages/network.rs b/src/ui/pages/network.rs
-index d787bbb..643cce7 100644
+index d787bbb..c1bca02 100644
 --- a/src/ui/pages/network.rs
 +++ b/src/ui/pages/network.rs
-@@ -248,8 +248,8 @@ impl ResNetwork {
+@@ -236,7 +236,13 @@ impl ResNetwork {
+ 
+         self.imp().set_icon(&network_interface.icon());
+ 
+-        imp.set_tab_name(&i18n(&network_interface.interface_type.to_string()));
++        let base_tab_name = i18n(&network_interface.interface_type.to_string());
++        let ifname_str = network_interface.interface_name.to_string_lossy();
++        if ifname_str.starts_with("swp") {
++            imp.set_tab_name(&format!("{base_tab_name} ({ifname_str})"));
++        } else {
++            imp.set_tab_name(&base_tab_name);
++        }
+ 
+         imp.receiving.set_title_label(&i18n("Receiving"));
+         imp.receiving.graph().set_graph_color(0x34, 0xab, 0xaf);
+@@ -248,8 +254,8 @@ impl ResNetwork {
  
          imp.manufacturer.set_subtitle(
              &network_interface
@@ -381,7 +387,7 @@ index d787bbb..643cce7 100644
          );
  
          imp.driver.set_subtitle(
-@@ -291,7 +291,10 @@ impl ResNetwork {
+@@ -291,7 +297,10 @@ impl ResNetwork {
          imp.link.set_subtitle(
              &wifi_link
                  .as_ref()
@@ -393,7 +399,7 @@ index d787bbb..643cce7 100644
          );
  
          imp.link_speed.set_subtitle(
-@@ -424,7 +427,10 @@ impl ResNetwork {
+@@ -424,7 +433,10 @@ impl ResNetwork {
          imp.link.set_subtitle(
              &wifi_link
                  .as_ref()
@@ -627,7 +633,7 @@ index 1ae3a3d..61c1e34 100644
          }
  
 diff --git a/src/ui/window.rs b/src/ui/window.rs
-index ac791c8..c108505 100644
+index ac791c8..10beb3e 100644
 --- a/src/ui/window.rs
 +++ b/src/ui/window.rs
 @@ -488,17 +488,34 @@ impl MainWindow {
@@ -690,6 +696,32 @@ index ac791c8..c108505 100644
              let page = page.content().and_downcast::<ResNPU>().unwrap();
  
              let processes_npu_fraction = apps_context.npu_fraction(npu_data.pci_slot);
+@@ -1047,16 +1065,22 @@ impl MainWindow {
+                     path.display()
+                 );
+ 
+-                highest_secondary_ord = highest_secondary_ord.saturating_add(1);
+-
+                 let network_interface = network_data
+                     .iter()
+                     .find(|d| d.inner.sysfs_path == path)
+                     .unwrap();
+ 
++                let sec_ord = network_interface
++                    .inner
++                    .preferred_secondary_ord()
++                    .unwrap_or_else(|| {
++                        highest_secondary_ord = highest_secondary_ord.max(100).saturating_add(1);
++                        highest_secondary_ord
++                    });
++
+                 // Insert stub page, values will be updated in refresh_page()
+                 let page = ResNetwork::new();
+-                page.init(network_interface, highest_secondary_ord);
++                page.init(network_interface, sec_ord);
+ 
+                 self.add_page(
+                     &page,
 diff --git a/src/utils/drive.rs b/src/utils/drive.rs
 index f2322d2..b005e75 100644
 --- a/src/utils/drive.rs
@@ -1161,7 +1193,7 @@ index 726410f..58f7e4a 100644
  
      pub fn pkexec_dmidecode() -> Result<Vec<MemoryDevice>> {
 diff --git a/src/utils/network.rs b/src/utils/network.rs
-index abf4c6a..db59b4e 100644
+index abf4c6a..04b1057 100644
 --- a/src/utils/network.rs
 +++ b/src/utils/network.rs
 @@ -21,6 +21,8 @@ const INTERFACE_TYPE_MAP: &[(&str, InterfaceType)] = &[
@@ -1173,7 +1205,7 @@ index abf4c6a..db59b4e 100644
      ("ib", InterfaceType::InfiniBand),
      ("incusbr", InterfaceType::IncusBridge),
      ("lxcbr", InterfaceType::LXCBridge),
-@@ -169,11 +171,47 @@ impl NetworkInterface {
+@@ -169,12 +171,44 @@ impl NetworkInterface {
              let entry = entry?;
              let block_device = entry.file_name().to_string_lossy().to_string();
              trace!("Found block device {block_device}");
@@ -1202,11 +1234,6 @@ index abf4c6a..db59b4e 100644
 +            let canon_str = std::fs::canonicalize(&path)
 +                .map(|p| p.to_string_lossy().to_string())
 +                .unwrap_or_default();
-+            // Skip unwired QCA8337 PHY port swp3 on FV01
-+            if block_device == "swp3" && canon_str.contains("tc956xmac") {
-+                trace!("Skipping unwired DSA switch port {block_device}");
-+                continue;
-+            }
 +            // Dynamically hide disconnected DSA switch ports (swp*) and USB gadget (usb*) until link up
 +            let is_dynamic_port = block_device.starts_with("swp")
 +                || (block_device.starts_with("usb") && canon_str.contains("gadget"));
@@ -1222,9 +1249,11 @@ index abf4c6a..db59b4e 100644
 +            }
 +            list.push(path);
          }
++        list.sort();
          Ok(list)
      }
-@@ -242,9 +280,87 @@ impl NetworkInterface {
+ 
+@@ -242,9 +276,101 @@ impl NetworkInterface {
          self.device_label
              .clone()
              .or_else(|| self.device.map(|device| device.name().to_string()))
@@ -1241,6 +1270,20 @@ index abf4c6a..db59b4e 100644
              .unwrap_or_else(|| self.interface_name.to_string_lossy().to_string())
      }
  
++    pub fn preferred_secondary_ord(&self) -> Option<u32> {
++        let ifname = self.interface_name.to_string_lossy();
++        if let Some(num_str) = ifname.strip_prefix("wlan") {
++            return num_str.parse::<u32>().ok().map(|n| 1 + n);
++        }
++        if let Some(num_str) = ifname.strip_prefix("swp") {
++            return num_str.parse::<u32>().ok().map(|n| 10 + n);
++        }
++        if let Some(num_str) = ifname.strip_prefix("usb") {
++            return num_str.parse::<u32>().ok().map(|n| 30 + n);
++        }
++        None
++    }
++
 +    pub fn manufacturer_name(&self) -> Option<String> {
 +        if let Some(device) = self.device {
 +            return Some(device.vendor().name().to_string());
@@ -1312,7 +1355,7 @@ index abf4c6a..db59b4e 100644
      /// Returns the amount of bytes sent by this Network
      /// Interface.
      ///
-@@ -273,6 +389,26 @@ impl NetworkInterface {
+@@ -273,6 +399,26 @@ impl NetworkInterface {
      ///
      /// Will return `Err` if the link speed couldn't be determined (e. g. for Wi-Fi connections)
      pub fn link_speed(&self) -> Result<usize> {

@@ -60,20 +60,20 @@ else
     modprobe -d "$BASE/modules" qca8k
 fi
 
-# Wait for all qca8k DSA user ports swp1..swp5 to finish registering before configuring LEDs
+# Wait for all qca8k DSA user ports swp1..swp4 to finish registering before configuring LEDs
 for attempt in $(seq 1 30); do
-    [ -d /sys/class/net/swp5 ] && break
+    [ -d /sys/class/net/swp4 ] && break
     sleep 0.2
 done
 
-for port in eth0 swp1 swp2 swp3 swp4 swp5; do
+for port in eth0 swp1 swp2 swp3 swp4; do
     [ ! -d "/sys/class/net/$port" ] || ip link set dev "$port" up || true
 done
 
 # Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
 #   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link
 #   - Left amber LED  (led@0): blink on TX/RX activity
-# Cycle none -> netdev after swp1..swp5 are registered so hw_control_get_device()
+# Cycle none -> netdev after swp1..swp4 are registered so hw_control_get_device()
 # deterministically binds each LED to its registered netdev with offloaded=1.
 modprobe ledtrig_netdev 2>/dev/null || true
 for led in /sys/class/leds/qca8k-*:green:*; do
