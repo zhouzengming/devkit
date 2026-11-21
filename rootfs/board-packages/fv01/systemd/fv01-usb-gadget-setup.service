@@ -1,8 +1,8 @@
 [Unit]
-Description=FV01 Type-C USB ConfigFS Composite Gadget Setup (CDC-NCM + ADB)
+Description=FV01 Type-C USB ConfigFS Composite Gadget Setup (CDC-NCM + ADB + CDC-ACM)
 DefaultDependencies=no
 After=local-fs.target sys-kernel-config.mount systemd-modules-load.service
-Before=adbd.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service
+Before=adbd.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service serial-getty@ttyGS0.service getty.target
 
 [Service]
 Type=oneshot

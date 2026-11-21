@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# FV01 Type-C USB ConfigFS Composite Gadget: CDC-NCM (usb0) + FunctionFS ADB (ffs.adb)
+# FV01 Type-C USB ConfigFS Composite Gadget: CDC-NCM (usb0) + FunctionFS ADB (ffs.adb) + CDC-ACM (ttyGS0)
 set -eu
 
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
@@ -46,20 +46,27 @@ case "$UDC_MAX_SPEED" in
 esac
 
 # Linux Foundation Multifunction Composite Gadget (IAD: 0xEF / 0x02 / 0x01)
-echo 0x1d6b          > "$G/idVendor"
-echo 0x0104          > "$G/idProduct"
+echo 0x1d6b            > "$G/idVendor"
+echo 0x0104            > "$G/idProduct"
 echo "$GADGET_BCD_USB" > "$G/bcdUSB"
-echo 0x0100          > "$G/bcdDevice"
-echo 0xEF            > "$G/bDeviceClass"
-echo 0x02            > "$G/bDeviceSubClass"
-echo 0x01            > "$G/bDeviceProtocol"
+echo 0x0101            > "$G/bcdDevice"
+echo 0xEF              > "$G/bDeviceClass"
+echo 0x02              > "$G/bDeviceSubClass"
+echo 0x01              > "$G/bDeviceProtocol"
 
 if [ -w "$G/max_speed" ]; then
     echo "$UDC_MAX_SPEED" > "$G/max_speed" 2>/dev/null || true
 fi
 
 mkdir -p "$G/strings/0x409"
-SERIAL="fv01-dev"
+SERIAL=""
+if [ -r /proc/device-tree/serial-number ]; then
+    SERIAL=$(tr -d '\0\r\n ' < /proc/device-tree/serial-number 2>/dev/null || true)
+fi
+if [ -z "$SERIAL" ] && [ -r /sys/devices/soc0/serial_number ]; then
+    SERIAL=$(printf '%08x' "$(cat /sys/devices/soc0/serial_number)" 2>/dev/null || true)
+fi
+[ -n "$SERIAL" ] || SERIAL="fv01qcs6490"
 if [ -r /proc/cmdline ]; then
     for tok in $(cat /proc/cmdline); do
         case "$tok" in
@@ -68,25 +75,31 @@ if [ -r /proc/cmdline ]; then
     done
 fi
 echo "AidLux / FAIOT" > "$G/strings/0x409/manufacturer"
-echo "FV01 QCS6490 Ubuntu (NCM+ADB)" > "$G/strings/0x409/product"
+echo "FV01 QCS6490 Ubuntu (NCM+ADB+ACM)" > "$G/strings/0x409/product"
 echo "$SERIAL" > "$G/strings/0x409/serialnumber"
 
 mkdir -p "$G/configs/c.1/strings/0x409"
-echo "CDC-NCM + ADB" > "$G/configs/c.1/strings/0x409/configuration"
+echo "CDC-NCM + ADB + CDC-ACM" > "$G/configs/c.1/strings/0x409/configuration"
 echo 500 > "$G/configs/c.1/MaxPower"
 
 mkdir -p "$G/functions/ncm.usb0"
 # Deterministic locally-administered MACs prevent duplicate host adapter profiles across reboots
 if [ ! -L "$G/configs/c.1/f1" ]; then
-    echo "02:64:90:4a:70:01" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
-    echo "02:64:90:4a:70:02" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
+    HEX4=$(printf '%s' "$SERIAL" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | cut -c1-4)
+    while [ "${#HEX4}" -lt 4 ]; do HEX4="0${HEX4}"; done
+    B3=$(printf '%s' "$HEX4" | cut -c1-2)
+    B4=$(printf '%s' "$HEX4" | cut -c3-4)
+    echo "02:64:90:${B3}:${B4}:01" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+    echo "02:64:90:${B3}:${B4}:02" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
 fi
 
 mkdir -p "$G/functions/ffs.adb"
+mkdir -p "$G/functions/acm.gs0"
 
-rm -f "$G/configs/c.1/f1" "$G/configs/c.1/f2"
+rm -f "$G/configs/c.1/f1" "$G/configs/c.1/f2" "$G/configs/c.1/f3"
 ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/f1"
 ln -s "$G/functions/ffs.adb"  "$G/configs/c.1/f2"
+ln -s "$G/functions/acm.gs0"  "$G/configs/c.1/f3"
 
 mkdir -p /dev/usb-ffs/adb
 mountpoint -q /dev/usb-ffs/adb || mount -t functionfs adb /dev/usb-ffs/adb
