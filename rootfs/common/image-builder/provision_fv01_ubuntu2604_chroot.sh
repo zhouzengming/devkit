@@ -244,6 +244,8 @@ install -m 0644 "$STAGE_DIR/fv01/NetworkManager/conf.d/90-fv01-unmanaged.conf" "
 install -m 0644 "$STAGE_DIR/fv01/systemd/logind.conf.d/fv01-powerkey.conf" "$TARGET_ROOT/etc/systemd/logind.conf.d/fv01-powerkey.conf"
 
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv01-status-led.sh"
+install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-status-led.service" "$TARGET_ROOT/etc/systemd/system/fv01-status-led.service"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
@@ -410,6 +412,7 @@ chroot "$TARGET_ROOT" systemctl enable \
     systemd-resolved.service \
     bluetooth.service \
     fv01-network-loader.service \
+    fv01-status-led.service \
     fv01-usb-gadget-setup.service \
     adbd.service \
     fv01-usb-gadget-watch.service \
