@@ -348,6 +348,22 @@ cat > "$TARGET_ROOT/etc/dconf/profile/user" << 'EOF'
 user-db:user
 system-db:local
 EOF
+if [ -f "$TARGET_ROOT/etc/dconf/profile/ibus" ] && ! grep -qx "system-db:local" "$TARGET_ROOT/etc/dconf/profile/ibus"; then
+    echo "system-db:local" >> "$TARGET_ROOT/etc/dconf/profile/ibus"
+fi
+cat > "$TARGET_ROOT/usr/share/glib-2.0/schemas/99-fv01-power.gschema.override" << 'EOF'
+[org.gnome.settings-daemon.plugins.power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+power-button-action='nothing'
+
+[org.gnome.desktop.session]
+idle-delay=0
+
+[org.gnome.desktop.screensaver]
+lock-enabled=false
+EOF
+chroot "$TARGET_ROOT" glib-compile-schemas /usr/share/glib-2.0/schemas
 cat > "$TARGET_ROOT/etc/dconf/db/local.d/00-fv01-power" << 'EOF'
 [org/gnome/settings-daemon/plugins/power]
 sleep-inactive-ac-type='nothing'
