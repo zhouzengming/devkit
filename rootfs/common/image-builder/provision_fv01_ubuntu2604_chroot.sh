@@ -376,8 +376,17 @@ idle-delay=0
 
 [org.gnome.desktop.screensaver]
 lock-enabled=false
+
+[com.ubuntu.update-notifier]
+no-show-notifications=true
+regular-auto-launch-interval=36500
+hide-reboot-notification=true
+show-livepatch-status-icon=false
+
+[com.ubuntu.update-manager]
+check-dist-upgrades=false
 EOF
-chroot "$TARGET_ROOT" glib-compile-schemas /usr/share/glib-2.0/schemas
+chroot "$TARGET_ROOT" glib-compile-schemas --strict /usr/share/glib-2.0/schemas
 cat > "$TARGET_ROOT/etc/dconf/db/local.d/00-fv01-power" << 'EOF'
 [org/gnome/settings-daemon/plugins/power]
 sleep-inactive-ac-type='nothing'
@@ -389,8 +398,40 @@ idle-delay=uint32 0
 
 [org/gnome/desktop/screensaver]
 lock-enabled=false
+
+[com/ubuntu/update-notifier]
+no-show-notifications=true
+regular-auto-launch-interval=int32 36500
+hide-reboot-notification=true
+show-livepatch-status-icon=false
+
+[apps/update-manager]
+check-dist-upgrades=false
 EOF
 chroot "$TARGET_ROOT" dconf update
+
+# Disable background automatic APT/OS updates while keeping manual apt update/upgrade intact
+cat > "$TARGET_ROOT/etc/apt/apt.conf.d/10periodic" << 'EOF'
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Download-Upgradeable-Packages "0";
+APT::Periodic::AutocleanInterval "0";
+EOF
+cat > "$TARGET_ROOT/etc/apt/apt.conf.d/20auto-upgrades" << 'EOF'
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Download-Upgradeable-Packages "0";
+APT::Periodic::AutocleanInterval "0";
+APT::Periodic::Unattended-Upgrade "0";
+EOF
+install -m 0644 "$STAGE_DIR/fv01/apt/99-fv01-no-auto-updates" \
+    "$TARGET_ROOT/etc/apt/apt.conf.d/99-fv01-no-auto-updates"
+if [ -f "$TARGET_ROOT/etc/update-manager/release-upgrades" ]; then
+    sed -i 's/^Prompt=.*/Prompt=never/' "$TARGET_ROOT/etc/update-manager/release-upgrades"
+fi
+if [ -f "$TARGET_ROOT/etc/xdg/autostart/update-notifier.desktop" ] && \
+   ! grep -q '^X-GNOME-Autostart-enabled=' "$TARGET_ROOT/etc/xdg/autostart/update-notifier.desktop"; then
+    echo "X-GNOME-Autostart-enabled=false" >> "$TARGET_ROOT/etc/xdg/autostart/update-notifier.desktop"
+fi
+echo "ENABLED=0" > "$TARGET_ROOT/etc/default/motd-news"
 
 # Install dedicated FV01 ALSA UCM2 profile (WCD9385 3.5mm Headphones/Headset + VA DMIC)
 install -d "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01" \
@@ -434,7 +475,17 @@ chroot "$TARGET_ROOT" systemctl enable \
     fv01-firstboot-setcaps.service
 
 chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
-chroot "$TARGET_ROOT" systemctl disable ModemManager.service pd-mapper.service 2>/dev/null || true
+chroot "$TARGET_ROOT" systemctl disable \
+    ModemManager.service \
+    pd-mapper.service \
+    apt-daily.timer \
+    apt-daily-upgrade.timer \
+    unattended-upgrades.service \
+    update-notifier-download.timer \
+    update-notifier-motd.timer \
+    fwupd-refresh.timer \
+    motd-news.timer \
+    ua-timer.timer 2>/dev/null || true
 
 if chroot "$TARGET_ROOT" systemctl list-unit-files qrtr-ns.service >/dev/null 2>&1; then
     chroot "$TARGET_ROOT" systemctl enable qrtr-ns.service || true
