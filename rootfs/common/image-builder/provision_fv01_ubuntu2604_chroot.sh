@@ -246,6 +246,18 @@ install -m 0644 "$STAGE_DIR/fv01/systemd/logind.conf.d/fv01-powerkey.conf" "$TAR
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv01-status-led.sh"
 install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-status-led.service" "$TARGET_ROOT/etc/systemd/system/fv01-status-led.service"
+mkdir -p "$TARGET_ROOT/usr/local/lib" "$TARGET_ROOT/etc/systemd/system/adbd.service.d"
+chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/fv01-adbd-shell.so -x c - < "$STAGE_DIR/fv01/src/fv01-adbd-shell.c"
+chmod 0644 "$TARGET_ROOT/usr/local/lib/fv01-adbd-shell.so"
+install -m 0644 "$STAGE_DIR/fv01/systemd/adbd.service.d/10-fv01-interactive-bash.conf" "$TARGET_ROOT/etc/systemd/system/adbd.service.d/10-fv01-interactive-bash.conf"
+sed -i \
+  -e 's/^# "\\eOH": beginning-of-line/"\\eOH": beginning-of-line/' \
+  -e 's/^# "\\eOF": end-of-line/"\\eOF": end-of-line/' \
+  -e 's/^# "\\e\[H": beginning-of-line/"\\e[H": beginning-of-line/' \
+  -e 's/^# "\\e\[F": end-of-line/"\\e[F": end-of-line/' \
+  -e 's/^# "\\e\[5~": history-search-backward/"\\e[5~": history-search-backward/' \
+  -e 's/^# "\\e\[6~": history-search-forward/"\\e[6~": history-search-forward/' \
+  "$TARGET_ROOT/etc/inputrc"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
