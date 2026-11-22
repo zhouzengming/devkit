@@ -1,0 +1,13 @@
+[Unit]
+Description=FV04 PCIe1 TC956x + QCA8337 DSA Network & Renesas USB3 Loader
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target NetworkManager.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fv04-network-loader.sh
+
+[Install]
+WantedBy=multi-user.target

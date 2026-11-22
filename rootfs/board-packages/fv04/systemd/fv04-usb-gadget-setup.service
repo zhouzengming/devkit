@@ -1,0 +1,14 @@
+[Unit]
+Description=FV04 Type-C USB ConfigFS Composite Gadget Setup (CDC-NCM + ADB + CDC-ACM)
+DefaultDependencies=no
+After=local-fs.target sys-kernel-config.mount systemd-modules-load.service
+Before=adbd.service fv04-usb-gadget-watch.service serial-getty@ttyGS0.service getty.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fv04-usb-gadget-setup.sh
+ExecStop=/bin/sh -c 'G=/sys/kernel/config/usb_gadget/g1; [ -w "$G/UDC" ] && echo "" > "$G/UDC" 2>/dev/null || true'
+
+[Install]
+WantedBy=sysinit.target multi-user.target

@@ -1,0 +1,75 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# FV04 PCIe1 TC956x + QCA8337 4x GbE DSA Network, RJ45 LEDs & Renesas USB3 Loader
+# Guarded to activate only on mainline kernels (7.x+) so factory 5.15.x remains untouched.
+set -eu
+
+case "$(uname -r)" in
+    5.15.*)
+        exit 0
+        ;;
+esac
+
+KREL="$(uname -r)"
+MODDIR="/lib/modules/$KREL"
+
+# Wait up to 15s for fv01-m2-pwr / PCIe1 to enumerate TC956x MAC0 (0001:05:00.0)
+for attempt in $(seq 1 60); do
+    [ -d /sys/bus/pci/devices/0001:05:00.0 ] && break
+    sleep 0.25
+done
+
+# Unbind unused TC956x MAC1 (0001:05:00.1) so only MAC0 binds as DSA conduit
+if [ -w /sys/bus/pci/devices/0001:05:00.1/driver_override ] && [ ! -L /sys/bus/pci/devices/0001:05:00.1/driver ]; then
+    printf 'fv04-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override || true
+fi
+
+if [ -f "$MODDIR/modules.dep" ]; then
+    modprobe xhci_pci_renesas 2>/dev/null || true
+    modprobe xhci_pci 2>/dev/null || true
+    if [ -d /sys/bus/pci/devices/0001:05:00.0 ]; then
+        modprobe ledtrig_netdev 2>/dev/null || true
+        modprobe qca83xx 2>/dev/null || true
+        modprobe tag_qca 2>/dev/null || true
+        modprobe tc956x_pcie_eth 2>/dev/null || true
+        modprobe qca8k 2>/dev/null || true
+    fi
+fi
+
+for attempt in $(seq 1 30); do
+    [ -d /sys/class/net/swp4 ] && break
+    sleep 0.2
+done
+
+for port in eth0 swp1 swp2 swp3 swp4; do
+    [ ! -d "/sys/class/net/$port" ] || ip link set dev "$port" up || true
+done
+
+# Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
+#   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link
+#   - Left amber LED  (led@0): blink on TX/RX activity
+modprobe ledtrig_netdev 2>/dev/null || true
+for led in /sys/class/leds/qca8k-*:green:*; do
+    [ -d "$led" ] || continue
+    echo none > "$led/trigger" 2>/dev/null || true
+    echo netdev > "$led/trigger" 2>/dev/null || continue
+    echo 0 > "$led/tx" 2>/dev/null || true
+    echo 0 > "$led/rx" 2>/dev/null || true
+    echo 0 > "$led/full_duplex" 2>/dev/null || true
+    echo 0 > "$led/half_duplex" 2>/dev/null || true
+    echo 1 > "$led/link_10" 2>/dev/null || true
+    echo 1 > "$led/link_100" 2>/dev/null || true
+    echo 1 > "$led/link_1000" 2>/dev/null || true
+done
+for led in /sys/class/leds/qca8k-*:amber:*; do
+    [ -d "$led" ] || continue
+    echo none > "$led/trigger" 2>/dev/null || true
+    echo netdev > "$led/trigger" 2>/dev/null || continue
+    echo 0 > "$led/link_10" 2>/dev/null || true
+    echo 0 > "$led/link_100" 2>/dev/null || true
+    echo 0 > "$led/link_1000" 2>/dev/null || true
+    echo 0 > "$led/full_duplex" 2>/dev/null || true
+    echo 0 > "$led/half_duplex" 2>/dev/null || true
+    echo 1 > "$led/tx" 2>/dev/null || true
+    echo 1 > "$led/rx" 2>/dev/null || true
+done

@@ -6,16 +6,32 @@ models:
 soc:
   part_number: QCS8550
   codename: kalama
+  soc_id: 603            # 0x25B (QCS_KALAMAP rev 2.0, SKU QCS_KALAMAP-2-AC)
+  msm_id: 0x25B
+  qcom_board_id: 0x1001F # KalamaP HDK (0x1001f, 0x0)
   upstream_dts_prefix: qcs8550
   base_dtsi: sm8550.dtsi
-  gpu: Adreno 740 (a740)
+  cpu_topology: 3x Cortex-A510 + 2x Cortex-A715 + 2x Cortex-A710 + 1x Cortex-X3 (ARMv9.0-A)
+  ram: 16 GiB LPDDR5X
+  gpu: Adreno 740 v2 (gen7_2_1 / a740)
   npu_htp_arch: v73
   video_codec_driver: qcom-iris
+  wifi_bt_chip: WCN7850/WCN7851 (FastConnect 7800, PCI 17cb:1107, ath12k)
 boot:
-  format: android_gki_v4_vendor_boot
-  factory_kernel_baseline: 5.15.148-qki-consolidate-android13
-  uses_vendor_boot: true
+  format: android_boot_v2                   # Active Ubuntu/LE GPT layout (96 MiB boot_a, no vendor_boot)
+  android_rom_format: android_gki_v4_vendor_boot  # Only Android LA ROM uses boot v4 + init_boot + vendor_boot + super
+  factory_kernel_baseline: 5.15.148-qki-consolidate-android13-8-g46a318bb187f-dirty
+  factory_os_baseline: Ubuntu 22.04.5 LTS (RhinoPi-X1-Ubuntu-2026052015)
+  page_size: 4096
+  kernel_addr: 0x80008000
+  ramdisk_addr: 0x80000000
+  tags_addr: 0x80000100
+  dtb_addr: 0x81F00000
+  uses_vendor_boot: false
   uses_dtbo_partition: true
+  bootloader_unlocked: true
+  debug_uart_addr: 0x00A9C000               # qupv3_1 SE7 (gpio26 TX / gpio27 RX)
+  default_cmdline: "printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 clk_ignore_unused pd_ignore_unused scsi_mod.scan=sync net.ifnames=0 panic=5"
   canonical_dtb: qcom/qcs8550-fv04.dtb
 kernel:
   repo: https://github.com/zhouzengming/linux
@@ -25,8 +41,13 @@ kernel:
 uefi:
   mu_silicium_pkg: Fv04Pkg
   soc_dsc_inc: KailuaPkg/KailuaPkg.dsc.inc
+  splash_framebuffer_base: 0xB8000000
+  splash_framebuffer_size: 0x02B00000
 connection_defaults:
-  fastboot_serial: ""  # Fill on first fastboot inspection
+  adb_serial: "fv04-dev"
+  adb_usb_vid_pid: "05C6:901D"
+  fastboot_serial: "fv04-dev"
   fastboot_usb_vid_pid: "18D1:D00D"
   uart_port: ""        # Fill when UART adapter connected
   uart_baud: 115200
+  lan_hostname: fv04.local

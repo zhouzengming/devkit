@@ -1,0 +1,11 @@
+[Unit]
+Description=FV04 UART-less Boot Diagnostics & pstore Crash Log Archiver
+After=local-fs.target fv04-usb-gadget-setup.service fv04-network-loader.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fv04-boot-diag-capture.sh
+
+[Install]
+WantedBy=multi-user.target
