@@ -69,6 +69,7 @@ def canonical_tree_dict(root: FdtNode) -> dict[str, dict[str, str]]:
             k: v.hex()
             for k, v in sorted(node.props.items())
             if k not in ("phandle", "linux,phandle")
+            and not (path == "/" and k in ("model", "compatible", "qcom,board-id"))
         }
     return out
 
@@ -283,9 +284,10 @@ def main() -> int:
         and "/soc@0/geniqup@9c0000/i2c@988000/hdmi-bridge@39" in all_nodes,
     )
     check(
-        "LT6911C@2b HDMI-IN linked to CAMSS port@2 (CSIPHY2)",
+        "LT6911C@2b HDMI-IN linked to CAMSS port@2 (CSIPHY2) and unpopulated FSA4480@42 omitted",
         "/soc@0/geniqup@9c0000/i2c@988000/hdmi-bridge@2b" in all_nodes
-        and "/soc@0/isp@acb7000/ports/port@2/endpoint@0" in all_nodes,
+        and "/soc@0/isp@acb7000/ports/port@2/endpoint@0" in all_nodes
+        and "/soc@0/geniqup@9c0000/i2c@988000/typec-mux@42" not in all_nodes,
     )
 
     # 4. Firmware completeness check
@@ -309,9 +311,11 @@ def main() -> int:
         | {
             "qcom/a740_sqe.fw",
             "qcom/gmu_gen70200.bin",
+            "qcom/sm8550/QCS8550-FV04-tplg.bin",
             "ath12k/WCN7850/hw2.0/amss.bin",
             "ath12k/WCN7850/hw2.0/m3.bin",
             "ath12k/WCN7850/hw2.0/board-2.bin",
+            "ath12k/WCN7850/hw2.0/regdb.bin",
             "qca/hmtbtfw20.tlv",
             "qca/hmtnv20.bin",
             "renesas_usb_fw.mem",
@@ -354,7 +358,15 @@ with tempfile.TemporaryDirectory(prefix="fv04_dtbo_") as td:
         sys.stdout.buffer.write(struct.pack(">I", len(m)) + m)
 """
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", args.ssh_host, f"timeout 20 python3 -c '{remote_py}'"],
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                args.ssh_host,
+                f"timeout 20 python3 -c '{remote_py}'",
+            ],
             input=b"".join(stdin_chunks),
             capture_output=True,
             timeout=30,

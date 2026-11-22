@@ -1,5 +1,6 @@
 [Unit]
 Description=FV04 Type-C USB Gadget UDC Binder & Role-Switch Watcher
+ConditionKernelVersion=!5.15.*
 After=fv04-usb-gadget-setup.service adbd.service NetworkManager.service
 Requires=fv04-usb-gadget-setup.service
 Wants=adbd.service
@@ -7,7 +8,7 @@ Wants=adbd.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/fv04-usb-gadget-watch.sh
-ExecStop=/bin/sh -c 'G=/sys/kernel/config/usb_gadget/g1; [ -w "$G/UDC" ] && printf "\n" > "$G/UDC" 2>/dev/null || true'
+ExecStop=/bin/sh -c 'case "$(uname -r)" in 5.15.*) exit 0 ;; esac; G=/sys/kernel/config/usb_gadget/g1; [ -w "$G/UDC" ] && printf "\n" > "$G/UDC" 2>/dev/null || true'
 Restart=always
 RestartSec=2
 

@@ -1,5 +1,6 @@
 [Unit]
 Description=FV04 UART-less Boot Diagnostics & pstore Crash Log Archiver
+ConditionKernelVersion=!5.15.*
 After=local-fs.target fv04-usb-gadget-setup.service fv04-network-loader.service
 
 [Service]

@@ -20,6 +20,7 @@ rootfs/common/userspace-src/fastrpc-public/
 
 # Golden release binary images (SHA256SUMS.txt & READMEs ARE tracked)
 release/**/*.img
+release/**/Image*
 release/**/*.efi
 release/**/*.deb
 release/**/*.dtb

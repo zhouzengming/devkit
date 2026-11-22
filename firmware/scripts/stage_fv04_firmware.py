@@ -115,11 +115,12 @@ def squash_mdt(mdt: bytes, b_segments: dict[int, bytes]) -> bytes:
     return bytes(out)
 
 
-def parse_ath12k_board2(blob: bytes) -> dict[str, bytes]:
+def parse_ath12k_board2(blob: bytes) -> tuple[dict[str, bytes], list[tuple[int, bytes]]]:
     if not blob.startswith(b"QCA-ATH12K-BOARD\x00"):
         raise ValueError("invalid ath12k board-2.bin magic")
     pos = 20
     entries: dict[str, bytes] = {}
+    other_ies: list[tuple[int, bytes]] = []
     while pos + 8 <= len(blob):
         ie_id, ie_len = struct.unpack_from("<II", blob, pos)
         pos += 8
@@ -138,10 +139,14 @@ def parse_ath12k_board2(blob: bytes) -> dict[str, bytes]:
                 elif sub_id == ATH12K_BD_IE_BOARD_DATA and cur_name is not None:
                     entries[cur_name] = sub_val
                     cur_name = None
-    return entries
+        else:
+            other_ies.append((ie_id, ie_data))
+    return entries, other_ies
 
 
-def build_ath12k_board2(entries: dict[str, bytes]) -> bytes:
+def build_ath12k_board2(
+    entries: dict[str, bytes], other_ies: list[tuple[int, bytes]] | None = None
+) -> bytes:
     inner = bytearray()
     for name in sorted(entries):
         nb = name.encode("ascii")
@@ -156,6 +161,10 @@ def build_ath12k_board2(entries: dict[str, bytes]) -> bytes:
     out.extend(struct.pack("<II", ATH12K_BD_IE_BOARD, len(inner)))
     out.extend(inner)
     out.extend(b"\x00" * (align(len(inner), 4) - len(inner)))
+    for ie_id, ie_data in other_ies or []:
+        out.extend(struct.pack("<II", ie_id, len(ie_data)))
+        out.extend(ie_data)
+        out.extend(b"\x00" * (align(len(ie_data), 4) - len(ie_data)))
     return bytes(out)
 
 
@@ -213,7 +222,78 @@ def extract_fdt_fixup_symbols_and_target_paths(blob: bytes) -> tuple[set[str], l
     return fixups, target_paths
 
 
-def generate_dtbo_quarantine_map(dtbo_paths: list[Path], out_json: Path) -> dict[str, Any]:
+def extract_boot_v2_soc_symbols(boot_img: Path, msm_id_be: bytes = b"\x00\x00\x02\x5b") -> set[str]:
+    if not boot_img.is_file():
+        return set()
+    bdata = boot_img.read_bytes()
+    if not bdata.startswith(b"ANDROID!"):
+        return set()
+    k_sz, _, r_sz, _, s_sz, _, _, page, hv, _ = struct.unpack_from("<10I", bdata, 8)
+    if hv != 2:
+        return set()
+    dtb_sz, _ = struct.unpack_from("<IQ", bdata, 1648)
+    dtb_off = page + align(k_sz, page) + align(r_sz, page) + align(s_sz, page)
+    dtb_region = bdata[dtb_off : dtb_off + dtb_sz]
+
+    syms: set[str] = set()
+    off = 0
+    while off < len(dtb_region):
+        m = dtb_region.find(b"\xd0\x0d\xfe\xed", off)
+        if m < 0:
+            break
+        tsize = struct.unpack_from(">I", dtb_region, m + 4)[0]
+        fdt = dtb_region[m : m + tsize]
+        off = m + tsize
+        (
+            magic,
+            _totalsize,
+            off_dt_struct,
+            off_dt_strings,
+            _off_mem_rsvmap,
+            _version,
+            _last_comp_version,
+            _boot_cpuid_phys,
+            size_dt_strings,
+            size_dt_struct,
+        ) = struct.unpack_from(">10I", fdt, 0)
+        if magic != FDT_MAGIC:
+            continue
+        strings = fdt[off_dt_strings : off_dt_strings + size_dt_strings]
+        pos = off_dt_struct
+        end_s = off_dt_struct + size_dt_struct
+        stack: list[str] = []
+        matched_soc = False
+        cur_syms: set[str] = set()
+        while pos < end_s:
+            tok = struct.unpack_from(">I", fdt, pos)[0]
+            pos += 4
+            if tok == FDT_BEGIN_NODE:
+                nul = fdt.index(b"\x00", pos)
+                stack.append(fdt[pos:nul].decode("utf-8", errors="replace"))
+                pos = align(nul + 1, 4)
+            elif tok == FDT_END_NODE:
+                stack.pop()
+            elif tok == FDT_PROP:
+                plen, nameoff = struct.unpack_from(">II", fdt, pos)
+                pos += 8
+                pval = fdt[pos : pos + plen]
+                pos = align(pos + plen, 4)
+                end_n = strings.index(b"\x00", nameoff)
+                pname = strings[nameoff:end_n].decode("utf-8", errors="replace")
+                if len(stack) == 1 and pname == "qcom,msm-id" and msm_id_be in pval:
+                    matched_soc = True
+                elif len(stack) == 2 and stack[1] == "__symbols__":
+                    cur_syms.add(pname)
+            elif tok == FDT_END:
+                break
+        if matched_soc:
+            syms.update(cur_syms)
+    return syms
+
+
+def generate_dtbo_quarantine_map(
+    dtbo_paths: list[Path], out_json: Path, boot_img_path: Path | None = None
+) -> dict[str, Any]:
     all_symbols: set[str] = set()
     kalamap_symbols: set[str] = set()
     entry_summaries: list[dict[str, Any]] = []
@@ -247,17 +327,31 @@ def generate_dtbo_quarantine_map(dtbo_paths: list[Path], out_json: Path) -> dict
                     }
                 )
 
+    boot_dtb_symbols = extract_boot_v2_soc_symbols(boot_img_path) if boot_img_path else set()
+    all_symbols.update(boot_dtb_symbols)
+
     doc = {
-        "description": "Qualcomm ABL vendor DTBO (dtbo_a entries 0..20, specifically KalamaP entries 19 & 20) symbol quarantine map for FV04 Android Boot v2 boot.img",
-        "sink_target": "/__vendor_overlay_sink/__vendor_overlay_placeholder",
-        "sink_phandle": "0x7fff",
+        "description": "Qualcomm ABL + Gunyah HypDtbo vendor DTBO symbol quarantine map for FV04 Android Boot v2 boot.img (union of dtbo_a entries 0..20 and factory boot_a KalamaP DTB[4] __symbols__)",
+        "sink_mode": "per_symbol",
+        "sink_container": "/__vendor_overlay_sink",
+        "sink_phandle_base": "0x4000",
+        "override_board_id": [0, 0],
+        "rename_reserved_memory": {
+            "splash-region@b8000000": "splash_region@b8000000",
+        },
         "kalamap_entry_symbol_count": len(kalamap_symbols),
+        "factory_boot_dtb_symbol_count": len(boot_dtb_symbols),
         "total_union_symbol_count": len(all_symbols),
         "sink_symbols": sorted(all_symbols),
     }
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return {"entry_count": len(entry_summaries), "kalamap_symbols": len(kalamap_symbols), "union_symbols": len(all_symbols)}
+    return {
+        "entry_count": len(entry_summaries),
+        "kalamap_symbols": len(kalamap_symbols),
+        "factory_boot_dtb_symbols": len(boot_dtb_symbols),
+        "union_symbols": len(all_symbols),
+    }
 
 
 REMOTE_TAR_SCRIPT = r"""
@@ -303,6 +397,7 @@ def main() -> None:
             backup_dir / "factory_backup" / "dtbo-fv04-m2-nvme.img",
         ],
         REPO_ROOT / "firmware" / "manifests" / "fv04-abl-dtbo-symbol-map.json",
+        boot_img_path=backup_dir / "boot_a.bin",
     )
     print("DTBO quarantine map generated:", dtbo_stats, flush=True)
 
@@ -367,13 +462,20 @@ def main() -> None:
         write_staged(f"qcom/qcs8550/{jsn}", jdata, f"/firmware/image/{jsn}")
         write_staged(f"qcom/sm8550/{jsn}", jdata, f"/firmware/image/{jsn}")
 
-    # Stage GPU, VPU, Renesas USB3 firmwares
+    # Stage GPU, VPU, Audio Topology, and Renesas USB3 firmwares
+    tplg_url = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin"
+    tplg_req = urllib.request.Request(tplg_url, headers={"User-Agent": "DevKit/1.0"})
+    with urllib.request.urlopen(tplg_req, timeout=30) as resp:
+        tplg_bytes = resp.read()
+
     write_staged("qcom/a740_sqe.fw", mem_fs["/lib/firmware/a740_sqe.fw"], "/lib/firmware/a740_sqe.fw")
     write_staged("qcom/gmu_gen70200.bin", mem_fs["/lib/firmware/gmu_gen70200.bin"], "/lib/firmware/gmu_gen70200.bin")
     write_staged("qcom/qcs8550/a740_zap.mbn", mem_fs["/lib/firmware/a740_zap.mbn"], "/lib/firmware/a740_zap.mbn")
     write_staged("qcom/sm8550/a740_zap.mbn", mem_fs["/lib/firmware/a740_zap.mbn"], "/lib/firmware/a740_zap.mbn")
     write_staged("qcom/qcs8550/vpu30_4v.mbn", mem_fs["/lib/firmware/vpu30_4v.mbn"], "/lib/firmware/vpu30_4v.mbn")
     write_staged("qcom/vpu/vpu30_p4.mbn", mem_fs["/lib/firmware/vpu30_4v.mbn"], "/lib/firmware/vpu30_4v.mbn")
+    write_staged("qcom/sm8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_url)
+    write_staged("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_url)
     write_staged("renesas_usb_fw.mem", mem_fs["/lib/firmware/renesas_usb_fw.mem"], "/lib/firmware/renesas_usb_fw.mem")
 
     # Stage WCN7850 Bluetooth firmwares (/bt_firmware/image/* -> qca/*)
@@ -395,7 +497,7 @@ def main() -> None:
     fv04_m3_same = mem_fs.get("/firmware/image/kiwi/phy_ucode20.elf") == upstream_blobs["m3.bin"]
     print(f"FV04 phy_ucode20.elf == upstream m3.bin: {fv04_m3_same}", flush=True)
 
-    b2_entries = parse_ath12k_board2(upstream_blobs["board-2.bin"])
+    b2_entries, b2_other_ies = parse_ath12k_board2(upstream_blobs["board-2.bin"])
     upstream_b2_count = len(b2_entries)
     added_kiwi = 0
     for k, v in sorted(mem_fs.items()):
@@ -415,13 +517,18 @@ def main() -> None:
         b2_entries["bus=pci,qmi-chip-id=2,qmi-board-id=255"] = mem_fs["/firmware/image/kiwi/bdwlan.elf"]
         added_kiwi += 1
 
-    merged_b2 = build_ath12k_board2(b2_entries)
+    merged_b2 = build_ath12k_board2(b2_entries, b2_other_ies)
     write_staged("ath12k/WCN7850/hw2.0/amss.bin", upstream_blobs["amss.bin"], f"{base_url}/amss.bin")
     write_staged("ath12k/WCN7850/hw2.0/m3.bin", upstream_blobs["m3.bin"], f"{base_url}/m3.bin")
     write_staged(
         "ath12k/WCN7850/hw2.0/board-2.bin",
         merged_b2,
-        f"{base_url}/board-2.bin + {added_kiwi} FV04 /firmware/image/kiwi/bdwlan.e* entries",
+        f"{base_url}/board-2.bin + {added_kiwi} FV04 /firmware/image/kiwi/bdwlan.e* entries (preserving REGDB IE)",
+    )
+    write_staged(
+        "ath12k/WCN7850/hw2.0/regdb.bin",
+        mem_fs["/firmware/image/kiwi/regdb.bin"],
+        "/firmware/image/kiwi/regdb.bin",
     )
     write_staged(
         "ath12k/WCN7850/hw2.0/amss-fv04-kiwi.bin",

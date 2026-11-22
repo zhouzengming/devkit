@@ -10,7 +10,7 @@ set -eu
 STAGE_BASE="${STAGE_BASE:-/var/tmp/devkit-work/fv04-staging}"
 MODE="${1:---check}"
 
-FACTORY_ONLY_SERVICES="usb.service usbd.service ethd.service init_post_boot.service init_display.service bt_dlkm.service wlan_daemon.service start_cnss_daemon.service start_cnss_daemon_w.service qrtr_ns.service pdmapper.service"
+FACTORY_ONLY_SERVICES="usb.service usbd.service ethd.service init_post_boot.service init_display.service init_audio.service bt_dlkm.service wlan_daemon.service start_cnss_daemon.service start_cnss_daemon_w.service qrtr_ns.service pdmapper.service qseecomd_init.service qseecomd.service smcinvoke.service binderfs.service servicemanager.service qmmf-server.service cdsp.service eva.service data-init.service msmirqbalance.service qcedev.service qrb_ros_startup.service qrng.service rmt_storage.service sscrpcd.service subsystem-ramdump.service tz_log.service"
 
 case "$MODE" in
     --check)
@@ -58,7 +58,7 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
         install -m 0755 "$BP/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
 
-        install -m 0644 "$BP/modules-load.d/fv04-mainline.conf" /etc/modules-load.d/fv04-mainline.conf
+        rm -f /etc/modules-load.d/fv04-mainline.conf
         install -m 0644 "$BP/modprobe.d/fv04-tc956x.conf" /etc/modprobe.d/fv04-tc956x.conf
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
         mkdir -p /etc/NetworkManager/conf.d
@@ -67,6 +67,8 @@ case "$MODE" in
         for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-network-loader.service fv04-boot-diag-capture.service; do
             install -m 0644 "$BP/systemd/$unit" "/etc/systemd/system/$unit"
         done
+        mkdir -p /etc/systemd/system-generators
+        install -m 0755 "$BP/systemd/generators/fv04-mainline-generator" /etc/systemd/system-generators/fv04-mainline-generator
 
         # Guard factory 5.15-only services so they do not conflict with mainline USB/DSA/QRTR/PD-mapper
         for svc in $FACTORY_ONLY_SERVICES; do
@@ -126,6 +128,7 @@ case "$MODE" in
               /etc/systemd/system/dsp-mount.service.d \
               /etc/systemd/system/firmware-mount.service.d 2>/dev/null || true
         rm -f /etc/systemd/system/fv04-*.service \
+              /etc/systemd/system-generators/fv04-mainline-generator \
               /usr/local/sbin/fv04-*.sh \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \

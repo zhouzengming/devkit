@@ -1,5 +1,6 @@
 [Unit]
 Description=FV04 PCIe1 TC956x + QCA8337 DSA Network & Renesas USB3 Loader
+ConditionKernelVersion=!5.15.*
 After=local-fs.target systemd-modules-load.service
 Before=network-pre.target NetworkManager.service
 Wants=network-pre.target

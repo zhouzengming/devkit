@@ -58,7 +58,7 @@ def parse_simple_yaml(path: Path) -> dict[str, Any]:
             if (val.startswith('"') and val.endswith('"')) or (
                 val.startswith("'") and val.endswith("'")
             ):
-                parsed: Any = val[1:-1]
+                parsed: Any = val[1:-1].replace('\\"', '"')
             elif val.lower() in ("true", "false"):
                 parsed = val.lower() == "true"
             else:
@@ -238,17 +238,26 @@ def collect_phandles(node: FdtNode, used: set[int]) -> None:
 
 def apply_abl_dtbo_quarantine(dtb_bytes: bytes, map_path: Path) -> tuple[bytes, dict[str, int]]:
     spec = json.loads(map_path.read_text(encoding="utf-8"))
-    sink_target: str = spec["sink_target"]
-    sink_phandle = int(spec["sink_phandle"], 0)
+    sink_mode: str = spec.get("sink_mode", "single_node")
     sink_symbols: list[str] = spec["sink_symbols"]
     preserved_symbols: dict[str, str] = spec.get("preserved_symbols", {})
+    override_board_id: list[int] | None = spec.get("override_board_id")
+    rename_rmem: dict[str, str] = spec.get("rename_reserved_memory", {})
 
     boot_cpu, rsvmap, root = parse_fdt_blob(dtb_bytes)
+    if override_board_id is not None and len(override_board_id) == 2:
+        root.props["qcom,board-id"] = struct.pack(">2I", override_board_id[0], override_board_id[1])
+
+    rm_node = root.children.get("reserved-memory")
+    if rm_node:
+        for old_name, new_name in rename_rmem.items():
+            if old_name in rm_node.children:
+                moved = rm_node.children.pop(old_name)
+                moved.name = new_name
+                rm_node.children[new_name] = moved
+
     used_phandles: set[int] = set()
     collect_phandles(root, used_phandles)
-    if sink_phandle in used_phandles:
-        raise ValueError(f"sink phandle {sink_phandle:#x} collides with existing DTB phandle")
-    used_phandles.add(sink_phandle)
     next_phandle = 1
 
     def ensure_phandle(target_node: FdtNode) -> None:
@@ -260,26 +269,6 @@ def apply_abl_dtbo_quarantine(dtb_bytes: bytes, map_path: Path) -> tuple[bytes, 
         used_phandles.add(next_phandle)
         target_node.props["phandle"] = struct.pack(">I", next_phandle)
         next_phandle += 1
-
-    sink_parts = sink_target.strip("/").split("/")
-    cur = root
-    for idx, part in enumerate(sink_parts):
-        cur = cur.children.setdefault(part, FdtNode(name=part))
-        if idx == 0:
-            # Keep outer container disabled so no overlay child is ever populated by Linux
-            cur.props["status"] = b"disabled\x00"
-
-    cur.props = {
-        "phandle": struct.pack(">I", sink_phandle),
-        "status": b"disabled\x00",
-        "#clock-cells": struct.pack(">I", 0),
-        "#reset-cells": struct.pack(">I", 1),
-        "#power-domain-cells": struct.pack(">I", 1),
-        "#interconnect-cells": struct.pack(">I", 2),
-        "#gpio-cells": struct.pack(">I", 2),
-        "#pwm-cells": struct.pack(">I", 2),
-        "gpio-controller": b"",
-    }
 
     sym_node = root.children.setdefault("__symbols__", FdtNode(name="__symbols__"))
     orig_symbols = dict(sym_node.props)
@@ -296,14 +285,65 @@ def apply_abl_dtbo_quarantine(dtb_bytes: bytes, map_path: Path) -> tuple[bytes, 
             preserved_added += 1
         sym_node.props[sym] = encoded
 
-    sink_encoded = sink_target.encode("utf-8") + b"\x00"
     overwritten = 0
-    for sym in sink_symbols:
-        if sym in orig_symbols and orig_symbols[sym] != sink_encoded:
-            overwritten += 1
-        sym_node.props[sym] = sink_encoded
+    if sink_mode == "per_symbol":
+        sink_container_path: str = spec.get("sink_container", "/__vendor_overlay_sink")
+        sink_container_name = sink_container_path.strip("/")
+        sink_base_phandle = int(spec.get("sink_phandle_base", "0x4000"), 0)
+        sink_container = FdtNode(name=sink_container_name)
+        sink_container.props["status"] = b"disabled\x00"
+        sink_container.props["#address-cells"] = struct.pack(">I", 2)
+        sink_container.props["#size-cells"] = struct.pack(">I", 2)
+        root.children[sink_container_name] = sink_container
 
-    for tail_name in ("__symbols__", sink_parts[0]):
+        cur_ph = sink_base_phandle
+        for sym in sink_symbols:
+            if sym in preserved_symbols:
+                continue
+            while cur_ph in used_phandles:
+                cur_ph += 1
+            used_phandles.add(cur_ph)
+            child = FdtNode(name=sym)
+            child.props["phandle"] = struct.pack(">I", cur_ph)
+            child.props["status"] = b"disabled\x00"
+            sink_container.children[sym] = child
+            sink_encoded = f"/{sink_container_name}/{sym}".encode("utf-8") + b"\x00"
+            if sym in orig_symbols and orig_symbols[sym] != sink_encoded:
+                overwritten += 1
+            sym_node.props[sym] = sink_encoded
+            cur_ph += 1
+        sink_root_name = sink_container_name
+    else:
+        sink_target: str = spec["sink_target"]
+        sink_phandle = int(spec["sink_phandle"], 0)
+        if sink_phandle in used_phandles:
+            raise ValueError(f"sink phandle {sink_phandle:#x} collides with existing DTB phandle")
+        used_phandles.add(sink_phandle)
+        sink_parts = sink_target.strip("/").split("/")
+        cur = root
+        for idx, part in enumerate(sink_parts):
+            cur = cur.children.setdefault(part, FdtNode(name=part))
+            if idx == 0:
+                cur.props["status"] = b"disabled\x00"
+        cur.props = {
+            "phandle": struct.pack(">I", sink_phandle),
+            "status": b"disabled\x00",
+            "#clock-cells": struct.pack(">I", 0),
+            "#reset-cells": struct.pack(">I", 1),
+            "#power-domain-cells": struct.pack(">I", 1),
+            "#interconnect-cells": struct.pack(">I", 2),
+            "#gpio-cells": struct.pack(">I", 2),
+            "#pwm-cells": struct.pack(">I", 2),
+            "gpio-controller": b"",
+        }
+        sink_encoded = sink_target.encode("utf-8") + b"\x00"
+        for sym in sink_symbols:
+            if sym in orig_symbols and orig_symbols[sym] != sink_encoded:
+                overwritten += 1
+            sym_node.props[sym] = sink_encoded
+        sink_root_name = sink_parts[0]
+
+    for tail_name in ("__symbols__", sink_root_name):
         if tail_name in root.children:
             root.children[tail_name] = root.children.pop(tail_name)
 

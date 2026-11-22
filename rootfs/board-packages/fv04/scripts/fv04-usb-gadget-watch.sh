@@ -147,10 +147,20 @@ class UsbGadgetWatcher:
         try:
             with os.scandir(task_dir) as it:
                 for entry in it:
-                    if read_text(f"{task_dir}/{entry.name}/comm") == "UsbFfs-worker":
+                    comm = read_text(f"{task_dir}/{entry.name}/comm")
+                    if comm in ("UsbFfs-worker", "from transport", "to transport"):
                         return True
         except OSError:
             return False
+        fd_dir = f"/proc/{pid}/fd"
+        try:
+            with os.scandir(fd_dir) as it:
+                for entry in it:
+                    target = os.readlink(f"{fd_dir}/{entry.name}")
+                    if "ep1" in target or "ep2" in target:
+                        return True
+        except OSError:
+            pass
         return False
 
     def wait_ffs_ready(self) -> bool:
@@ -203,11 +213,6 @@ class UsbGadgetWatcher:
             self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
 
-        if os.path.isdir("/sys/class/typec/port0") and not os.path.exists("/sys/class/typec/port0-partner"):
-            self.reset_recovery_latch()
-            self.ffs_dead_since = None
-            return STEADY_HEARTBEAT_SEC
-
         if state == "configured":
             self.reset_recovery_latch()
             self.not_attached_since = None
@@ -248,7 +253,6 @@ class UsbGadgetWatcher:
                 if (
                     not self.boot_phy_reinit_done
                     and self.udc_name == "a600000.usb"
-                    and not os.path.isdir("/sys/class/typec/port0")
                 ):
                     if self.not_attached_since is None:
                         self.not_attached_since = now

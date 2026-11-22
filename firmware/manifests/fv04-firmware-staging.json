@@ -9,9 +9,10 @@
   "dtbo_quarantine": {
     "entry_count": 40,
     "kalamap_symbols": 197,
-    "union_symbols": 246
+    "factory_boot_dtb_symbols": 1616,
+    "union_symbols": 1616
   },
-  "file_count": 99,
+  "file_count": 102,
   "files": [
     {
       "staged": "qcom/qcs8550/adsp.mbn",
@@ -168,6 +169,18 @@
       "source": "/lib/firmware/vpu30_4v.mbn",
       "bytes": 2314856,
       "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
+    },
+    {
+      "staged": "qcom/sm8550/QCS8550-FV04-tplg.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin",
+      "bytes": 38540,
+      "sha256": "66e01a76c413928c4e0934a6e3d993c948c4594db693b8dc0c490882e847b81b"
+    },
+    {
+      "staged": "qcom/qcs8550/QCS8550-FV04-tplg.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin",
+      "bytes": 38540,
+      "sha256": "66e01a76c413928c4e0934a6e3d993c948c4594db693b8dc0c490882e847b81b"
     },
     {
       "staged": "renesas_usb_fw.mem",
@@ -591,9 +604,15 @@
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/board-2.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 111 FV04 /firmware/image/kiwi/bdwlan.e* entries",
-      "bytes": 12258116,
-      "sha256": "e0583b6ccf5a61ad3b9fd4d966dba7ac5ced46691dd521029c4e8867be1e9a9e"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 111 FV04 /firmware/image/kiwi/bdwlan.e* entries (preserving REGDB IE)",
+      "bytes": 12282460,
+      "sha256": "45aaebe88d6a6b218844f637e1c50a9d7c6f1b48c8cb9a3c114d3c39a1464dbb"
+    },
+    {
+      "staged": "ath12k/WCN7850/hw2.0/regdb.bin",
+      "source": "/firmware/image/kiwi/regdb.bin",
+      "bytes": 24278,
+      "sha256": "22eb68409f555310d41ba098740424bc2a142ead610780bb2f427f88d1cd667a"
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/amss-fv04-kiwi.bin",

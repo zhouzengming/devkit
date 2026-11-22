@@ -112,11 +112,30 @@ def current_hw_state() -> str:
     return load_state()
 
 
+def ensure_active_fan_trips(mode_path: str) -> None:
+    tz_dir = os.path.dirname(mode_path)
+    active_temps = []
+    for tp_type in sorted(glob.glob(os.path.join(tz_dir, "trip_point_*_type"))):
+        if read_text(tp_type) == "active":
+            tp_temp = tp_type[:-5] + "_temp"
+            if os.path.exists(tp_temp):
+                active_temps.append(tp_temp)
+    # If booted with an older 3-trip DTB (72/80/88 C), align first active trip to 35 C
+    # so AUTO mode spins the fan at normal operating temperatures just like factory 5.15.
+    if len(active_temps) == 3 and int(read_text(active_temps[0], "0") or "0") > 40000:
+        for path, target in zip(active_temps, ("35000\n", "60000\n", "80000\n")):
+            try:
+                write_text(path, target)
+            except OSError:
+                pass
+
+
 def apply_state(state: str, reason: str = "APPLY") -> None:
     hwmon, mode_path = wait_for_fan_sysfs()
     pwm1_path = os.path.join(hwmon, "pwm1")
     en_path = os.path.join(hwmon, "pwm1_enable")
 
+    ensure_active_fan_trips(mode_path)
     if read_text(mode_path) != "enabled":
         write_text(mode_path, "enabled\n")
 

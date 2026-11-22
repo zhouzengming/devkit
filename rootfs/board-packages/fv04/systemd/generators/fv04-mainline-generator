@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Systemd generator that masks factory 5.15-only Android/DLKM units (including
+# qseecomd_init.service's BindsTo=dev-smcinvoke.device 90s wait) at boot graph
+# generation time ONLY when booted on mainline Linux (!5.15.*).
+# On factory 5.15.*, exits 0 immediately without emitting a single file.
+set -eu
+
+NORMAL_DIR="${1:-}"
+EARLY_DIR="${2:-$NORMAL_DIR}"
+[ -n "$EARLY_DIR" ] || exit 0
+
+case "$(uname -r)" in
+    5.15.*)
+        exit 0
+        ;;
+esac
+
+for svc in \
+    usb.service usbd.service ethd.service \
+    init_post_boot.service init_display.service init_audio.service \
+    bt_dlkm.service wlan_daemon.service start_cnss_daemon.service start_cnss_daemon_w.service \
+    qrtr_ns.service pdmapper.service \
+    qseecomd_init.service qseecomd.service smcinvoke.service binderfs.service servicemanager.service \
+    qmmf-server.service cdsp.service eva.service data-init.service msmirqbalance.service \
+    qcedev.service qrb_ros_startup.service qrng.service rmt_storage.service \
+    sscrpcd.service subsystem-ramdump.service tz_log.service
+do
+    ln -sf /dev/null "$EARLY_DIR/$svc"
+done

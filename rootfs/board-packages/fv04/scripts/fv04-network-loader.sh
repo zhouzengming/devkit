@@ -13,6 +13,20 @@ esac
 KREL="$(uname -r)"
 MODDIR="/lib/modules/$KREL"
 
+# Load mainline-only modular consumers & bring up WCN7850 Bluetooth UART (serial0-0)
+if [ -f "$MODDIR/modules.dep" ]; then
+    for mod in pwrseq_qcom_wcn qcom_q6v5_pas ath12k ath12k_wifi7 leds_qcom_lpg btqca hci_uart; do
+        modprobe "$mod" 2>/dev/null || true
+    done
+fi
+if [ -f /bt_firmware/image/hmtbtfw20.tlv ] && [ -e /sys/bus/serial/devices/serial0-0 ]; then
+    if dmesg | grep -q "Direct firmware load for qca/hmtbtfw20.tlv failed"; then
+        printf 'serial0-0' > /sys/bus/serial/drivers/hci_uart_qca/unbind 2>/dev/null || true
+        sleep 0.3
+        printf 'serial0-0' > /sys/bus/serial/drivers/hci_uart_qca/bind 2>/dev/null || true
+    fi
+fi
+
 # Wait up to 15s for fv01-m2-pwr / PCIe1 to enumerate TC956x MAC0 (0001:05:00.0)
 for attempt in $(seq 1 60); do
     [ -d /sys/bus/pci/devices/0001:05:00.0 ] && break
@@ -73,3 +87,12 @@ for led in /sys/class/leds/qca8k-*:amber:*; do
     echo 1 > "$led/tx" 2>/dev/null || true
     echo 1 > "$led/rx" 2>/dev/null || true
 done
+
+# Ensure FV04 status green LED brightness=1 once leds_qcom_lpg sysfs node is ready
+for attempt in $(seq 1 20); do
+    [ -w /sys/class/leds/green/brightness ] && break
+    sleep 0.1
+done
+if [ -w /sys/class/leds/green/brightness ]; then
+    echo 1 > /sys/class/leds/green/brightness 2>/dev/null || true
+fi
