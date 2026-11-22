@@ -463,10 +463,17 @@ def main() -> None:
         write_staged(f"qcom/sm8550/{jsn}", jdata, f"/firmware/image/{jsn}")
 
     # Stage GPU, VPU, Audio Topology, and Renesas USB3 firmwares
+    from build_fv04_audioreach_tplg import build_fv04_audioreach_tplg
+
     tplg_url = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin"
     tplg_req = urllib.request.Request(tplg_url, headers={"User-Agent": "DevKit/1.0"})
     with urllib.request.urlopen(tplg_req, timeout=30) as resp:
-        tplg_bytes = resp.read()
+        base_tplg_bytes = resp.read()
+    tplg_bytes = build_fv04_audioreach_tplg(base_tplg_bytes)
+    tplg_source = (
+        f"{tplg_url} + firmware/scripts/build_fv04_audioreach_tplg.py "
+        "(+SECONDARY_MI2S_RX DAI 18)"
+    )
 
     write_staged("qcom/a740_sqe.fw", mem_fs["/lib/firmware/a740_sqe.fw"], "/lib/firmware/a740_sqe.fw")
     write_staged("qcom/gmu_gen70200.bin", mem_fs["/lib/firmware/gmu_gen70200.bin"], "/lib/firmware/gmu_gen70200.bin")
@@ -474,8 +481,8 @@ def main() -> None:
     write_staged("qcom/sm8550/a740_zap.mbn", mem_fs["/lib/firmware/a740_zap.mbn"], "/lib/firmware/a740_zap.mbn")
     write_staged("qcom/qcs8550/vpu30_4v.mbn", mem_fs["/lib/firmware/vpu30_4v.mbn"], "/lib/firmware/vpu30_4v.mbn")
     write_staged("qcom/vpu/vpu30_p4.mbn", mem_fs["/lib/firmware/vpu30_4v.mbn"], "/lib/firmware/vpu30_4v.mbn")
-    write_staged("qcom/sm8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_url)
-    write_staged("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_url)
+    write_staged("qcom/sm8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_source)
+    write_staged("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_source)
     write_staged("renesas_usb_fw.mem", mem_fs["/lib/firmware/renesas_usb_fw.mem"], "/lib/firmware/renesas_usb_fw.mem")
 
     # Stage WCN7850 Bluetooth firmwares (/bt_firmware/image/* -> qca/*)

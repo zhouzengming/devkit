@@ -24,6 +24,7 @@ release/**/Image*
 release/**/*.efi
 release/**/*.deb
 release/**/*.dtb
+release/**/*.dtbo
 release/**/*.tar.*
 release/**/*.zst
 release/**/*.bin

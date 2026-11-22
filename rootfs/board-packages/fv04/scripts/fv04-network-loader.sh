@@ -15,7 +15,7 @@ MODDIR="/lib/modules/$KREL"
 
 # Load mainline-only modular consumers & bring up WCN7850 Bluetooth UART (serial0-0)
 if [ -f "$MODDIR/modules.dep" ]; then
-    for mod in pwrseq_qcom_wcn qcom_q6v5_pas ath12k ath12k_wifi7 leds_qcom_lpg btqca hci_uart; do
+    for mod in pwrseq_qcom_wcn qcom_q6v5_pas ath12k ath12k_wifi7 leds_qcom_lpg spidev btqca hci_uart; do
         modprobe "$mod" 2>/dev/null || true
     done
 fi

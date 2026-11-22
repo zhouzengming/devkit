@@ -48,6 +48,6 @@ connection_defaults:
   adb_usb_vid_pid: "05C6:901D"
   fastboot_serial: "fv04-dev"
   fastboot_usb_vid_pid: "18D1:D00D"
-  uart_port: "COM6"    # USB-SERIAL CH340 (VID_1A86&PID_7523)
+  uart_port: "COM14"   # USB-SERIAL CH340 via USB Hub (VID_1A86&PID_7523)
   uart_baud: 115200
   lan_hostname: fv04.local

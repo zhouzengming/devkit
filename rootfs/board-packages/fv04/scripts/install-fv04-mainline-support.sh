@@ -79,6 +79,7 @@ case "$MODE" in
 
         mkdir -p /etc/systemd/system/adbd.service.d \
                  /etc/systemd/system/fv04-fan-key-toggle.service.d \
+                 /etc/systemd/system/rc-local.service.d \
                  /etc/systemd/system/serial-getty@ttyGS0.service.d \
                  /etc/systemd/system/bt_firmware-mount.service.d \
                  /etc/systemd/system/dsp-mount.service.d \
@@ -87,6 +88,8 @@ case "$MODE" in
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-fan-dual-kernel.conf" \
             /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-rc-local-led.conf" \
+            /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-ttygs0-guard.conf" \
             /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-bt-firmware-mount.conf" \
@@ -117,12 +120,14 @@ case "$MODE" in
         done
         rm -f /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf \
               /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf \
+              /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf \
               /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf \
               /etc/systemd/system/bt_firmware-mount.service.d/10-fv04-bt-firmware-mount.conf \
               /etc/systemd/system/dsp-mount.service.d/10-fv04-dsp-mount.conf \
               /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf
         rmdir /etc/systemd/system/adbd.service.d \
               /etc/systemd/system/fv04-fan-key-toggle.service.d \
+              /etc/systemd/system/rc-local.service.d \
               /etc/systemd/system/serial-getty@ttyGS0.service.d \
               /etc/systemd/system/bt_firmware-mount.service.d \
               /etc/systemd/system/dsp-mount.service.d \

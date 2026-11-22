@@ -172,15 +172,15 @@
     },
     {
       "staged": "qcom/sm8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin",
-      "bytes": 38540,
-      "sha256": "66e01a76c413928c4e0934a6e3d993c948c4594db693b8dc0c490882e847b81b"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + firmware/scripts/build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "bytes": 41504,
+      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
     },
     {
       "staged": "qcom/qcs8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin",
-      "bytes": 38540,
-      "sha256": "66e01a76c413928c4e0934a6e3d993c948c4594db693b8dc0c490882e847b81b"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + firmware/scripts/build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "bytes": 41504,
+      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
     },
     {
       "staged": "renesas_usb_fw.mem",

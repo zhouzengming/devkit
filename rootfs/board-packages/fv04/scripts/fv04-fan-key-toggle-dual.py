@@ -130,6 +130,44 @@ def ensure_active_fan_trips(mode_path: str) -> None:
                 pass
 
 
+def resync_pwm_fan_cooling_state(mode_path: str) -> None:
+    """Resync pwm-fan cooling_device cur_state with cpuss1-thermal after pwm1_enable 0 -> 2.
+
+    Mainline drivers/hwmon/pwm-fan.c resets duty_cycle=0 and pwm_fan_state=0 on
+    pwm1_enable=0 -> 2 without notifying thermal_core, while step_wise keeps its
+    cached instance->target and will not call set_cur_state() again until temp
+    crosses another trip boundary. Writing the active trip target to cur_state
+    spins the fan immediately at the exact thermal level.
+    """
+    tz_dir = os.path.dirname(mode_path)
+    try:
+        cur_temp = int(read_text(os.path.join(tz_dir, "temp"), "0") or "0")
+    except ValueError:
+        return
+
+    active_trip_temps = []
+    for tp_type in sorted(glob.glob(os.path.join(tz_dir, "trip_point_*_type"))):
+        if read_text(tp_type) == "active":
+            tp_temp = tp_type[:-5] + "_temp"
+            try:
+                active_trip_temps.append(int(read_text(tp_temp, "0") or "0"))
+            except ValueError:
+                pass
+    active_trip_temps.sort()
+    target_state = sum(1 for t in active_trip_temps if cur_temp >= t)
+
+    for cdev in sorted(glob.glob("/sys/class/thermal/cooling_device*")):
+        if read_text(os.path.join(cdev, "type")) == "pwm-fan":
+            try:
+                max_st = int(read_text(os.path.join(cdev, "max_state"), "0") or "0")
+                if max_st > 0:
+                    st = min(target_state, max_st)
+                    write_text(os.path.join(cdev, "cur_state"), f"{st}\n")
+            except (OSError, ValueError):
+                pass
+            break
+
+
 def apply_state(state: str, reason: str = "APPLY") -> None:
     hwmon, mode_path = wait_for_fan_sysfs()
     pwm1_path = os.path.join(hwmon, "pwm1")
@@ -148,6 +186,7 @@ def apply_state(state: str, reason: str = "APPLY") -> None:
     else:
         if os.path.exists(en_path):
             write_text(en_path, "2\n")
+            resync_pwm_fan_cooling_state(mode_path)
         save_state("auto")
 
     log(

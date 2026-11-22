@@ -157,7 +157,8 @@ def main() -> int:
         default=default_dtbo,
         help="Backed-up live dtbo_a.bin partition image containing Entry 19 & Entry 20",
     )
-    ap.add_argument("--ssh-host", default="ubuntu@192.168.1.249", help="Optional SSH host with fdtoverlay")
+    ap.add_argument("--ssh-host", default="", help="Optional SSH host with fdtoverlay")
+    ap.add_argument("--adb-serial", default="fv04-dev", help="Optional ADB serial with fdtoverlay")
     ap.add_argument("--report-out", type=Path, help="Optional JSON validation output path")
     args = ap.parse_args()
 
@@ -290,6 +291,80 @@ def main() -> int:
         and "/soc@0/geniqup@9c0000/i2c@988000/typec-mux@42" not in all_nodes,
     )
 
+    # 3b. Newly completed factory-parity peripheral checks (Items 1..7 + QCE sync_state)
+    check(
+        "LT9611 HDMI-OUT audio DAI link + q6apmbedai SECONDARY_MI2S_RX (dai@12) + expanded analog routing",
+        "/sound/hdmi-playback-dai-link" in all_nodes
+        and any(p.endswith("/bedais/dai@12") and decode_u32_list(n.props.get("reg", b"")) == [18] for p, n in all_nodes.items())
+        and "IN3_AUX" in decode_str_list(all_nodes["/sound"].props.get("audio-routing", b""))
+        and "ADC4_OUTPUT" in decode_str_list(all_nodes["/sound"].props.get("audio-routing", b"")),
+    )
+    sbu_node = all_nodes.get("/usb1-sbu-mux")
+    check(
+        "USB Type-C DP AltMode SBU mux on GPIO159 (OE#) + GPIO90 (SEL) linked to connector port@2",
+        sbu_node is not None
+        and "gpio-sbu-mux" in decode_str_list(sbu_node.props.get("compatible", b""))
+        and decode_u32_list(sbu_node.props.get("enable-gpios", b""))[1:] == [159, 1]
+        and decode_u32_list(sbu_node.props.get("select-gpios", b""))[1:] == [90, 0]
+        and "/pmic-glink/connector@0/ports/port@2/endpoint" in all_nodes,
+    )
+    spi10_node = all_nodes.get("/soc@0/geniqup@8c0000/spi@888000")
+    check(
+        "SPI10 (888000.spi) in FIFO mode with rohm,dh2228fv spidev@0 child",
+        spi10_node is not None
+        and is_enabled(spi10_node)
+        and "dmas" not in spi10_node.props
+        and "/soc@0/geniqup@8c0000/spi@888000/spi@0" in all_nodes,
+    )
+    exp_i2c_paths = (
+        "/soc@0/geniqup@ac0000/i2c@a80000",
+        "/soc@0/geniqup@ac0000/i2c@a84000",
+        "/soc@0/geniqup@ac0000/i2c@a8c000",
+    )
+    check(
+        "3x expansion header I2Cs (a80000, a84000, a8c000) enabled in FIFO mode at 400 kHz",
+        all(
+            p in all_nodes
+            and is_enabled(all_nodes[p])
+            and "dmas" not in all_nodes[p].props
+            and decode_u32_list(all_nodes[p].props.get("clock-frequency", b"")) == [400000]
+            for p in exp_i2c_paths
+        ),
+    )
+    exp_uart_paths = (
+        "/soc@0/geniqup@ac0000/serial@a88000",
+        "/soc@0/geniqup@ac0000/serial@a90000",
+        "/soc@0/geniqup@8c0000/serial@880000",
+        "/soc@0/geniqup@8c0000/serial@884000",
+    )
+    aliases_node = all_nodes.get("/aliases")
+    check(
+        "4x expansion header UARTs (a88000, a90000, 880000, 884000) enabled with serial2..serial5 aliases",
+        aliases_node is not None
+        and all(f"serial{i}" in aliases_node.props for i in range(2, 6))
+        and all(p in all_nodes and is_enabled(all_nodes[p]) for p in exp_uart_paths),
+    )
+    ntc_zones = ("xo-thermal", "skin-msm-thermal", "wlan-thermal", "usb-thermal")
+    check(
+        "4x populated board NTC thermistor zones registered (xo, skin-msm, wlan, usb)",
+        all(f"/thermal-zones/{z}" in all_nodes for z in ntc_zones),
+    )
+    ufs_phy_node = all_nodes.get("/soc@0/phy@1d80000")
+    crypto_node = all_nodes.get("/soc@0/crypto@1dfa000")
+    cci2_node = all_nodes.get("/soc@0/cci@ac17000")
+    resin_node = all_nodes.get("/soc@0/spmi@c400000/pmic@0/pon@1300/resin")
+    check(
+        "UFS PHY vdda-qref-supply, CCI2 enabled, pon_resin wakeup-source, and QCE crypto@1dfa000 disabled",
+        ufs_phy_node is not None
+        and "vdda-qref-supply" in ufs_phy_node.props
+        and cci2_node is not None
+        and is_enabled(cci2_node)
+        and resin_node is not None
+        and "wakeup-source" in resin_node.props
+        and crypto_node is not None
+        and not is_enabled(crypto_node),
+    )
+
     # 4. Firmware completeness check
     dt_fws: list[str] = []
     for p, n in all_nodes.items():
@@ -329,18 +404,86 @@ def main() -> int:
     _, _, q_root = parse_fdt_blob(q_dtb)
     before_dict = canonical_tree_dict(q_root)
 
-    if args.ssh_host and args.dtbo_image and args.dtbo_image.is_file():
+    if (args.adb_serial or args.ssh_host) and args.dtbo_image and args.dtbo_image.is_file():
         dtbo_raw = args.dtbo_image.read_bytes()
         magic, _, _, dt_entry_size, _, dt_entries_offset, _, _ = struct.unpack_from(">8I", dtbo_raw, 0)
         assert magic == 0xD7B7AB1E, f"Unexpected DTBO table magic: {hex(magic)}"
-        stdin_chunks = [struct.pack(">I", len(q_dtb)), q_dtb]
-        for idx in (19, 20):
-            off = dt_entries_offset + idx * dt_entry_size
-            dt_size, dt_offset = struct.unpack_from(">2I", dtbo_raw, off)
-            blob = dtbo_raw[dt_offset : dt_offset + dt_size]
-            stdin_chunks.extend((struct.pack(">I", len(blob)), blob))
+        if args.adb_serial:
+            import tempfile
 
-        remote_py = """
+            with tempfile.TemporaryDirectory(prefix="fv04_dtbo_adb_") as td:
+                td_p = Path(td)
+                (td_p / "q.dtb").write_bytes(q_dtb)
+                subprocess.run(
+                    ["adb", "-s", args.adb_serial, "shell", "rm -rf /tmp/fv04_dtbo_chk && mkdir -p /tmp/fv04_dtbo_chk"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                subprocess.run(
+                    ["adb", "-s", args.adb_serial, "push", str(td_p / "q.dtb"), "/tmp/fv04_dtbo_chk/q.dtb"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                for idx in (19, 20):
+                    off = dt_entries_offset + idx * dt_entry_size
+                    dt_size, dt_offset = struct.unpack_from(">2I", dtbo_raw, off)
+                    (td_p / f"entry_{idx}.dtbo").write_bytes(dtbo_raw[dt_offset : dt_offset + dt_size])
+                    subprocess.run(
+                        ["adb", "-s", args.adb_serial, "push", str(td_p / f"entry_{idx}.dtbo"), f"/tmp/fv04_dtbo_chk/entry_{idx}.dtbo"],
+                        check=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                p = subprocess.run(
+                    [
+                        "adb",
+                        "-s",
+                        args.adb_serial,
+                        "shell",
+                        "set -eu; fdtoverlay -i /tmp/fv04_dtbo_chk/q.dtb -o /tmp/fv04_dtbo_chk/m19.dtb /tmp/fv04_dtbo_chk/entry_19.dtbo && "
+                        "fdtoverlay -i /tmp/fv04_dtbo_chk/q.dtb -o /tmp/fv04_dtbo_chk/m20.dtb /tmp/fv04_dtbo_chk/entry_20.dtbo",
+                    ],
+                    capture_output=True,
+                    timeout=20,
+                )
+                check(
+                    "fdtoverlay succeeded for live dtbo_a Entry 19 & Entry 20",
+                    p.returncode == 0,
+                    (p.stdout + p.stderr).decode(errors="replace") if p.returncode else q_stats,
+                )
+                if p.returncode == 0:
+                    for idx in (19, 20):
+                        out_local = td_p / f"m{idx}.dtb"
+                        subprocess.run(
+                            ["adb", "-s", args.adb_serial, "pull", f"/tmp/fv04_dtbo_chk/m{idx}.dtb", str(out_local)],
+                            check=True,
+                            capture_output=True,
+                            timeout=15,
+                        )
+                        mblob = out_local.read_bytes()
+                        _, _, m_root = parse_fdt_blob(mblob)
+                        after_dict = canonical_tree_dict(m_root)
+                        check(
+                            f"zero mainline DT mutation after dtbo_a Entry {idx} overlay",
+                            before_dict == after_dict,
+                            f"merged_size={len(mblob)} B",
+                        )
+                subprocess.run(
+                    ["adb", "-s", args.adb_serial, "shell", "rm -rf /tmp/fv04_dtbo_chk"],
+                    capture_output=True,
+                    timeout=15,
+                )
+        else:
+            stdin_chunks = [struct.pack(">I", len(q_dtb)), q_dtb]
+            for idx in (19, 20):
+                off = dt_entries_offset + idx * dt_entry_size
+                dt_size, dt_offset = struct.unpack_from(">2I", dtbo_raw, off)
+                blob = dtbo_raw[dt_offset : dt_offset + dt_size]
+                stdin_chunks.extend((struct.pack(">I", len(blob)), blob))
+
+            remote_py = """
 import pathlib, subprocess, sys, struct, tempfile
 def read_blob():
     n = struct.unpack(">I", sys.stdin.buffer.read(4))[0]
@@ -357,36 +500,36 @@ with tempfile.TemporaryDirectory(prefix="fv04_dtbo_") as td:
         m = out_path.read_bytes()
         sys.stdout.buffer.write(struct.pack(">I", len(m)) + m)
 """
-        p = subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=accept-new",
-                args.ssh_host,
-                f"timeout 20 python3 -c '{remote_py}'",
-            ],
-            input=b"".join(stdin_chunks),
-            capture_output=True,
-            timeout=30,
-        )
-        check("fdtoverlay succeeded for live dtbo_a Entry 19 & Entry 20", p.returncode == 0, p.stderr.decode(errors="replace") if p.returncode else q_stats)
-        if p.returncode == 0:
-            buf = p.stdout
-            pos = 0
-            for idx in (19, 20):
-                mlen = struct.unpack_from(">I", buf, pos)[0]
-                pos += 4
-                mblob = buf[pos : pos + mlen]
-                pos += mlen
-                _, _, m_root = parse_fdt_blob(mblob)
-                after_dict = canonical_tree_dict(m_root)
-                check(
-                    f"zero mainline DT mutation after dtbo_a Entry {idx} overlay",
-                    before_dict == after_dict,
-                    f"merged_size={mlen} B",
-                )
+            p = subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    args.ssh_host,
+                    f"timeout 20 python3 -c '{remote_py}'",
+                ],
+                input=b"".join(stdin_chunks),
+                capture_output=True,
+                timeout=30,
+            )
+            check("fdtoverlay succeeded for live dtbo_a Entry 19 & Entry 20", p.returncode == 0, p.stderr.decode(errors="replace") if p.returncode else q_stats)
+            if p.returncode == 0:
+                buf = p.stdout
+                pos = 0
+                for idx in (19, 20):
+                    mlen = struct.unpack_from(">I", buf, pos)[0]
+                    pos += 4
+                    mblob = buf[pos : pos + mlen]
+                    pos += mlen
+                    _, _, m_root = parse_fdt_blob(mblob)
+                    after_dict = canonical_tree_dict(m_root)
+                    check(
+                        f"zero mainline DT mutation after dtbo_a Entry {idx} overlay",
+                        before_dict == after_dict,
+                        f"merged_size={mlen} B",
+                    )
 
     passed_all = all(c["passed"] for c in checks)
     summary = {
