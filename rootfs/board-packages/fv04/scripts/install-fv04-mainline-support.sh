@@ -33,13 +33,19 @@ case "$MODE" in
 
         echo "Installing non-conflicting mainline firmwares into /lib/firmware/ ..."
         mkdir -p /lib/firmware/qcom/qcs8550 /lib/firmware/qcom/sm8550 /lib/firmware/qcom/vpu \
-                 /lib/firmware/ath12k/WCN7850/hw2.0 /lib/firmware/qca
-        cp -an "$STAGE_BASE/firmware/qcom/"* /lib/firmware/qcom/
+                 /lib/firmware/ath12k/WCN7850/hw2.0
+        for f in "$STAGE_BASE/firmware/qcom/"*; do
+            [ -f "$f" ] || continue
+            [ -e "/lib/firmware/qcom/$(basename "$f")" ] || cp -a "$f" /lib/firmware/qcom/
+        done
         cp -af "$STAGE_BASE/firmware/qcom/qcs8550/"* /lib/firmware/qcom/qcs8550/
         cp -af "$STAGE_BASE/firmware/qcom/sm8550/"* /lib/firmware/qcom/sm8550/
         cp -af "$STAGE_BASE/firmware/qcom/vpu/"* /lib/firmware/qcom/vpu/
         cp -af "$STAGE_BASE/firmware/ath12k/WCN7850/hw2.0/"* /lib/firmware/ath12k/WCN7850/hw2.0/
-        cp -an "$STAGE_BASE/firmware/qca/"* /lib/firmware/qca/
+        if [ ! -L /lib/firmware/qca ]; then
+            mkdir -p /lib/firmware/qca
+            cp -an "$STAGE_BASE/firmware/qca/"* /lib/firmware/qca/
+        fi
         [ -f /lib/firmware/renesas_usb_fw.mem ] || cp -a "$STAGE_BASE/firmware/renesas_usb_fw.mem" /lib/firmware/
 
         echo "Installing dual-kernel-safe FV04 board-package scripts & systemd units ..."
@@ -49,6 +55,7 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         install -m 0755 "$BP/scripts/fv04-fan-key-toggle-dual.py" /usr/local/sbin/fv04-fan-key-toggle-dual.py
+        install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
         install -m 0755 "$BP/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
 
         install -m 0644 "$BP/modules-load.d/fv04-mainline.conf" /etc/modules-load.d/fv04-mainline.conf
@@ -70,13 +77,22 @@ case "$MODE" in
 
         mkdir -p /etc/systemd/system/adbd.service.d \
                  /etc/systemd/system/fv04-fan-key-toggle.service.d \
-                 /etc/systemd/system/serial-getty@ttyGS0.service.d
+                 /etc/systemd/system/serial-getty@ttyGS0.service.d \
+                 /etc/systemd/system/bt_firmware-mount.service.d \
+                 /etc/systemd/system/dsp-mount.service.d \
+                 /etc/systemd/system/firmware-mount.service.d
         install -m 0644 "$BP/systemd/dropins/10-fv04-adbd-order.conf" \
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-fan-dual-kernel.conf" \
             /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-ttygs0-guard.conf" \
             /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-bt-firmware-mount.conf" \
+            /etc/systemd/system/bt_firmware-mount.service.d/10-fv04-bt-firmware-mount.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-dsp-mount.conf" \
+            /etc/systemd/system/dsp-mount.service.d/10-fv04-dsp-mount.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-firmware-mount.conf" \
+            /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf
 
         systemctl daemon-reload
         systemctl enable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
@@ -99,10 +115,16 @@ case "$MODE" in
         done
         rm -f /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf \
               /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf \
-              /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf
+              /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf \
+              /etc/systemd/system/bt_firmware-mount.service.d/10-fv04-bt-firmware-mount.conf \
+              /etc/systemd/system/dsp-mount.service.d/10-fv04-dsp-mount.conf \
+              /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf
         rmdir /etc/systemd/system/adbd.service.d \
               /etc/systemd/system/fv04-fan-key-toggle.service.d \
-              /etc/systemd/system/serial-getty@ttyGS0.service.d 2>/dev/null || true
+              /etc/systemd/system/serial-getty@ttyGS0.service.d \
+              /etc/systemd/system/bt_firmware-mount.service.d \
+              /etc/systemd/system/dsp-mount.service.d \
+              /etc/systemd/system/firmware-mount.service.d 2>/dev/null || true
         rm -f /etc/systemd/system/fv04-*.service \
               /usr/local/sbin/fv04-*.sh \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
