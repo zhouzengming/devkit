@@ -61,6 +61,11 @@ case "$MODE" in
         rm -f /etc/modules-load.d/fv04-mainline.conf
         install -m 0644 "$BP/modprobe.d/fv04-tc956x.conf" /etc/modprobe.d/fv04-tc956x.conf
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
+        getent group fastrpc >/dev/null 2>&1 || groupadd -r fastrpc
+        if id ubuntu >/dev/null 2>&1; then
+            usermod -aG fastrpc,render,video ubuntu 2>/dev/null || usermod -aG fastrpc ubuntu || true
+        fi
+        [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
         mkdir -p /etc/NetworkManager/conf.d
         install -m 0644 "$BP/NetworkManager/conf.d/90-fv04-unmanaged.conf" /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
 

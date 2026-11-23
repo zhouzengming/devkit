@@ -28,3 +28,66 @@ for svc in \
 do
     ln -sf /dev/null "$EARLY_DIR/$svc"
 done
+
+# On mainline (7.x+), bind cdsprpcd/adsprpcd and QNN/GPT-SoVITS userspace to
+# /opt/fv04-mainline/fastrpc in volatile /run/systemd/generator.early so
+# factory 5.15.x /usr/bin/cdsprpcd and /usr/lib/libcdsprpc.so stay untouched.
+if [ -x /opt/fv04-mainline/fastrpc/sbin/cdsprpcd ]; then
+    cat > "$EARLY_DIR/cdsprpcd.service" << 'EOF'
+[Unit]
+Description=Mainline Qualcomm cDSP FastRPC Daemon (Hexagon HTP v73)
+After=dsp-mount.service dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
+Wants=dsp-mount.service
+ConditionPathExists=|/dev/fastrpc-cdsp
+ConditionPathExists=|/dev/fastrpc-cdsp-secure
+
+[Service]
+Type=exec
+Environment=LD_LIBRARY_PATH=/opt/fv04-mainline/fastrpc/lib
+ExecStart=/opt/fv04-mainline/fastrpc/sbin/cdsprpcd
+Restart=on-failure
+RestartSec=3
+RestartForceExitStatus=SIGTERM
+RestartPreventExitStatus=32
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    cat > "$EARLY_DIR/adsprpcd.service" << 'EOF'
+[Unit]
+Description=Mainline Qualcomm aDSP FastRPC Daemon
+After=dsp-mount.service dev-fastrpc\x2dadsp.device dev-fastrpc\x2dadsp\x2dsecure.device
+Wants=dsp-mount.service
+ConditionPathExists=|/dev/fastrpc-adsp
+ConditionPathExists=|/dev/fastrpc-adsp-secure
+
+[Service]
+Type=exec
+Environment=LD_LIBRARY_PATH=/opt/fv04-mainline/fastrpc/lib
+ExecStart=/opt/fv04-mainline/fastrpc/sbin/adsprpcd
+Restart=on-failure
+RestartSec=3
+RestartForceExitStatus=SIGTERM
+RestartPreventExitStatus=32
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    mkdir -p "$EARLY_DIR/multi-user.target.wants"
+    ln -sf ../cdsprpcd.service "$EARLY_DIR/multi-user.target.wants/cdsprpcd.service"
+    ln -sf ../adsprpcd.service "$EARLY_DIR/multi-user.target.wants/adsprpcd.service"
+
+    mkdir -p "$EARLY_DIR/npu-inference.service.d"
+    cat > "$EARLY_DIR/npu-inference.service.d/10-fv04-mainline-fastrpc.conf" << 'EOF'
+[Unit]
+After=dsp-mount.service cdsprpcd.service
+Wants=dsp-mount.service cdsprpcd.service
+
+[Service]
+SupplementaryGroups=fastrpc render video
+Environment=LD_LIBRARY_PATH=/opt/fv04-mainline/fastrpc/lib
+Environment=LD_PRELOAD=/opt/fv04-mainline/fastrpc/lib/libcdsprpc.so
+EOF
+fi
