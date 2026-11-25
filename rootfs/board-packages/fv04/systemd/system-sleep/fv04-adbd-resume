@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Cleanly unbind/rebind ConfigFS UDC + FunctionFS adbd across s2idle so both USB-NCM and ADB resume online
+G=/sys/kernel/config/usb_gadget/g1
+
+case "$1" in
+    pre)
+        if [ -w "$G/UDC" ]; then
+            printf '\n' > "$G/UDC" 2>/dev/null || true
+        fi
+        ;;
+    post)
+        systemctl try-restart adbd.service >/dev/null 2>&1 || true
+        i=0
+        while [ "$i" -lt 20 ]; do
+            [ -e /dev/usb-ffs/adb/ep1 ] && break
+            i=$((i + 1))
+            sleep 0.2
+        done
+        for udc_path in /sys/class/udc/*; do
+            [ -e "$udc_path/state" ] || continue
+            udc_name=${udc_path##*/}
+            if [ -z "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
+                printf '%s\n' "$udc_name" > "$G/UDC" 2>/dev/null || true
+            fi
+            break
+        done
+        if [ -d /sys/class/net/usb0 ]; then
+            ip addr replace 172.16.42.1/24 dev usb0 2>/dev/null || true
+            ip link set dev usb0 up 2>/dev/null || true
+        fi
+        ;;
+esac
+exit 0

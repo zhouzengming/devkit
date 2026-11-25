@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """FV04 Type-C USB Gadget UDC Binder, usb0 Link Keeper, and Bounded Soft-Rebind Watcher.
 
-Event-driven implementation using NETLINK_KOBJECT_UEVENT + pure in-process sysfs/proc/ioctl
-checks. Automatically exits 0 on factory 5.15.x kernels for zero dual-boot interference.
+Event-driven implementation using NETLINK_KOBJECT_UEVENT + NETLINK_ROUTE with zero
+subprocess forks in steady state (<1 ms reaction to USB/Type-C/usb0 events).
+No-ops cleanly on factory 5.15.* kernels.
 """
 
 import fcntl
@@ -147,20 +148,10 @@ class UsbGadgetWatcher:
         try:
             with os.scandir(task_dir) as it:
                 for entry in it:
-                    comm = read_text(f"{task_dir}/{entry.name}/comm")
-                    if comm in ("UsbFfs-worker", "from transport", "to transport"):
+                    if read_text(f"{task_dir}/{entry.name}/comm") == "UsbFfs-worker":
                         return True
         except OSError:
             return False
-        fd_dir = f"/proc/{pid}/fd"
-        try:
-            with os.scandir(fd_dir) as it:
-                for entry in it:
-                    target = os.readlink(f"{fd_dir}/{entry.name}")
-                    if "ep1" in target or "ep2" in target:
-                        return True
-        except OSError:
-            pass
         return False
 
     def wait_ffs_ready(self) -> bool:
@@ -213,6 +204,11 @@ class UsbGadgetWatcher:
             self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
 
+        if os.path.isdir("/sys/class/typec/port0") and not os.path.exists("/sys/class/typec/port0-partner"):
+            self.reset_recovery_latch()
+            self.ffs_dead_since = None
+            return STEADY_HEARTBEAT_SEC
+
         if state == "configured":
             self.reset_recovery_latch()
             self.not_attached_since = None
@@ -253,6 +249,7 @@ class UsbGadgetWatcher:
                 if (
                     not self.boot_phy_reinit_done
                     and self.udc_name == "a600000.usb"
+                    and not os.path.isdir("/sys/class/typec/port0")
                 ):
                     if self.not_attached_since is None:
                         self.not_attached_since = now

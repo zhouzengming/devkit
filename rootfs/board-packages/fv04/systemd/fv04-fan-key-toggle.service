@@ -1,0 +1,12 @@
+[Unit]
+Description=FV04 Simultaneous Volume+ & Volume- Fan Off / Auto Toggle Service
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fv04-fan-key-toggle daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

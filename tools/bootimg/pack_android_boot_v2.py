@@ -11,6 +11,7 @@ while leaving the canonical compiled .dtb untouched.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import struct
@@ -459,6 +460,11 @@ def main() -> int:
     ap.add_argument("--base-boot", type=Path, help="Existing v2 boot.img to inherit addresses/cmdline from")
     ap.add_argument("--abl-symbol-map", type=Path, help="JSON map for ABL vendor DTBO quarantine")
     ap.add_argument("--no-abl-quarantine", action="store_true", help="Embed unmodified DTB without ABL quarantine")
+    ap.add_argument(
+        "--gzip-kernel",
+        action="store_true",
+        help="Compress ARM64 Image with gzip inside the v2 kernel slot (required for U-Boot fastboot boot 2 MiB alignment)",
+    )
     ap.add_argument("--output", type=Path, required=True, help="Output boot.img path")
     ap.add_argument("--manifest", type=Path, help="Optional JSON build manifest output path")
     args = ap.parse_args()
@@ -514,6 +520,13 @@ def main() -> int:
             )
 
     raw_img, kinfo = load_arm64_raw_image(args.kernel)
+    if args.gzip_kernel:
+        kernel_payload = gzip.compress(raw_img, compresslevel=6, mtime=0)
+        kinfo["kernel_slot_compression"] = "gzip"
+    else:
+        kernel_payload = raw_img
+        kinfo["kernel_slot_compression"] = "none"
+    kinfo["kernel_slot_bytes"] = len(kernel_payload)
     raw_dtb = args.dtb.read_bytes()
 
     quarantine_stats: dict[str, int] | None = None
@@ -529,7 +542,7 @@ def main() -> int:
         embedded_dtb = raw_dtb
 
     boot_bytes, sha1_id = pack_v2_bootimg(
-        kernel=raw_img,
+        kernel=kernel_payload,
         ramdisk=ramdisk_bytes,
         dtb=embedded_dtb,
         cmdline=cmdline,

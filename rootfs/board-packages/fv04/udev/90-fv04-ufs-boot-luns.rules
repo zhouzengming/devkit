@@ -1,0 +1,3 @@
+# Hide Qualcomm UFS hardware boot/calibration/firmware/unused LUNs (LUN1..LUN7: sdb..sdh)
+# from desktop udisks2 / GNOME Files automounting to prevent accidental formatting.
+SUBSYSTEM=="block", KERNEL=="sd[b-h]|sd[b-h][0-9]*", ENV{UDISKS_IGNORE}="1"
