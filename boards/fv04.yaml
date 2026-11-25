@@ -33,7 +33,7 @@ boot:
   uses_dtbo_partition: true
   bootloader_unlocked: true
   debug_uart_addr: 0x00A9C000               # qupv3_1 SE7 (gpio26 TX / gpio27 RX)
-  default_cmdline: 'printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 scsi_mod.scan=sync nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off net.ifnames=0 zswap.enabled=0 panic=5 root=/dev/sda4 androidboot.bootdevice=1d84000.ufshc androidboot.fstab_suffix=default androidboot.serialno=fv04-dev androidboot.baseband=apq systemd.setenv="SLOT_SUFFIX=_a" skip_initramfs rootwait rw init=/sbin/init'
+  default_cmdline: 'printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 scsi_mod.scan=sync nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off net.ifnames=0 zswap.enabled=0 panic=5 root=/dev/sda4 androidboot.bootdevice=1d84000.ufshc androidboot.fstab_suffix=default androidboot.baseband=apq systemd.setenv="SLOT_SUFFIX=_a" skip_initramfs rootwait rw init=/sbin/init'
   canonical_dtb: qcom/qcs8550-fv04.dtb
 kernel:
   repo: https://github.com/zhouzengming/linux

@@ -1,0 +1,14 @@
+[Unit]
+Description=Generate OpenSSH Host Keys on First Boot (FV04 Distribution Image)
+DefaultDependencies=no
+After=local-fs.target
+Before=ssh.service ssh.socket multi-user.target
+ConditionPathExistsGlob=!/etc/ssh/ssh_host_*_key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

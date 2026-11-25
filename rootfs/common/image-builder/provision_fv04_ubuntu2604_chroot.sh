@@ -19,7 +19,9 @@ TARGET_ROOT="${TARGET_ROOT:-/mnt/fv04-ubuntu2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv04-rootfs-stage}"
 ROOT_UUID="${ROOT_UUID:-}"
 SWAP_SPEC="${SWAP_SPEC:-none}"
-MIGRATE_WIFI="${MIGRATE_WIFI:-1}"
+MIGRATE_WIFI="${MIGRATE_WIFI:-0}"
+DEFAULT_USER="${DEFAULT_USER:-ubuntu}"
+DEFAULT_PASS="${DEFAULT_PASS:-password}"
 
 echo "[1/8] Preparing chroot mounts and policy-rc.d..."
 mountpoint -q "$TARGET_ROOT"
@@ -79,8 +81,11 @@ chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     glslang-tools spirv-tools vulkan-validationlayers libgbm-dev libdrm-dev \
     mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg
+    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg \
+    docker.io apparmor apparmor-utils nftables can-utils wireguard-tools \
+    cifs-utils nfs-common cryptsetup
 
+install -m 0644 "$STAGE_DIR/fv04/apt/nokernel.pref" "$TARGET_ROOT/etc/apt/preferences.d/nokernel.pref"
 rm -f "$TARGET_ROOT/usr/sbin/policy-rc.d"
 chroot "$TARGET_ROOT" apt-get clean
 
@@ -119,39 +124,17 @@ if [ -n "$SWAP_SPEC" ] && [ "$SWAP_SPEC" != "none" ]; then
     printf '%s  none  swap  sw,pri=100,discard=once,nofail,x-systemd.device-timeout=5s  0  0\n' "$SWAP_SPEC" >> "$TARGET_ROOT/etc/fstab"
 fi
 
-echo "[4/8] Creating user ubuntu, migrating credentials/SSH keys & Wi-Fi profiles..."
+echo "[4/8] Creating default OEM admin user (${DEFAULT_USER})..."
 chroot "$TARGET_ROOT" /bin/sh -c 'getent group fastrpc >/dev/null || groupadd -r fastrpc'
-chroot "$TARGET_ROOT" /bin/sh -c 'id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ubuntu'
-for grp in adm sudo video render audio plugdev netdev input fastrpc; do
+chroot "$TARGET_ROOT" /bin/sh -c "id -u ${DEFAULT_USER} >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ${DEFAULT_USER}"
+for grp in adm dialout cdrom sudo audio dip video plugdev netdev input render fastrpc docker; do
     if chroot "$TARGET_ROOT" getent group "$grp" >/dev/null 2>&1; then
-        chroot "$TARGET_ROOT" usermod -aG "$grp" ubuntu
+        chroot "$TARGET_ROOT" usermod -aG "$grp" "$DEFAULT_USER"
     fi
 done
-
-USER_HASH="$(awk -F: '$1=="ubuntu"{print $2}' /etc/shadow)"
-if [ -n "$USER_HASH" ] && [ "$USER_HASH" != "!" ] && [ "$USER_HASH" != "*" ]; then
-    awk -F: -v OFS=: -v h="$USER_HASH" '$1=="ubuntu"{$2=h} {print}' "$TARGET_ROOT/etc/shadow" > "$TARGET_ROOT/etc/shadow.tmp"
-    chmod 0640 "$TARGET_ROOT/etc/shadow.tmp"
-    chown root:shadow "$TARGET_ROOT/etc/shadow.tmp"
-    mv "$TARGET_ROOT/etc/shadow.tmp" "$TARGET_ROOT/etc/shadow"
-fi
-
-if [ -d /home/ubuntu/.ssh ]; then
-    mkdir -p "$TARGET_ROOT/home/ubuntu/.ssh"
-    cp -a /home/ubuntu/.ssh/. "$TARGET_ROOT/home/ubuntu/.ssh/"
-    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.ssh
-    chmod 0700 "$TARGET_ROOT/home/ubuntu/.ssh"
-    [ ! -f "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys" ] || chmod 0600 "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys"
-fi
-mkdir -p "$TARGET_ROOT/home/ubuntu/.config"
-echo "yes" > "$TARGET_ROOT/home/ubuntu/.config/gnome-initial-setup-done"
-chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
-
-mkdir -p "$TARGET_ROOT/etc/sudoers.d"
-cat > "$TARGET_ROOT/etc/sudoers.d/90-fv04-ubuntu" << 'EOF'
-ubuntu ALL=(ALL) NOPASSWD:ALL
-EOF
-chmod 0440 "$TARGET_ROOT/etc/sudoers.d/90-fv04-ubuntu"
+printf '%s:%s\n' "$DEFAULT_USER" "$DEFAULT_PASS" | chroot "$TARGET_ROOT" chpasswd
+mkdir -p "$TARGET_ROOT/home/${DEFAULT_USER}/.config"
+chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
 
 mkdir -p "$TARGET_ROOT/etc/NetworkManager/system-connections"
 if [ "$MIGRATE_WIFI" = "1" ]; then
@@ -176,11 +159,13 @@ echo "[5/8] Populating mainline kernel modules (/lib/modules/7.3.1-fv04) & FV04 
 mkdir -p "$TARGET_ROOT/lib/modules" "$TARGET_ROOT/lib/firmware" "$TARGET_ROOT/boot"
 if [ -d /lib/modules/7.3.1-fv04 ]; then
     cp -a /lib/modules/7.3.1-fv04 "$TARGET_ROOT/lib/modules/"
+    chmod 0755 "$TARGET_ROOT/lib/modules/7.3.1-fv04"
     chroot "$TARGET_ROOT" depmod -a 7.3.1-fv04
 fi
-if [ -f /boot/vmlinuz-7.3.1-fv04 ]; then
+if [ -f /boot/Image-7.3.1-fv04 ]; then
+    cp -af /boot/Image-7.3.1-fv04 "$TARGET_ROOT/boot/Image-7.3.1-fv04"
+elif [ -f /boot/vmlinuz-7.3.1-fv04 ]; then
     cp -af /boot/vmlinuz-7.3.1-fv04 "$TARGET_ROOT/boot/Image-7.3.1-fv04"
-    ln -snf Image-7.3.1-fv04 "$TARGET_ROOT/boot/vmlinuz-7.3.1-fv04"
 fi
 if [ -f /boot/qcs8550-fv04.dtb ]; then
     cp -af /boot/qcs8550-fv04.dtb "$TARGET_ROOT/boot/qcs8550-fv04.dtb"
@@ -329,16 +314,17 @@ cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 EOF
 
 if [ -f "$STAGE_DIR/fv04/gnome/monitors.xml" ]; then
-    install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
-    install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/home/ubuntu/.config/monitors.xml"
+    install -d -m 0700 "$TARGET_ROOT/home/${DEFAULT_USER}/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
+    install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/home/${DEFAULT_USER}/.config/monitors.xml"
     install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
-    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
+    chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
     chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
 fi
 
 for unit in fv04-network-loader.service fv04-status-led.service fv04-display-ondemand.service \
             fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-usb-ncm-dhcp.service \
-            fv04-fan-key-toggle.service fv04-bt-ready.service adsprpcd.service cdsprpcd.service; do
+            fv04-fan-key-toggle.service fv04-bt-ready.service fv04-firstboot-ssh.service \
+            adsprpcd.service cdsprpcd.service; do
     install -m 0644 "$STAGE_DIR/fv04/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
 done
 
@@ -440,18 +426,14 @@ ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
     "$TARGET_ROOT/usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf"
 
 echo "[8/8] Enabling systemd services & on-demand desktop target (multi-user.target)..."
-mkdir -p "$TARGET_ROOT/var/lib/systemd/timesync"
+mkdir -p "$TARGET_ROOT/var/lib/systemd/timesync" "$TARGET_ROOT/var/lib/dbus"
 touch "$TARGET_ROOT/var/lib/systemd/timesync/clock"
 chroot "$TARGET_ROOT" chown -R systemd-timesync:systemd-timesync /var/lib/systemd/timesync 2>/dev/null || true
-if ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-    cp -f /etc/ssh/ssh_host_*_key "$TARGET_ROOT/etc/ssh/"
-    cp -f /etc/ssh/ssh_host_*_key.pub "$TARGET_ROOT/etc/ssh/"
-    chmod 0600 "$TARGET_ROOT/etc/ssh/"ssh_host_*_key
-    chmod 0644 "$TARGET_ROOT/etc/ssh/"ssh_host_*_key.pub
-    chown root:root "$TARGET_ROOT/etc/ssh/"ssh_host_*_key*
-else
-    chroot "$TARGET_ROOT" ssh-keygen -A
-fi
+rm -f "$TARGET_ROOT/etc/ssh/"ssh_host_*
+: > "$TARGET_ROOT/etc/machine-id"
+chmod 0444 "$TARGET_ROOT/etc/machine-id"
+ln -snf /etc/machine-id "$TARGET_ROOT/var/lib/dbus/machine-id"
+echo "auto" > "$TARGET_ROOT/var/lib/fv04-fan/mode"
 
 # On-demand display policy: default multi-user.target; fv04-display-ondemand starts gdm when HDMI/DP connected
 chroot "$TARGET_ROOT" systemctl set-default multi-user.target
@@ -462,6 +444,7 @@ chroot "$TARGET_ROOT" systemctl enable \
     systemd-resolved.service \
     bluetooth.service \
     fv04-bt-ready.service \
+    fv04-firstboot-ssh.service \
     fv04-network-loader.service \
     fv04-status-led.service \
     fv04-display-ondemand.service \
