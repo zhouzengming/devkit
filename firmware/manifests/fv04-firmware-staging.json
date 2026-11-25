@@ -12,7 +12,7 @@
     "factory_boot_dtb_symbols": 1616,
     "union_symbols": 1616
   },
-  "file_count": 102,
+  "file_count": 104,
   "files": [
     {
       "staged": "qcom/qcs8550/adsp.mbn",
@@ -625,6 +625,18 @@
       "source": "/firmware/image/kiwi/phy_ucode20.elf",
       "bytes": 299660,
       "sha256": "c8935dbf7c725a5010c56f562ae40edd94281220b1a78c4be083607be0c87822"
+    },
+    {
+      "staged": "qcom/qcs8550/qupv3fw.elf",
+      "source": "qupfw_a.bin[:elf_end]",
+      "bytes": 53520,
+      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
+    },
+    {
+      "staged": "qcom/sm8550/qupv3fw.elf",
+      "source": "qupfw_a.bin[:elf_end]",
+      "bytes": 53520,
+      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
     }
   ]
 }

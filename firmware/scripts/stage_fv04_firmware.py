@@ -485,6 +485,14 @@ def main() -> None:
     write_staged("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_source)
     write_staged("renesas_usb_fw.mem", mem_fs["/lib/firmware/renesas_usb_fw.mem"], "/lib/firmware/renesas_usb_fw.mem")
 
+    # Stage QUPv3 Serial Engine firmware ELF (exact ELF payload stripped of partition zero-padding)
+    qupfw_part = (backup_dir / "qupfw_a.bin").read_bytes()
+    qupfw_segs = parse_elf_phdrs(qupfw_part)
+    qupfw_len = max(s["offset"] + s["filesz"] for s in qupfw_segs)
+    qupfw_elf = qupfw_part[:qupfw_len]
+    write_staged("qcom/qcs8550/qupv3fw.elf", qupfw_elf, "qupfw_a.bin[:elf_end]")
+    write_staged("qcom/sm8550/qupv3fw.elf", qupfw_elf, "qupfw_a.bin[:elf_end]")
+
     # Stage WCN7850 Bluetooth firmwares (/bt_firmware/image/* -> qca/*)
     for k, v in sorted(mem_fs.items()):
         if k.startswith("/bt_firmware/image/"):

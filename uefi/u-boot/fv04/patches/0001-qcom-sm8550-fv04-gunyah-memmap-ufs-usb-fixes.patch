@@ -1,0 +1,1275 @@
+diff --git a/arch/arm/lib/interrupts_64.c b/arch/arm/lib/interrupts_64.c
+index b3024ba5..b711cf60 100644
+--- a/arch/arm/lib/interrupts_64.c
++++ b/arch/arm/lib/interrupts_64.c
+@@ -1,3 +1,4 @@
++#include <asm/io.h>
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+  * (C) Copyright 2013
+@@ -192,8 +193,62 @@ void do_bad_error(struct pt_regs *pt_regs)
+ /*
+  * do_sync handles the Synchronous Abort exception.
+  */
++
++static inline void fv04_uart_putc(char c)
++{
++	unsigned long base = 0x00a9c000UL;
++	int i;
++	if (c == '\n')
++		fv04_uart_putc('\r');
++	for (i = 0; i < 200000; i++)
++		if (!(readl(base + 0x40) & (1U << 0))) /* M_GENI_CMD_ACTIVE == 0 */
++			break;
++	writel(2, base + 0x80c);
++	writel(1, base + 0x270);
++	writel(0x08000000U, base + 0x600);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 30))
++			break;
++	writel((unsigned int)(unsigned char)c, base + 0x700);
++	writel((1U << 30), base + 0x618);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 0))
++			break;
++	writel((1U << 0), base + 0x618);
++}
++
++static inline void fv04_uart_puts(const char *s)
++{
++	while (*s)
++		fv04_uart_putc(*s++);
++}
++
++static inline void fv04_uart_hex(unsigned long v)
++{
++	const char *h = "0123456789abcdef";
++	fv04_uart_puts("0x");
++	for (int sh = 60; sh >= 0; sh -= 4)
++		fv04_uart_putc(h[(v >> sh) & 0xf]);
++}
++
+ void do_sync(struct pt_regs *pt_regs)
+ {
++	fv04_uart_puts("\n[UB:SYNC_ABORT] ELR=");
++	fv04_uart_hex(pt_regs->elr);
++	fv04_uart_puts(" ESR=");
++	fv04_uart_hex(pt_regs->esr);
++	{
++		unsigned long far_val = 0;
++		asm volatile("mrs %0, far_el1" : "=r"(far_val));
++		fv04_uart_puts(" FAR=");
++		fv04_uart_hex(far_val);
++	}
++	fv04_uart_puts(" LR=");
++	fv04_uart_hex(pt_regs->regs[30]);
++	fv04_uart_puts(" X0=");
++	fv04_uart_hex(pt_regs->regs[0]);
++	fv04_uart_puts("\n");
++
+ 	if (CONFIG_IS_ENABLED(SEMIHOSTING_FALLBACK) &&
+ 	    smh_emulate_trap(pt_regs))
+ 		return;
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
+index 245709b9..880391c5 100644
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -10,6 +10,7 @@
+ #define LOG_CATEGORY LOGC_BOARD
+ #define pr_fmt(fmt) "QCOM: " fmt
+ 
++#include <asm/io.h>
+ #include <asm/psci.h>
+ #include <blk.h>
+ #include <dm/ofnode.h>
+@@ -97,6 +98,44 @@ static void qcom_psci_fixup(void *fdt)
+  * or for supporting quirky devices where it's easier to leave the downstream DT in place
+  * to improve ABL compatibility. Otherwise, we use the DT provided by ABL.
+  */
++
++static inline void fv04_uart_putc(char c)
++{
++	unsigned long base = 0x00a9c000UL;
++	int i;
++	if (c == '\n')
++		fv04_uart_putc('\r');
++	for (i = 0; i < 200000; i++)
++		if (!(readl(base + 0x40) & (1U << 0))) /* M_GENI_CMD_ACTIVE == 0 */
++			break;
++	writel(2, base + 0x80c);
++	writel(1, base + 0x270);
++	writel(0x08000000U, base + 0x600);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 30))
++			break;
++	writel((unsigned int)(unsigned char)c, base + 0x700);
++	writel((1U << 30), base + 0x618);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 0))
++			break;
++	writel((1U << 0), base + 0x618);
++}
++
++static inline void fv04_uart_puts(const char *s)
++{
++	while (*s)
++		fv04_uart_putc(*s++);
++}
++
++static inline void fv04_uart_hex(unsigned long v)
++{
++	const char *h = "0123456789abcdef";
++	fv04_uart_puts("0x");
++	for (int sh = 60; sh >= 0; sh -= 4)
++		fv04_uart_putc(h[(v >> sh) & 0xf]);
++}
++
+ int board_fdt_blob_setup(void **fdtp)
+ {
+ 	struct fdt_header *external_fdt, *internal_fdt;
+@@ -104,8 +143,13 @@ int board_fdt_blob_setup(void **fdtp)
+ 	int ret = -ENODATA;
+ 
+ 	internal_fdt = (struct fdt_header *)*fdtp;
+-	external_fdt = (struct fdt_header *)get_prev_bl_fdt_addr();
+-	external_valid = external_fdt && !fdt_check_header(external_fdt);
++	if (IS_ENABLED(CONFIG_QCOM_GENERATE_MBN)) {
++		external_fdt = NULL;
++		external_valid = false;
++	} else {
++		external_fdt = (struct fdt_header *)get_prev_bl_fdt_addr();
++		external_valid = external_fdt && !fdt_check_header(external_fdt);
++	}
+ 	internal_valid = !fdt_check_header(internal_fdt);
+ 
+ 	/*
+@@ -116,19 +160,14 @@ int board_fdt_blob_setup(void **fdtp)
+ 		panic("Internal FDT is invalid and no external FDT was provided! (fdt=%#llx)\n",
+ 		      (phys_addr_t)external_fdt);
+ 
+-	/* Prefer memory information from internal DT if it's present */
+-	if (internal_valid)
+-		ret = qcom_parse_memory(internal_fdt, true);
+-
+-	if (ret < 0 && external_valid) {
+-		/* No internal FDT or it lacks a proper /memory node.
+-		 * The previous bootloader handed us something, let's try that.
+-		 */
+-		if (internal_valid)
+-			debug("No memory info in internal FDT, falling back to external\n");
+-
++	/* When chainloaded from ABL, external_fdt holds the exact Gunyah/TZ-filtered
++	 * HLOS memory banks; otherwise use internal DT / SMEM.
++	 */
++	if (external_valid)
+ 		ret = qcom_parse_memory(external_fdt, false);
+-	}
++
++	if (ret < 0 && internal_valid)
++		ret = qcom_parse_memory(internal_fdt, current_el() == 2);
+ 
+ 	if (ret < 0)
+ 		panic("No valid memory ranges found!\n");
+@@ -509,3 +548,35 @@ int board_fix_fdt(void *rw_fdt_blob)
+ 
+ 	return 0;
+ }
++
++
++#include <command.h>
++#include <dm.h>
++#include <generic-phy.h>
++#include <asm/io.h>
++
++static int do_qcom_edl(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	struct arm_smccc_res res;
++
++	printf("Entering Qualcomm 9008 EDL mode...\n");
++	/* QCOM_SCM_SVC_IO (0x05) / IO_WRITE (0x02): TCSR_BOOT_MISC_DETECT (0x01fd9000) = 0x1 */
++	arm_smccc_smc(0x42000502UL, 0x02UL, 0x01fd9000UL, 0x1UL, 0, 0, 0, 0, &res);
++	dsb();
++
++	/* Ensure usb_1_hsphy + PM8550B eUSB2 repeater are powered on before warm reset to 9008 */
++	{
++		struct udevice *rdev;
++		if (!uclass_get_device_by_name(UCLASS_PHY, "eusb2-repeater@fd00", &rdev)) {
++			struct phy rphy = { .dev = rdev, .id = 0 };
++			generic_phy_power_on(&rphy);
++		}
++	}
++	/* Qualcomm PSCI 1.1 vendor SYSTEM_RESET2 mode-edl: reset_type=0x80000000, cookie=0x1 */
++	arm_smccc_smc(0xc4000012UL, 0x80000000UL, 0x1UL, 0, 0, 0, 0, 0, &res);
++	arm_smccc_smc(0x84000009UL, 0, 0, 0, 0, 0, 0, 0, &res);
++	return 0;
++}
++
++U_BOOT_CMD(qcom_edl, 1, 0, do_qcom_edl,
++	   "Reboot Qualcomm SoC into 9008 Emergency Download (EDL) mode", "");
+diff --git a/arch/arm/mach-snapdragon/dram.c b/arch/arm/mach-snapdragon/dram.c
+index 914ee6cd..abda46cc 100644
+--- a/arch/arm/mach-snapdragon/dram.c
++++ b/arch/arm/mach-snapdragon/dram.c
+@@ -41,7 +41,11 @@ static int ddr_bank_cmp(const void *v1, const void *v2)
+ 	if (!res2->size)
+ 		return -1;
+ 
+-	return (res1->start >> 24) - (res2->start >> 24);
++	if (res1->start < res2->start)
++		return -1;
++	if (res1->start > res2->start)
++		return 1;
++	return 0;
+ }
+ 
+ /* This has to be done post-relocation since gd->bd isn't preserved */
+@@ -151,12 +155,15 @@ static void qcom_parse_memory_dt(const fdt64_t *fdt, int *banks, phys_addr_t *ra
+ {
+ 	int offset;
+ 	const fdt64_t *memory;
+-	int memsize;
++	int memsize, raw_banks;
+ 	int i, j;
+ 
++	*banks = 0;
+ 	*ram_end = 0;
+ 
+-	offset = fdt_path_offset(fdt, "/memory");
++	offset = fdt_node_offset_by_prop_value(fdt, -1, "device_type", "memory", sizeof("memory"));
++	if (offset < 0)
++		offset = fdt_path_offset(fdt, "/memory");
+ 	if (offset < 0)
+ 		return;
+ 
+@@ -164,23 +171,22 @@ static void qcom_parse_memory_dt(const fdt64_t *fdt, int *banks, phys_addr_t *ra
+ 	if (!memory)
+ 		return;
+ 
+-	*banks = min(memsize / (2 * sizeof(u64)), (ulong)CONFIG_NR_DRAM_BANKS);
++	raw_banks = min(memsize / (2 * sizeof(u64)), (ulong)CONFIG_NR_DRAM_BANKS);
+ 
+ 	if (memsize / sizeof(u64) > CONFIG_NR_DRAM_BANKS * 2)
+ 		log_err("Provided more than the max of %d memory banks\n", CONFIG_NR_DRAM_BANKS);
+ 
+-	if (*banks > CONFIG_NR_DRAM_BANKS)
+-		log_err("Provided more memory banks than we can handle\n");
+-
+-	for (i = 0, j = 0; i < *banks * 2; i += 2, j++) {
+-		prevbl_ddr_banks[j].start = get_unaligned_be64(&memory[i]);
+-		prevbl_ddr_banks[j].size = get_unaligned_be64(&memory[i + 1]);
+-		if (!prevbl_ddr_banks[j].size) {
+-			j--;
++	for (i = 0, j = 0; i < raw_banks * 2; i += 2) {
++		phys_addr_t st = get_unaligned_be64(&memory[i]);
++		phys_size_t sz = get_unaligned_be64(&memory[i + 1]);
++		if (!sz)
+ 			continue;
+-		}
+-		*ram_end = max(*ram_end, prevbl_ddr_banks[j].start + prevbl_ddr_banks[j].size);
++		prevbl_ddr_banks[j].start = st;
++		prevbl_ddr_banks[j].size = sz;
++		*ram_end = max(*ram_end, st + sz);
++		j++;
+ 	}
++	*banks = j;
+ }
+ 
+ /**
+@@ -230,6 +236,9 @@ int qcom_parse_memory(const void *fdt, bool fdt_is_internal)
+ 		qcom_memmap_source = QCOM_MEMMAP_SOURCE_SMEM;
+ 	}
+ 
++	if (!prevbl_ddr_banks[0].size)
++		return -ENODATA;
++
+ 	/* Sort our RAM banks -_- */
+ 	qsort(prevbl_ddr_banks, banks, sizeof(prevbl_ddr_banks[0]), ddr_bank_cmp);
+ 
+diff --git a/arch/arm/mach-snapdragon/mem_map.c b/arch/arm/mach-snapdragon/mem_map.c
+index 79df12b2..86c1b0f0 100644
+--- a/arch/arm/mach-snapdragon/mem_map.c
++++ b/arch/arm/mach-snapdragon/mem_map.c
+@@ -121,7 +121,11 @@ static int fdt_cmp_res(const void *v1, const void *v2)
+ {
+ 	const struct mem_resource_attrs *res1 = v1, *res2 = v2;
+ 
+-	return res1->start - res2->start;
++	if (res1->start < res2->start)
++		return -1;
++	if (res1->start > res2->start)
++		return 1;
++	return 0;
+ }
+ 
+ #define N_RESERVED_REGIONS 256
+@@ -177,8 +181,8 @@ static void configure_reserved_memory(void)
+ 			/* Qualcomm devices use #address/size-cells = <2>. Reserved regions
+ 			 * are within the 32-bit space, so the low cells hold addr/size.
+ 			 */
+-			rstart = fdt32_to_cpu(ptr[1]);
+-			rend = rstart + fdt32_to_cpu(ptr[3]);
++			rstart = ((u64)fdt32_to_cpu(ptr[0]) << 32) | fdt32_to_cpu(ptr[1]);
++			rend = rstart + (((u64)fdt32_to_cpu(ptr[2]) << 32) | fdt32_to_cpu(ptr[3]));
+ 
+ 			/* The MMU works at page (4K) granularity: mmu_change_region_attr_nobreak()
+ 			 * cannot map a sub-page region and would spin forever on one.
+@@ -272,6 +276,8 @@ void enable_caches(void)
+ 	 * reserved regions as inacessible (PTE_TYPE_FAULT)
+ 	 */
+ 	if (qcom_memmap_source == QCOM_MEMMAP_SOURCE_SMEM ||
++	    qcom_memmap_source == QCOM_MEMMAP_SOURCE_EXTERNAL_FDT ||
++	    qcom_memmap_source == QCOM_MEMMAP_SOURCE_INTERNAL_FDT ||
+ 	    fdt_node_check_compatible(gd->fdt_blob, 0, "qcom,qcs404") == 0) {
+ 		carveout_start = get_timer(0);
+ 		/* Takes ~20-50ms on SDM845 */
+diff --git a/drivers/clk/qcom/clock-sm8550.c b/drivers/clk/qcom/clock-sm8550.c
+index 7c06489b..06c62c63 100644
+--- a/drivers/clk/qcom/clock-sm8550.c
++++ b/drivers/clk/qcom/clock-sm8550.c
+@@ -67,6 +67,21 @@ static const struct freq_tbl ftbl_gcc_pcie_0_phy_rchng_clk_src[] = {
+ 	{ }
+ };
+ 
++static const struct freq_tbl ftbl_gcc_ufs_phy_axi_clk_src[] = {
++	F(25000000, CFG_CLK_SRC_GPLL0_EVEN, 12, 0, 0),
++	F(75000000, CFG_CLK_SRC_GPLL0_EVEN, 4, 0, 0),
++	F(150000000, CFG_CLK_SRC_GPLL0, 4, 0, 0),
++	F(300000000, CFG_CLK_SRC_GPLL0, 2, 0, 0),
++	{ }
++};
++
++static const struct freq_tbl ftbl_gcc_ufs_phy_unipro_core_clk_src[] = {
++	F(75000000, CFG_CLK_SRC_GPLL0_EVEN, 4, 0, 0),
++	F(150000000, CFG_CLK_SRC_GPLL0, 4, 0, 0),
++	F(300000000, CFG_CLK_SRC_GPLL0, 2, 0, 0),
++	{ }
++};
++
+ static ulong sm8550_set_rate(struct clk *clk, ulong rate)
+ {
+ 	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
+@@ -112,6 +127,15 @@ static ulong sm8550_set_rate(struct clk *clk, ulong rate)
+ 		freq = qcom_find_freq(ftbl_gcc_pcie_0_phy_rchng_clk_src, rate);
+ 		clk_rcg_set_rate(priv->base, 0x8d060, freq->pre_div, freq->src);
+ 		return freq->freq;
++	case GCC_UFS_PHY_AXI_CLK:
++		freq = qcom_find_freq(ftbl_gcc_ufs_phy_axi_clk_src, rate);
++		clk_rcg_set_rate_mnd(priv->base, 0x77030,
++				     freq->pre_div, freq->m, freq->n, freq->src, 8);
++		return freq->freq;
++	case GCC_UFS_PHY_UNIPRO_CORE_CLK:
++		freq = qcom_find_freq(ftbl_gcc_ufs_phy_unipro_core_clk_src, rate);
++		clk_rcg_set_rate(priv->base, 0x77098, freq->pre_div, freq->src);
++		return freq->freq;
+ 	default:
+ 		return 0;
+ 	}
+@@ -122,6 +146,7 @@ static const struct gate_clk sm8550_clks[] = {
+ 	GATE_CLK(GCC_AGGRE_UFS_PHY_AXI_CLK,		0x770e4, BIT(0)),
+ 	GATE_CLK(GCC_AGGRE_UFS_PHY_AXI_HW_CTL_CLK,	0x770e4, BIT(1)),
+ 	GATE_CLK(GCC_AGGRE_USB3_PRIM_AXI_CLK,		0x3908c, BIT(0)),
++	GATE_CLK(GCC_CFG_NOC_USB3_PRIM_AXI_CLK,		0x39088, BIT(0)),
+ 	GATE_CLK(GCC_CNOC_PCIE_SF_AXI_CLK,		0x52008, BIT(6)),
+ 	GATE_CLK(GCC_DDRSS_GPU_AXI_CLK,			0x71154, BIT(0)),
+ 	GATE_CLK(GCC_DDRSS_PCIE_SF_QTB_CLK,		0x52000, BIT(19)),
+@@ -203,6 +228,15 @@ static int sm8550_enable(struct clk *clk)
+ 	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
+ 
+ 	switch (clk->id) {
++	case GCC_QUPV3_WRAP1_S7_CLK:
++		qcom_gate_clk_en(priv, GCC_QUPV3_WRAP_1_M_AHB_CLK);
++		qcom_gate_clk_en(priv, GCC_QUPV3_WRAP_1_S_AHB_CLK);
++		qcom_gate_clk_en(priv, GCC_QUPV3_WRAP1_CORE_2X_CLK);
++		qcom_gate_clk_en(priv, GCC_QUPV3_WRAP1_CORE_CLK);
++		if (readl(priv->base + 0x18898) & BIT(31))
++			clk_rcg_set_rate_mnd(priv->base, 0x18898, 1, 384, 15625,
++					     CFG_CLK_SRC_GPLL0_EVEN, 16);
++		break;
+ 	case GCC_AGGRE_USB3_PRIM_AXI_CLK:
+ 		qcom_gate_clk_en(priv, GCC_USB30_PRIM_MASTER_CLK);
+ 		fallthrough;
+diff --git a/drivers/fastboot/fb_command.c b/drivers/fastboot/fb_command.c
+index d36637d6..3db94ca2 100644
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -1,3 +1,4 @@
++#include <env.h>
+ // SPDX-License-Identifier: BSD-2-Clause
+ /*
+  * Copyright (C) 2016 The Android Open Source Project
+@@ -141,6 +142,12 @@ static const struct {
+ int fastboot_handle_command(char *cmd_string, char *response)
+ {
+ 	int i;
++
++	if (!strcmp(cmd_string, "oem edl")) {
++		env_set("qcom_edl_next", "1");
++		fastboot_okay(NULL, response);
++		return FASTBOOT_COMMAND_REBOOT;
++	}
+ 	char *cmd_parameter;
+ 
+ 	cmd_parameter = cmd_string;
+diff --git a/drivers/firmware/psci.c b/drivers/firmware/psci.c
+index 781a848e..f4a4f651 100644
+--- a/drivers/firmware/psci.c
++++ b/drivers/firmware/psci.c
+@@ -272,9 +272,11 @@ void __efi_runtime EFIAPI efi_reset_system(enum efi_reset_type reset_type,
+ 					   unsigned long data_size,
+ 					   void *reset_data)
+ {
+-	if (reset_type == EFI_RESET_COLD ||
+-	    reset_type == EFI_RESET_WARM ||
+-	    reset_type == EFI_RESET_PLATFORM_SPECIFIC) {
++	if (reset_type == EFI_RESET_WARM) {
++		invoke_psci_fn(0xc4000012UL, 0x80000000UL, 0, 0);
++		invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
++	} else if (reset_type == EFI_RESET_COLD ||
++		   reset_type == EFI_RESET_PLATFORM_SPECIFIC) {
+ 		invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
+ 	} else if (reset_type == EFI_RESET_SHUTDOWN) {
+ 		invoke_psci_fn(PSCI_0_2_FN_SYSTEM_OFF, 0, 0, 0);
+diff --git a/drivers/iommu/qcom-hyp-smmu.c b/drivers/iommu/qcom-hyp-smmu.c
+index 3fc3e121..9cbde0d9 100644
+--- a/drivers/iommu/qcom-hyp-smmu.c
++++ b/drivers/iommu/qcom-hyp-smmu.c
+@@ -16,10 +16,13 @@
+ #include <lmb.h>
+ #include <memalign.h>
+ #include <asm/io.h>
++#include <asm/system.h>
+ 
+ #define ARM_SMMU_GR0 0
+ #define ARM_SMMU_GR1 1
+ 
++#define ARM_SMMU_GR0_sCR0 0x0
++#define ARM_SMMU_sCR0_CLIENTPD BIT(0)
+ #define ARM_SMMU_GR0_ID0 0x20
+ #define ARM_SMMU_ID0_NUMSMRG GENMASK(7, 0) /* Number of stream mapping groups */
+ #define ARM_SMMU_GR0_ID1 0x24
+@@ -97,6 +100,8 @@ struct qcom_smmu_priv {
+ 	int num_smr;
+ 	u32 pgshift;
+ 	u32 cb_pg_offset;
++	bool is_el2;
++	bool global_bypass;
+ };
+ 
+ struct mmu_dev {
+@@ -192,18 +197,39 @@ static int alloc_cb(struct qcom_smmu_priv *priv)
+ {
+ 	u32 cbar, type, vmid, val;
+ 
++	bool used_cb[256] = { false };
++
++	if (priv->is_el2) {
++		for (int s = 0; s < priv->num_smr; s++) {
++			u32 smr = gr0_readl(priv, ARM_SMMU_GR0_SMR(s));
++			if (!(smr & ARM_SMMU_SMR_VALID))
++				continue;
++			u32 s2cr = gr0_readl(priv, ARM_SMMU_GR0_S2CR(s));
++			if (FIELD_GET(ARM_SMMU_S2CR_TYPE, s2cr) == S2CR_TYPE_TRANS) {
++				u32 c = FIELD_GET(ARM_SMMU_S2CR_CBNDX, s2cr);
++				if (c < ARRAY_SIZE(used_cb))
++					used_cb[c] = true;
++			}
++		}
++	}
++
+ 	for (int i = 0; i < priv->num_cb; i++) {
+ 		cbar = gr1_readl(priv, ARM_SMMU_GR1_CBAR(i));
+ 		type = FIELD_GET(ARM_SMMU_CBAR_TYPE, cbar);
+ 		vmid = FIELD_GET(ARM_SMMU_CBAR_VMID, cbar);
+ 
+-		/* Check that the context bank is available. We haven't reset the SMMU so
+-		 * we just make a best guess.
+-		 */
+-		if (type != CBAR_TYPE_S2_TRANS &&
+-		    (type != CBAR_TYPE_S1_TRANS_S2_BYPASS ||
+-		     vmid != VMID_UNUSED))
+-			continue;
++		if (priv->is_el2) {
++			if (i < ARRAY_SIZE(used_cb) && used_cb[i])
++				continue;
++		} else {
++			/* Check that the context bank is available. We haven't reset the SMMU so
++			 * we just make a best guess.
++			 */
++			if (type != CBAR_TYPE_S2_TRANS &&
++			    (type != CBAR_TYPE_S1_TRANS_S2_BYPASS ||
++			     vmid != VMID_UNUSED))
++				continue;
++		}
+ 
+ 		debug("%s: Found free context bank %d (cbar %#x)\n",
+ 		      priv->dev->name, i, cbar);
+@@ -213,6 +239,10 @@ static int alloc_cb(struct qcom_smmu_priv *priv)
+ 		cbar |= FIELD_PREP(ARM_SMMU_CBAR_TYPE, type) |
+ 			FIELD_PREP(ARM_SMMU_CBAR_VMID, vmid);
+ 		gr1_writel(priv, ARM_SMMU_GR1_CBAR(i), cbar);
++		mb();
++		if (priv->is_el2 &&
++		    FIELD_GET(ARM_SMMU_CBAR_TYPE, gr1_readl(priv, ARM_SMMU_GR1_CBAR(i))) != type)
++			continue;
+ 
+ 		val = IS_ENABLED(CONFIG_ARM64) == 1 ? ARM_SMMU_CBA2R_VA64 : 0;
+ 		gr1_setbits(priv, ARM_SMMU_GR1_CBA2R(i), val);
+@@ -290,6 +320,9 @@ static int qcom_smmu_connect(struct udevice *dev)
+ 	if (WARN_ON(!priv))
+ 		return -EINVAL;
+ 
++	if (priv->global_bypass)
++		return 0;
++
+ 	mdev = alloc_dev(dev);
+ 	if (IS_ERR(mdev) && PTR_ERR(mdev) != -EEXIST) {
+ 		printf("%s: %s Couldn't create mmu context\n", __func__,
+@@ -305,6 +338,27 @@ static int qcom_smmu_connect(struct udevice *dev)
+ 		return 0;
+ 	}
+ 
++	if (priv->is_el2) {
++		for (int i = 0; i < priv->num_smr; i++) {
++			if (gr0_readl(priv, ARM_SMMU_GR0_SMR(i)) & ARM_SMMU_SMR_VALID)
++				continue;
++			gr0_writel(priv, ARM_SMMU_GR0_SMR(i), mdev->sid | ARM_SMMU_SMR_VALID);
++			gr0_writel(priv, ARM_SMMU_GR0_S2CR(i),
++				   FIELD_PREP(ARM_SMMU_S2CR_TYPE, S2CR_TYPE_BYPASS));
++			mb();
++			if (FIELD_GET(ARM_SMMU_S2CR_TYPE, gr0_readl(priv, ARM_SMMU_GR0_S2CR(i))) ==
++			    S2CR_TYPE_BYPASS) {
++				mdev->smr = i;
++				debug("%s: EL2 bypass SID %#x at SMR %d\n", dev->name, mdev->sid, i);
++				return 0;
++			}
++			/* Hardware rejected BYPASS -> clear SMR and fall back to identity CB */
++			gr0_writel(priv, ARM_SMMU_GR0_SMR(i), 0);
++			mb();
++			break;
++		}
++	}
++
+ 	ret = alloc_cb(priv);
+ 	if (ret < 0 || ret > 0xff) {
+ 		printf("Error: %s: failed to allocate context bank for %s\n",
+@@ -371,6 +425,13 @@ static int qcom_smmu_probe(struct udevice *dev)
+ 	priv->cb_pg_offset = 1
+ 			     << (FIELD_GET(ARM_SMMU_ID1_NUMPAGENDXB, val) + 1);
+ 
++	val = gr0_readl(priv, ARM_SMMU_GR0_sCR0);
++	priv->is_el2 = (current_el() == 2);
++	priv->global_bypass = priv->is_el2 && !!(val & ARM_SMMU_sCR0_CLIENTPD);
++	printf("qcom_smmu: EL%u sCR0=%#x smr=%d cb=%d%s\n",
++	       current_el(), val, priv->num_smr, priv->num_cb,
++	       priv->global_bypass ? " (bypass)" : "");
++
+ 	dump_boot_mappings(priv);
+ 
+ 	return 0;
+diff --git a/drivers/misc/qcom_geni.c b/drivers/misc/qcom_geni.c
+index 47e70c9c..14bc4adc 100644
+--- a/drivers/misc/qcom_geni.c
++++ b/drivers/misc/qcom_geni.c
+@@ -503,7 +503,8 @@ static int find_qupfw_part(struct udevice **blk_dev, struct disk_partition *part
+ 			ret = part_get_info(desc, partnum, part_info);
+ 			if (ret)
+ 				break;
+-			if (!strcmp(part_info->type_guid, QUPFW_PART_TYPE_GUID))
++			if (!strcasecmp(part_info->type_guid, QUPFW_PART_TYPE_GUID) ||
++			    !strcmp(part_info->name, "qupfw_a"))
+ 				return 0;
+ 		}
+ 	}
+@@ -558,9 +559,227 @@ static int probe_children_load_firmware(struct udevice *dev)
+  * Load firmware for QCOM GENI peripherals from the dedicated partition on storage and bind/probe
+  * all the peripheral devices that need firmware to be loaded.
+  */
++#include <cpu_func.h>
++#include <malloc.h>
++#include <linux/arm-smccc.h>
++#include <linux/sizes.h>
++#include <asm/system.h>
++
++#define QUPV3_PAS_ID			19UL
++#define QCOM_SCM_PAS_INIT_IMAGE_FN	0x42000201UL
++#define QCOM_SCM_PAS_MEM_SETUP_FN	0x42000202UL
++#define QCOM_SCM_PAS_AUTH_RESET_FN	0x42000205UL
++#define QCOM_SCM_PAS_SHUTDOWN_FN	0x42000206UL
++#define QCOM_SCM_WAITQ_RESUME_FN	0x42002402UL
++#define QCOM_SCM_SHM_BRIDGE_CREATE_FN	0x42000c1eUL
++#define QCOM_SCM_SHM_BRIDGE_DELETE_FN	0x42000c1dUL
++
++static long qcom_scm_pas_call(ulong fn_id, ulong arginfo, ulong a0, ulong a1,
++			      ulong a2, ulong a3, ulong *ret1)
++{
++	int busy_retries = 0;
++
++retry_busy:
++	{
++		register ulong x0 asm("x0") = fn_id;
++		register ulong x1 asm("x1") = arginfo;
++		register ulong x2 asm("x2") = a0;
++		register ulong x3 asm("x3") = a1;
++		register ulong x4 asm("x4") = a2;
++		register ulong x5 asm("x5") = a3;
++		register ulong x6 asm("x6") = 0;
++
++		do {
++			asm volatile("smc #0\n"
++				     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
++				       "+r"(x4), "+r"(x5), "+r"(x6)
++				     :
++				     : "x7", "x8", "x9", "x10", "x11", "x12",
++				       "x13", "x14", "x15", "x16", "x17", "memory");
++			if ((long)(int)x0 == 1) {
++				/* QCOM_SCM_INTERRUPTED: resume with x0=1 and preserved x6 */
++				continue;
++			} else if ((long)(int)x0 == 2) {
++				/* QCOM_SCM_WAITQ_SLEEP: brief poll delay then WAITQ_RESUME(smc_call_ctx=x2) */
++				ulong smc_ctx = x2;
++				udelay(200);
++				x0 = QCOM_SCM_WAITQ_RESUME_FN;
++				x1 = 0x1UL;
++				x2 = smc_ctx;
++				x3 = 0;
++				x4 = 0;
++				x5 = 0;
++				x6 = 0;
++				continue;
++			}
++			break;
++		} while (1);
++
++		if ((long)(int)x0 == -12 && busy_retries++ < 20) {
++			mdelay(30);
++			goto retry_busy;
++		}
++
++		if (ret1)
++			*ret1 = x1;
++		return (long)(int)x0;
++	}
++}
++
++static int qcom_qupfw_pas_load(void)
++{
++	struct udevice *blk_dev;
++	struct disk_partition part_info;
++	Elf32_Ehdr *ehdr;
++	Elf32_Phdr *phdrs;
++	const Elf32_Phdr *hash_phdr = NULL;
++	u32 first_load_off = 0;
++	bool found_load = false;
++	size_t fw_size, fw_alloc_sz, mdt_sz, mdt_alloc_sz;
++	void *raw_buf = NULL, *mdt_buf = NULL;
++	ulong mdt_bridge = 0, seg_bridge = 0;
++	bool bridged_mdt = false, bridged_seg = false;
++	long scm_ret;
++	int i, ret;
++
++	ret = find_qupfw_part(&blk_dev, &part_info);
++	if (ret)
++		return ret;
++
++	fw_size = part_info.size * part_info.blksz;
++	if (!fw_size || fw_size > MAX_FW_BUF_SIZE)
++		return -EINVAL;
++
++	fw_alloc_sz = ALIGN(fw_size, SZ_4K);
++	raw_buf = memalign(SZ_4K, fw_alloc_sz);
++	if (!raw_buf)
++		return -ENOMEM;
++	memset(raw_buf, 0, fw_alloc_sz);
++
++	if (blk_read(blk_dev, part_info.start, part_info.size, raw_buf) < 0) {
++		free(raw_buf);
++		return -EIO;
++	}
++
++	ehdr = (Elf32_Ehdr *)raw_buf;
++	if (!IS_ELF(*ehdr) || ehdr->e_ident[EI_CLASS] != ELFCLASS32 ||
++	    ehdr->e_phnum < 2 ||
++	    ehdr->e_phoff + ehdr->e_phnum * sizeof(Elf32_Phdr) > fw_size) {
++		free(raw_buf);
++		return -EINVAL;
++	}
++
++	phdrs = (Elf32_Phdr *)((u8 *)raw_buf + ehdr->e_phoff);
++	for (i = 0; i < ehdr->e_phnum; i++) {
++		u32 seg_type = (phdrs[i].p_flags >> 24) & 0x7;
++		if (seg_type == 0x2 && phdrs[i].p_filesz > 0)
++			hash_phdr = &phdrs[i];
++		else if (phdrs[i].p_type == PT_LOAD && phdrs[i].p_filesz > 0 &&
++			 !found_load) {
++			first_load_off = phdrs[i].p_offset;
++			found_load = true;
++		}
++	}
++
++	if (!hash_phdr || !found_load || (first_load_off & (SZ_4K - 1)) ||
++	    hash_phdr->p_offset + hash_phdr->p_filesz > fw_size ||
++	    first_load_off >= fw_alloc_sz) {
++		free(raw_buf);
++		return -EINVAL;
++	}
++
++	mdt_sz = sizeof(Elf32_Ehdr) + ehdr->e_phnum * sizeof(Elf32_Phdr) +
++		 hash_phdr->p_filesz;
++	mdt_alloc_sz = ALIGN(mdt_sz, SZ_4K);
++	mdt_buf = memalign(SZ_4K, mdt_alloc_sz);
++	if (!mdt_buf) {
++		free(raw_buf);
++		return -ENOMEM;
++	}
++	memset(mdt_buf, 0, mdt_alloc_sz);
++	memcpy(mdt_buf, ehdr, sizeof(Elf32_Ehdr));
++	memcpy((u8 *)mdt_buf + sizeof(Elf32_Ehdr), phdrs,
++	       ehdr->e_phnum * sizeof(Elf32_Phdr));
++	memcpy((u8 *)mdt_buf + sizeof(Elf32_Ehdr) +
++	       ehdr->e_phnum * sizeof(Elf32_Phdr),
++	       (u8 *)raw_buf + hash_phdr->p_offset, hash_phdr->p_filesz);
++
++	flush_dcache_range((ulong)mdt_buf, (ulong)mdt_buf + mdt_alloc_sz);
++	flush_dcache_range((ulong)raw_buf, (ulong)raw_buf + fw_alloc_sz);
++
++	/* arginfo 0x82 = 2 args: VAL (pas_id), RW (mdata_phys) */
++	scm_ret = qcom_scm_pas_call(QCOM_SCM_PAS_INIT_IMAGE_FN, 0x82UL,
++				    QUPV3_PAS_ID, (ulong)mdt_buf, 0, 0, NULL);
++	if (scm_ret && current_el() == 2) {
++		if (!qcom_scm_pas_call(QCOM_SCM_SHM_BRIDGE_CREATE_FN, 0x4UL,
++				       (ulong)mdt_buf | 0x3UL,
++				       (ulong)mdt_buf | 0x3UL,
++				       mdt_alloc_sz | (1UL << 9), 0x3UL,
++				       &mdt_bridge)) {
++			bridged_mdt = true;
++			scm_ret = qcom_scm_pas_call(QCOM_SCM_PAS_INIT_IMAGE_FN,
++						    0x82UL, QUPV3_PAS_ID,
++						    (ulong)mdt_buf, 0, 0, NULL);
++		}
++	}
++	if (scm_ret) {
++		pr_err("PAS_INIT_IMAGE(19) failed: %ld\n", scm_ret);
++		ret = -EIO;
++		goto out;
++	}
++
++	scm_ret = qcom_scm_pas_call(QCOM_SCM_PAS_MEM_SETUP_FN, 0x3UL,
++				    QUPV3_PAS_ID,
++				    (ulong)raw_buf + first_load_off,
++				    fw_alloc_sz - first_load_off, 0, NULL);
++	if (scm_ret) {
++		pr_err("PAS_MEM_SETUP(19) failed: %ld\n", scm_ret);
++		ret = -EIO;
++		goto out;
++	}
++
++	if (bridged_mdt) {
++		if (!qcom_scm_pas_call(QCOM_SCM_SHM_BRIDGE_CREATE_FN, 0x4UL,
++				       ((ulong)raw_buf + first_load_off) | 0x3UL,
++				       ((ulong)raw_buf + first_load_off) | 0x3UL,
++				       (fw_alloc_sz - first_load_off) | (1UL << 9),
++				       0x3UL, &seg_bridge))
++			bridged_seg = true;
++	}
++
++	scm_ret = qcom_scm_pas_call(QCOM_SCM_PAS_AUTH_RESET_FN, 0x1UL,
++				    QUPV3_PAS_ID, 0, 0, 0, NULL);
++	if (scm_ret) {
++		pr_err("PAS_AUTH_AND_RESET(19) failed: %ld\n", scm_ret);
++		ret = -EIO;
++		goto out;
++	}
++
++	scm_ret = qcom_scm_pas_call(QCOM_SCM_PAS_SHUTDOWN_FN, 0x1UL,
++				    QUPV3_PAS_ID, 0, 0, 0, NULL);
++	if (scm_ret)
++		pr_warn("PAS_SHUTDOWN(19) returned: %ld\n", scm_ret);
++
++	printf("GENI-SE: Loaded QUPv3 firmware via TZ PAS 19\n");
++	ret = 0;
++
++out:
++	if (bridged_seg)
++		qcom_scm_pas_call(QCOM_SCM_SHM_BRIDGE_DELETE_FN, 0x1UL,
++				  seg_bridge, 0, 0, 0, NULL);
++	if (bridged_mdt)
++		qcom_scm_pas_call(QCOM_SCM_SHM_BRIDGE_DELETE_FN, 0x1UL,
++				  mdt_bridge, 0, 0, 0, NULL);
++	free(mdt_buf);
++	free(raw_buf);
++	return ret;
++}
++
+ static int qcom_geni_fw_initialise(void)
+ {
+ 	debug("Loading firmware for QCOM GENI SE\n");
++	if (!qcom_qupfw_pas_load())
++		return 0;
+ 	struct udevice *geni_wrapper, *blk_dev;
+ 	struct disk_partition part_info;
+ 	int ret;
+diff --git a/drivers/phy/qcom/Makefile b/drivers/phy/qcom/Makefile
+index 6fda9436..621c4e7b 100644
+--- a/drivers/phy/qcom/Makefile
++++ b/drivers/phy/qcom/Makefile
+@@ -7,6 +7,6 @@ obj-$(CONFIG_PHY_QCOM_QMP_USB) += phy-qcom-qmp-usb.o
+ obj-$(CONFIG_PHY_QCOM_QMP_USB3_LEGACY) += phy-qcom-qmp-usb3-legacy.o
+ obj-$(CONFIG_PHY_QCOM_QUSB2) += phy-qcom-qusb2.o
+ obj-$(CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2) += phy-qcom-snps-femto-v2.o
+-obj-$(CONFIG_PHY_QCOM_SNPS_EUSB2) += phy-qcom-snps-eusb2.o
++obj-$(CONFIG_PHY_QCOM_SNPS_EUSB2) += phy-qcom-snps-eusb2.o phy-qcom-eusb2-repeater.o
+ obj-$(CONFIG_PHY_QCOM_USB_HS_28NM) += phy-qcom-usb-hs-28nm.o
+ obj-$(CONFIG_PHY_QCOM_USB_SS) += phy-qcom-usb-ss.o
+diff --git a/drivers/phy/qcom/phy-qcom-qmp-ufs.c b/drivers/phy/qcom/phy-qcom-qmp-ufs.c
+index 2fad38bf..c69d2965 100644
+--- a/drivers/phy/qcom/phy-qcom-qmp-ufs.c
++++ b/drivers/phy/qcom/phy-qcom-qmp-ufs.c
+@@ -493,9 +493,6 @@ static const struct qmp_ufs_init_tbl sm8550_ufsphy_pcs[] = {
+ 	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_PLL_CNTL, 0x2b),
+ 	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_TX_HSGEAR_CAPABILITY, 0x04),
+ 	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_RX_HSGEAR_CAPABILITY, 0x04),
+-	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_PLL_CNTL, 0x33),
+-	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_RX_HS_G5_SYNC_LENGTH_CAPABILITY, 0x4f),
+-	QMP_PHY_INIT_CFG(QPHY_V6_PCS_UFS_RX_HSG5_SYNC_WAIT_TIME, 0x9e),
+ };
+ 
+ static const struct qmp_ufs_init_tbl sm8650_ufsphy_serdes[] = {
+@@ -1222,10 +1219,12 @@ static const struct qmp_ufs_cfg sm8550_ufsphy_cfg = {
+ 		.serdes		= sm8550_ufsphy_hs_b_serdes,
+ 		.serdes_num	= ARRAY_SIZE(sm8550_ufsphy_hs_b_serdes),
+ 	},
+-	.clk_list		= sdm845_ufs_phy_clk_l,
+-	.num_clks		= ARRAY_SIZE(sdm845_ufs_phy_clk_l),
++	.clk_list		= sm8450_ufs_phy_clk_l,
++	.num_clks		= ARRAY_SIZE(sm8450_ufs_phy_clk_l),
+ 	.vreg_list		= qmp_ufs_vreg_l,
+ 	.num_vregs		= ARRAY_SIZE(qmp_ufs_vreg_l),
++	.reset_list		= qmp_ufs_reset_l,
++	.num_resets		= ARRAY_SIZE(qmp_ufs_reset_l),
+ 	.regs			= ufsphy_v6_regs_layout,
+ 
+ 	.no_pcs_sw_reset	= false,
+@@ -1452,6 +1451,13 @@ static int qmp_ufs_power_on(struct phy *phy)
+ 	/* Power down PHY */
+ 	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
+ 
++	if (!cfg->no_pcs_sw_reset && qmp->reset_count) {
++		int i;
++		for (i = 0; i < qmp->reset_count; i++)
++			reset_assert(&qmp->resets[i]);
++		udelay(20);
++	}
++
+ 	qmp_ufs_init_registers(qmp, cfg);
+ 
+ 	if (cfg->no_pcs_sw_reset) {
+@@ -1460,6 +1466,11 @@ static int qmp_ufs_power_on(struct phy *phy)
+ 			dev_err(phy->dev, "qmp reset failed\n");
+ 			return ret;
+ 		}
++	} else if (qmp->reset_count) {
++		int i;
++		for (i = 0; i < qmp->reset_count; i++)
++			reset_deassert(&qmp->resets[i]);
++		udelay(50);
+ 	}
+ 
+ 	/* Pull PHY out of reset state */
+@@ -1687,7 +1698,7 @@ static int qmp_ufs_probe(struct udevice *dev)
+ 		return ret;
+ 	}
+ 
+-	if (qmp->cfg->no_pcs_sw_reset) {
++	if (qmp->cfg->no_pcs_sw_reset || qmp->cfg->num_resets) {
+ 		ret = qmp_ufs_reset_init(dev, qmp);
+ 		if (ret) {
+ 			dev_err(dev, "failed to get UFS resets\n");
+diff --git a/drivers/phy/qcom/phy-qcom-snps-eusb2.c b/drivers/phy/qcom/phy-qcom-snps-eusb2.c
+index 8bdd2544..401330b9 100644
+--- a/drivers/phy/qcom/phy-qcom-snps-eusb2.c
++++ b/drivers/phy/qcom/phy-qcom-snps-eusb2.c
+@@ -126,6 +126,8 @@ struct qcom_snps_eusb2_phy_priv {
+ 	void __iomem *base;
+ 	struct clk *ref_clk;
+ 	struct reset_ctl_bulk resets;
++	struct phy repeater;
++	bool has_repeater;
+ };
+ 
+ static void qcom_snps_eusb2_hsphy_write_mask(void __iomem *base, u32 offset,
+@@ -295,7 +297,8 @@ static int qcom_snps_eusb2_phy_power_on(struct phy *phy)
+ 	struct qcom_snps_eusb2_phy_priv *qcom_snps_eusb2 = dev_get_priv(phy->dev);
+ 	int ret;
+ 
+-	/* TODO Repeater */
++	if (qcom_snps_eusb2->has_repeater)
++		generic_phy_power_on(&qcom_snps_eusb2->repeater);
+ 
+ 	clk_prepare_enable(qcom_snps_eusb2->ref_clk);
+ 
+@@ -314,8 +317,10 @@ static int qcom_snps_eusb2_phy_power_off(struct phy *phy)
+ {
+ 	struct qcom_snps_eusb2_phy_priv *qcom_snps_eusb2 = dev_get_priv(phy->dev);
+ 
+-	reset_assert_bulk(&qcom_snps_eusb2->resets);
+-	clk_disable_unprepare(qcom_snps_eusb2->ref_clk);
++	if (qcom_snps_eusb2->has_repeater)
++		generic_phy_power_off(&qcom_snps_eusb2->repeater);
++	/* Leave eUSB2 PHY un-reset for warm-reset / 9008 PBL handoff */
++	(void)qcom_snps_eusb2;
+ 
+ 	return 0;
+ }
+@@ -341,6 +346,8 @@ static int qcom_snps_eusb2_phy_probe(struct udevice *dev)
+ 		printf("failed to get resets, ret = %d\n", ret);
+ 		return ret;
+ 	}
++	if (!generic_phy_get_by_index(dev, 0, &qcom_snps_eusb2->repeater))
++		qcom_snps_eusb2->has_repeater = true;
+ 
+ 	return 0;
+ }
+diff --git a/drivers/ufs/ufs-qcom.c b/drivers/ufs/ufs-qcom.c
+index f5f5a6eb..e1161022 100644
+--- a/drivers/ufs/ufs-qcom.c
++++ b/drivers/ufs/ufs-qcom.c
+@@ -16,6 +16,8 @@
+ #include <generic-phy.h>
+ #include <asm/gpio.h>
+ #include <interconnect.h>
++#include <dm/lists.h>
++#include <reset-uclass.h>
+ 
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+@@ -30,6 +32,7 @@
+ #define UFS_CPU_MAX_BANDWIDTH	819200
+ 
+ static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_hba *hba, bool enable);
++static int ufs_qcom_device_reset(struct ufs_hba *hba);
+ static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba);
+ 
+ static int ufs_qcom_enable_clks(struct ufs_qcom_priv *priv)
+@@ -121,6 +124,7 @@ static int ufs_qcom_reset(struct ufs_hba *hba)
+ 			__func__, ret);
+ 
+ 	udelay(1100);
++	priv->is_dev_ref_clk_enabled = false;
+ 
+ 	return 0;
+ }
+@@ -188,12 +192,39 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
+ 	return UFS_HS_G3;
+ }
+ 
++static void ufs_qcom_tune_pa_tactivate(struct ufs_hba *hba)
++{
++	static const u8 gran_to_us_table[] = { 1, 4, 8, 16, 32, 100 };
++	u32 granularity = 0, peer_granularity = 0;
++	u32 pa_tactivate = 0, peer_pa_tactivate = 0;
++	u32 pa_tactivate_us, peer_pa_tactivate_us;
++
++	if (ufshcd_dme_get(hba, UIC_ARG_MIB(PA_GRANULARITY), &granularity) ||
++	    ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_GRANULARITY), &peer_granularity))
++		return;
++	if (granularity < PA_GRANULARITY_MIN_VAL || granularity > PA_GRANULARITY_MAX_VAL ||
++	    peer_granularity < PA_GRANULARITY_MIN_VAL || peer_granularity > PA_GRANULARITY_MAX_VAL)
++		return;
++	if (ufshcd_dme_get(hba, UIC_ARG_MIB(PA_TACTIVATE), &pa_tactivate) ||
++	    ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_TACTIVATE), &peer_pa_tactivate))
++		return;
++
++	pa_tactivate_us = pa_tactivate * gran_to_us_table[granularity - 1];
++	peer_pa_tactivate_us = peer_pa_tactivate * gran_to_us_table[peer_granularity - 1];
++	if (pa_tactivate_us >= peer_pa_tactivate_us) {
++		u32 new_peer = pa_tactivate_us / gran_to_us_table[peer_granularity - 1] + 1;
++		ufshcd_dme_peer_set(hba, UIC_ARG_MIB(PA_TACTIVATE), new_peer);
++	}
++}
++
+ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
+ 				struct ufs_pwr_mode_info *max_pwr_info)
+ {
+ 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+ 	u32 max_gear = ufs_qcom_get_hs_gear(hba);
+ 
++	ufs_qcom_tune_pa_tactivate(hba);
++
+ 	max_pwr_info->info.gear_rx = min(max_pwr_info->info.gear_rx, max_gear);
+ 	/* Qualcomm UFS only support symmetric Gear */
+ 	max_pwr_info->info.gear_tx = max_pwr_info->info.gear_rx;
+@@ -214,12 +245,6 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 	struct phy phy;
+ 	int ret;
+ 
+-	/* Reset UFS Host Controller and PHY */
+-	ret = ufs_qcom_reset(hba);
+-	if (ret)
+-		dev_warn(hba->dev, "%s: host reset returned %d\n",
+-			 __func__, ret);
+-
+ 	/* get phy */
+ 	ret = generic_phy_get_by_name(hba->dev, "ufsphy", &phy);
+ 	if (ret) {
+@@ -228,6 +253,15 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 		return ret;
+ 	}
+ 
++	/* Ensure phy power_count drops to 0 before BCR reset so power_on re-programs registers */
++	generic_phy_power_off(&phy);
++
++	/* Reset UFS Host Controller and PHY */
++	ret = ufs_qcom_reset(hba);
++	if (ret)
++		dev_warn(hba->dev, "%s: host reset returned %d\n",
++			 __func__, ret);
++
+ 	/* phy initialization */
+ 	ret = generic_phy_init(&phy);
+ 	if (ret) {
+@@ -245,6 +279,8 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 	}
+ 
+ 	ufs_qcom_select_unipro_mode(priv);
++	ufs_qcom_dev_ref_clk_ctrl(hba, true);
++	udelay(1000);
+ 
+ 	return 0;
+ 
+@@ -291,6 +327,7 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
+ 		/* check if UFS PHY moved from DISABLED to HIBERN8 */
+ 		err = ufs_qcom_check_hibern8(hba);
+ 		ufs_qcom_enable_hw_clk_gating(hba);
++		ufs_qcom_dev_ref_clk_ctrl(hba, true);
+ 		break;
+ 	default:
+ 		dev_err(hba->dev, "%s: invalid status %d\n", __func__, status);
+@@ -315,9 +352,11 @@ static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
+ 	if (pos < 0)
+ 		goto fallback;
+ 
+-	/* Try parsing the opps */
+-	if (!ofnode_parse_phandle_with_args(node, "required-opps",
+-					    NULL, 0, 0, &opp_table) &&
++	/* Try parsing operating-points-v2 (or legacy required-opps) */
++	if ((!ofnode_parse_phandle_with_args(node, "operating-points-v2",
++					     NULL, 0, 0, &opp_table) ||
++	     !ofnode_parse_phandle_with_args(node, "required-opps",
++					     NULL, 0, 0, &opp_table)) &&
+ 	    ofnode_device_is_compatible(opp_table.node, "operating-points-v2")) {
+ 		ofnode opp_node;
+ 
+@@ -630,7 +669,7 @@ static int ufs_qcom_device_reset(struct ufs_hba *hba)
+ 	udelay(10);
+ 
+ 	dm_gpio_set_value(&priv->reset, false);
+-	udelay(10);
++	mdelay(15);
+ 
+ 	return 0;
+ }
+@@ -671,6 +710,8 @@ static int ufs_qcom_probe(struct udevice *dev)
+ 
+ 	ret = ufshcd_probe(dev, &ufs_qcom_hba_ops);
+ 	if (ret) {
++		if (dm_gpio_is_valid(&priv->reset))
++			dm_gpio_free(dev, &priv->reset);
+ 		dev_err(dev, "ufshcd_probe() failed, ret:%d\n", ret);
+ 		return ret;
+ 	}
+@@ -683,7 +724,45 @@ static const struct udevice_id ufs_qcom_ids[] = {
+ 	{},
+ };
+ 
++
++static int ufs_qcom_phy_rst_assert(struct reset_ctl *rst)
++{
++	phys_addr_t base = dev_read_addr(rst->dev);
++	u32 val = readl(base + REG_UFS_CFG1) | UFS_PHY_SOFT_RESET;
++	writel(val, base + REG_UFS_CFG1);
++	readl(base + REG_UFS_CFG1);
++	return 0;
++}
++
++static int ufs_qcom_phy_rst_deassert(struct reset_ctl *rst)
++{
++	phys_addr_t base = dev_read_addr(rst->dev);
++	u32 val = readl(base + REG_UFS_CFG1) & ~UFS_PHY_SOFT_RESET;
++	writel(val, base + REG_UFS_CFG1);
++	readl(base + REG_UFS_CFG1);
++	return 0;
++}
++
++static const struct reset_ops ufs_qcom_phy_rst_ops = {
++	.rst_assert = ufs_qcom_phy_rst_assert,
++	.rst_deassert = ufs_qcom_phy_rst_deassert,
++};
++
++U_BOOT_DRIVER(qcom_ufshc_reset) = {
++	.name = "qcom-ufshc-reset",
++	.id = UCLASS_RESET,
++	.ops = &ufs_qcom_phy_rst_ops,
++};
++
++static int ufs_qcom_bind(struct udevice *dev)
++{
++	struct udevice *rdev;
++	return device_bind_driver_to_node(dev, "qcom-ufshc-reset", "ufshc-phy-reset",
++					  dev_ofnode(dev), &rdev);
++}
++
+ U_BOOT_DRIVER(qcom_ufshcd) = {
++	.bind		= ufs_qcom_bind,
+ 	.name		= "qcom-ufshcd",
+ 	.id		= UCLASS_UFS,
+ 	.of_match	= ufs_qcom_ids,
+diff --git a/drivers/ufs/ufs-uclass.c b/drivers/ufs/ufs-uclass.c
+index 6ef01f8e..e698686b 100644
+--- a/drivers/ufs/ufs-uclass.c
++++ b/drivers/ufs/ufs-uclass.c
+@@ -516,9 +516,9 @@ static int ufshcd_link_startup(struct ufs_hba *hba)
+ 
+ 		/* check if device is detected by inter-connect layer */
+ 		if (!ret && !ufshcd_is_device_present(hba)) {
+-			dev_err(hba->dev, "%s: Device not present\n", __func__);
++			dev_dbg(hba->dev, "%s: Device not present yet, retrying\n", __func__);
++			mdelay(10);
+ 			ret = -ENXIO;
+-			goto out;
+ 		}
+ 
+ 		/*
+@@ -2182,7 +2182,7 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
+ 	void __iomem *mmio_base;
+ 	int err;
+ 
+-	device_find_first_child(ufs_dev, &scsi_dev);
++	device_find_first_child_by_uclass(ufs_dev, UCLASS_SCSI, &scsi_dev);
+ 	if (!scsi_dev)
+ 		return -ENODEV;
+ 
+diff --git a/drivers/usb/gadget/f_fastboot.c b/drivers/usb/gadget/f_fastboot.c
+index d65ed1c7..1d0ee968 100644
+--- a/drivers/usb/gadget/f_fastboot.c
++++ b/drivers/usb/gadget/f_fastboot.c
+@@ -1,3 +1,5 @@
++#include <env.h>
++#include <linux/delay.h>
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+  * (C) Copyright 2008 - 2009
+@@ -422,6 +424,11 @@ static int fastboot_tx_write_str(const char *buffer)
+ static void compl_do_reset(struct usb_ep *ep, struct usb_request *req)
+ {
+ 	g_dnl_unregister();
++	mdelay(20);
++	if (env_get_yesno("qcom_edl_next") == 1) {
++		env_set("qcom_edl_next", NULL);
++		run_command("qcom_edl", 0);
++	}
+ 	do_reset(NULL, 0, 0, NULL);
+ }
+ 
+diff --git a/lib/hang.c b/lib/hang.c
+index f3c3c896..e9d26a69 100644
+--- a/lib/hang.c
++++ b/lib/hang.c
+@@ -11,6 +11,8 @@
+ #include <hang.h>
+ #include <stdio.h>
+ #include <os.h>
++#include <asm/io.h>
++#include <linux/arm-smccc.h>
+ 
+ /**
+  * hang - stop processing by staying in an endless loop
+@@ -30,6 +32,10 @@ void hang(void)
+ 	bootstage_error(BOOTSTAGE_ID_NEED_RESET);
+ 	if (IS_ENABLED(CONFIG_SANDBOX))
+ 		os_exit(1);
++	{
++		struct arm_smccc_res res;
++		arm_smccc_smc(0x84000009UL, 0, 0, 0, 0, 0, 0, 0, &res);
++	}
+ 	for (;;)
+ 		;
+ }
+diff --git a/lib/panic.c b/lib/panic.c
+index 0f578b5b..feae7cb8 100644
+--- a/lib/panic.c
++++ b/lib/panic.c
+@@ -15,19 +15,62 @@
+ #endif
+ #include <linux/delay.h>
+ #include <stdio.h>
++#include <asm/io.h>
++#include <linux/arm-smccc.h>
+ 
+ static void panic_finish(void) __attribute__ ((noreturn));
+ 
++
++static inline void fv04_uart_putc(char c)
++{
++	unsigned long base = 0x00a9c000UL;
++	int i;
++	if (c == '\n')
++		fv04_uart_putc('\r');
++	for (i = 0; i < 200000; i++)
++		if (!(readl(base + 0x40) & (1U << 0))) /* M_GENI_CMD_ACTIVE == 0 */
++			break;
++	writel(2, base + 0x80c);
++	writel(1, base + 0x270);
++	writel(0x08000000U, base + 0x600);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 30))
++			break;
++	writel((unsigned int)(unsigned char)c, base + 0x700);
++	writel((1U << 30), base + 0x618);
++	for (i = 0; i < 200000; i++)
++		if (readl(base + 0x610) & (1U << 0))
++			break;
++	writel((1U << 0), base + 0x618);
++}
++
++static inline void fv04_uart_puts(const char *s)
++{
++	while (*s)
++		fv04_uart_putc(*s++);
++}
++
++static inline void fv04_uart_hex(unsigned long v)
++{
++	const char *h = "0123456789abcdef";
++	fv04_uart_puts("0x");
++	for (int sh = 60; sh >= 0; sh -= 4)
++		fv04_uart_putc(h[(v >> sh) & 0xf]);
++}
++
+ static void panic_finish(void)
+ {
++	fv04_uart_puts("\n[UB:PANIC_FINISH -> COLD_RESET]\n");
+ 	putc('\n');
+ #if defined(CONFIG_PANIC_HANG)
+ 	hang();
+ #else
+ 	flush();  /* flush the panic message before reset */
+-
+-	do_reset(NULL, 0, 0, NULL);
+ #endif
++	{
++		struct arm_smccc_res res;
++		arm_smccc_smc(0x84000009UL, 0, 0, 0, 0, 0, 0, 0, &res);
++	}
+ 	while (1)
+ 		;
+ }
+@@ -40,6 +83,9 @@ void panic_str(const char *str)
+ 
+ void panic(const char *fmt, ...)
+ {
++	fv04_uart_puts("\n[UB:PANIC] ");
++	fv04_uart_puts(fmt ? fmt : "(null)");
++
+ #if CONFIG_IS_ENABLED(PRINTF)
+ 	va_list args;
+ 	va_start(args, fmt);

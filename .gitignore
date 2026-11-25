@@ -28,12 +28,14 @@ release/**/*.dtbo
 release/**/*.tar.*
 release/**/*.zst
 release/**/*.bin
+release/**/*.mbn
 
 # Prevent stray binary images or giant logs inside diagnostics/
 diagnostics/**/*.img
 diagnostics/**/*.dtb
 diagnostics/**/*.dtbo
 diagnostics/**/*.bin
+diagnostics/**/*.mbn
 diagnostics/**/*.binlog
 diagnostics/**/*.jsonl
 diagnostics/**/*.tar.*
