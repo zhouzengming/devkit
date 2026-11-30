@@ -1,12 +1,13 @@
 [Unit]
-Description=Ensure WCN7850 Bluetooth hci0 unblocked and powered on
+Description=Ensure WCN7850 Bluetooth hci0 BD_ADDR configured, unblocked, and powered on
+ConditionKernelVersion=!5.15.*
 After=bluetooth.service fv04-network-loader.service
 Wants=bluetooth.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'rfkill unblock bluetooth 2>/dev/null || true; for i in 1 2 3 4 5 6; do if [ -d /sys/class/bluetooth/hci0 ]; then bluetoothctl power on >/dev/null 2>&1 || hciconfig hci0 up >/dev/null 2>&1 || true; exit 0; fi; sleep 2; done; exit 0'
+ExecStart=/usr/local/sbin/fv04-bt-ready.sh
 
 [Install]
 WantedBy=multi-user.target

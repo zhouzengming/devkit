@@ -52,24 +52,51 @@ case "$MODE" in
         BP="$STAGE_BASE/board-package"
         install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/fv04-usb-gadget-setup.sh
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/fv04-usb-gadget-watch.sh
+        install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
+        install -m 0755 "$BP/scripts/fv04-display-ondemand.sh" /usr/local/sbin/fv04-display-ondemand.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         install -m 0755 "$BP/scripts/fv04-fan-key-toggle-dual.py" /usr/local/sbin/fv04-fan-key-toggle-dual.py
         install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
+        install -m 0755 "$BP/scripts/fv04-wifi-regdom" /usr/local/sbin/fv04-wifi-regdom
+        install -m 0755 "$BP/scripts/fv04-grd-setup.sh" /usr/local/sbin/fv04-grd-setup.sh
         install -m 0755 "$BP/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
+        [ -f /etc/default/fv04-wifi-regdom ] || install -m 0644 "$BP/default/fv04-wifi-regdom" /etc/default/fv04-wifi-regdom
 
         rm -f /etc/modules-load.d/fv04-mainline.conf
         install -m 0644 "$BP/modprobe.d/fv04-tc956x.conf" /etc/modprobe.d/fv04-tc956x.conf
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
+        install -m 0644 "$BP/udev/61-qcom-vpu-dec.rules" /etc/udev/rules.d/61-qcom-vpu-dec.rules
+        install -m 0644 "$BP/udev/71-fv04-wlan-powersave.rules" /etc/udev/rules.d/71-fv04-wlan-powersave.rules
+        install -m 0644 "$BP/udev/90-fv04-display-ondemand.rules" /etc/udev/rules.d/90-fv04-display-ondemand.rules
+        install -m 0644 "$BP/udev/90-fv04-ufs-boot-luns.rules" /etc/udev/rules.d/90-fv04-ufs-boot-luns.rules
+        mkdir -p /etc/environment.d /etc/profile.d /etc/sysctl.d /etc/tmpfiles.d /usr/share/drirc.d /etc/systemd/sleep.conf.d
+        install -m 0644 "$BP/systemd/sleep.conf.d/90-fv04-s2idle.conf" /etc/systemd/sleep.conf.d/90-fv04-s2idle.conf
+        install -m 0644 "$BP/drirc.d/10-qcom-fv-adreno.conf" /usr/share/drirc.d/10-qcom-fv-adreno.conf
+        install -m 0644 "$BP/environment.d/60-fv04-gpu.conf" /etc/environment.d/60-fv04-gpu.conf
+        install -m 0644 "$BP/environment.d/60-fv04-vaapi.conf" /etc/environment.d/60-fv04-vaapi.conf
+        install -m 0644 "$BP/profile.d/fv04-gpu-opencl.sh" /etc/profile.d/fv04-gpu-opencl.sh
+        [ -f "$BP/profile.d/fv04-vaapi.sh" ] && install -m 0644 "$BP/profile.d/fv04-vaapi.sh" /etc/profile.d/fv04-vaapi.sh
+        install -m 0644 "$BP/sysctl.d/60-fv04-console-loglevel.conf" /etc/sysctl.d/60-fv04-console-loglevel.conf
+        install -m 0644 "$BP/sysctl.d/90-fv04.conf" /etc/sysctl.d/90-fv04.conf
+        install -m 0644 "$BP/tmpfiles.d/90-fv04-mm-tune.conf" /etc/tmpfiles.d/90-fv04-mm-tune.conf
+        if [ -f "$BP/gnome/monitors.xml" ]; then
+            if id gdm >/dev/null 2>&1 && [ ! -f /var/lib/gdm3/.config/monitors.xml ]; then
+                install -d -m 0755 -o gdm -g gdm /var/lib/gdm3/.config
+                install -m 0644 -o gdm -g gdm "$BP/gnome/monitors.xml" /var/lib/gdm3/.config/monitors.xml
+            fi
+            [ -f /etc/xdg/monitors.xml ] || install -m 0644 "$BP/gnome/monitors.xml" /etc/xdg/monitors.xml
+        fi
         getent group fastrpc >/dev/null 2>&1 || groupadd -r fastrpc
         if id ubuntu >/dev/null 2>&1; then
             usermod -aG fastrpc,render,video ubuntu 2>/dev/null || usermod -aG fastrpc ubuntu || true
         fi
         [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
         mkdir -p /etc/NetworkManager/conf.d
+        install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
         install -m 0644 "$BP/NetworkManager/conf.d/90-fv04-unmanaged.conf" /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
 
-        for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-network-loader.service fv04-boot-diag-capture.service; do
+        for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-bt-ready.service fv04-display-ondemand.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
             install -m 0644 "$BP/systemd/$unit" "/etc/systemd/system/$unit"
         done
         mkdir -p /etc/systemd/system-generators
@@ -83,14 +110,20 @@ case "$MODE" in
         done
 
         mkdir -p /etc/systemd/system/adbd.service.d \
+                 /etc/systemd/system/getty@tty1.service.d \
                  /etc/systemd/system/fv04-fan-key-toggle.service.d \
                  /etc/systemd/system/rc-local.service.d \
                  /etc/systemd/system/serial-getty@ttyGS0.service.d \
                  /etc/systemd/system/bt_firmware-mount.service.d \
                  /etc/systemd/system/dsp-mount.service.d \
-                 /etc/systemd/system/firmware-mount.service.d
+                 /etc/systemd/system/firmware-mount.service.d \
+                 /etc/systemd/system/gnome-remote-desktop.service.d
         install -m 0644 "$BP/systemd/dropins/10-fv04-adbd-order.conf" \
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-grd-enable.conf" \
+            /etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf
+        install -m 0644 "$BP/systemd/dropins/10-fv04-getty-tty1-hotplug.conf" \
+            /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-fan-dual-kernel.conf" \
             /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-rc-local-led.conf" \
@@ -105,9 +138,15 @@ case "$MODE" in
             /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf
 
         systemctl daemon-reload
+        systemctl disable nvmf-autoconnect.service 2>/dev/null || true
+        systemctl disable --now cups-browsed.service cups.service cups.socket cups.path 2>/dev/null || true
+        sysctl --system >/dev/null 2>&1 || true
+        systemd-tmpfiles --create /etc/tmpfiles.d/90-fv04-mm-tune.conf >/dev/null 2>&1 || true
         systemctl enable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
-                         fv04-network-loader.service fv04-boot-diag-capture.service \
-                         serial-getty@ttyGS0.service
+                         fv04-bt-ready.service fv04-display-ondemand.service \
+                         fv04-network-loader.service fv04-wifi-regdom.service \
+                         fv04-boot-diag-capture.service fv04-firstboot-grd.service \
+                         gnome-remote-desktop.service serial-getty@ttyGS0.service
         sync
         echo "FV04 mainline rootfs support installed cleanly (factory 5.15 boot unaffected)."
         ;;
@@ -117,13 +156,14 @@ case "$MODE" in
             exit 1
         fi
         systemctl disable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
-                          fv04-network-loader.service fv04-boot-diag-capture.service \
-                          serial-getty@ttyGS0.service 2>/dev/null || true
+                          fv04-network-loader.service fv04-wifi-regdom.service \
+                          fv04-boot-diag-capture.service serial-getty@ttyGS0.service 2>/dev/null || true
         for svc in $FACTORY_ONLY_SERVICES; do
             rm -f "/etc/systemd/system/${svc}.d/10-fv04-factory-only.conf"
             rmdir "/etc/systemd/system/${svc}.d" 2>/dev/null || true
         done
         rm -f /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf \
+              /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf \
               /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf \
               /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf \
               /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf \
@@ -131,6 +171,7 @@ case "$MODE" in
               /etc/systemd/system/dsp-mount.service.d/10-fv04-dsp-mount.conf \
               /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf
         rmdir /etc/systemd/system/adbd.service.d \
+              /etc/systemd/system/getty@tty1.service.d \
               /etc/systemd/system/fv04-fan-key-toggle.service.d \
               /etc/systemd/system/rc-local.service.d \
               /etc/systemd/system/serial-getty@ttyGS0.service.d \
@@ -140,10 +181,21 @@ case "$MODE" in
         rm -f /etc/systemd/system/fv04-*.service \
               /etc/systemd/system-generators/fv04-mainline-generator \
               /usr/local/sbin/fv04-*.sh \
+              /usr/local/sbin/fv04-wifi-regdom \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \
+              /etc/default/fv04-wifi-regdom \
               /etc/modules-load.d/fv04-mainline.conf \
               /etc/modprobe.d/fv04-tc956x.conf \
+              /etc/udev/rules.d/61-qcom-vpu-dec.rules \
+              /etc/udev/rules.d/71-fv04-wlan-powersave.rules \
+              /etc/udev/rules.d/90-fv04-display-ondemand.rules \
+              /usr/share/drirc.d/10-qcom-fv-adreno.conf \
+              /etc/environment.d/60-fv04-gpu.conf \
+              /etc/environment.d/60-fv04-vaapi.conf \
+              /etc/profile.d/fv04-gpu-opencl.sh \
+              /etc/sysctl.d/60-fv04-console-loglevel.conf \
+              /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
         systemctl daemon-reload
         sync

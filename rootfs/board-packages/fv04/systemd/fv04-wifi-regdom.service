@@ -1,0 +1,13 @@
+[Unit]
+Description=FV04 WCN7850 Default Wi-Fi Regulatory Domain Policy (CN / 6 GHz Off)
+ConditionKernelVersion=!5.15.*
+After=local-fs.target fv04-network-loader.service wpa_supplicant.service NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fv04-wifi-regdom apply-boot
+
+[Install]
+WantedBy=multi-user.target

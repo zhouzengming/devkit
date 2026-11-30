@@ -19,6 +19,10 @@ if [ -f "$MODDIR/modules.dep" ]; then
         modprobe "$mod" 2>/dev/null || true
     done
 fi
+# Reload signed regulatory.db after UFS rootfs mount (built-in cfg80211 runs before rootfs mount under skip_initramfs)
+if [ -f /lib/firmware/regulatory.db ] && [ -x /usr/sbin/iw ]; then
+    /usr/sbin/iw reg reload 2>/dev/null || true
+fi
 if [ -f /bt_firmware/image/hmtbtfw20.tlv ] && [ -e /sys/bus/serial/devices/serial0-0 ]; then
     if dmesg | grep -q "Direct firmware load for qca/hmtbtfw20.tlv failed"; then
         printf 'serial0-0' > /sys/bus/serial/drivers/hci_uart_qca/unbind 2>/dev/null || true

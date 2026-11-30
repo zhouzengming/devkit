@@ -1,0 +1,6 @@
+# Map Qualcomm Iris (FV04) and Venus (FV01) V4L2 M2M VPU nodes to /dev/video-dec0 & /dev/video-enc0
+# so Chromium/Chrome's Linux GPU sandbox broker allows hardware VPU access without weakening sandboxing.
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-decoder", SYMLINK+="video-dec0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", SYMLINK+="video-enc0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-decoder", SYMLINK+="video-dec0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-encoder", SYMLINK+="video-enc0", TAG+="uaccess"

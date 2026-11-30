@@ -1,0 +1,8 @@
+# Default Wi-Fi regulatory domain applied automatically on FV04 boot / phy add.
+# CN = Mainland China (6 GHz Band 4 disabled by default; 2.4 GHz & 5 GHz enabled).
+# Runtime manual switch (non-persistent across reboot):
+#   sudo fv04-wifi-regdom hk              # Enable 6 GHz U-NII-5 (5945-6425 MHz)
+#   sudo fv04-wifi-regdom us              # Enable 6 GHz full band (5925-7125 MHz)
+#   sudo fv04-wifi-regdom cn              # Disable 6 GHz and return to CN
+#   (or directly: sudo iw reg set HK | US | CN)
+FV04_WIFI_REGDOM=CN

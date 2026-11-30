@@ -202,12 +202,23 @@ class UsbGadgetWatcher:
         if cur_role == "host":
             self.reset_recovery_latch()
             self.ffs_dead_since = None
+            if udc:
+                log(f"Type-C role is host; unbinding gadget UDC ({udc}) and pausing adbd")
+                write_text(GADGET_UDC, "\n")
+            if self.find_adbd_pid() > 0:
+                run_quiet(["systemctl", "stop", "adbd.service"])
+                self.cached_adbd_pid = 0
             return STEADY_HEARTBEAT_SEC
 
         if os.path.isdir("/sys/class/typec/port0") and not os.path.exists("/sys/class/typec/port0-partner"):
             self.reset_recovery_latch()
             self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
+
+        if self.find_adbd_pid() == 0:
+            log("Type-C device partner present; starting adbd.service")
+            run_quiet(["systemctl", "start", "adbd.service"])
+            self.cached_adbd_pid = 0
 
         if state == "configured":
             self.reset_recovery_latch()

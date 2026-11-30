@@ -1,0 +1,2 @@
+# Keep WCN7850 wlan* power_save off even while unassociated so 5 GHz scans never drop.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", RUN+="/usr/sbin/iw dev %k set power_save off"

@@ -69,11 +69,19 @@ fi
 
 mkdir -p "$G/strings/0x409"
 SERIAL=""
+SOC_SN=""
+if [ -r /sys/devices/soc0/serial_number ]; then
+    SOC_SN=$(tr -d '\0\r\n ' < /sys/devices/soc0/serial_number 2>/dev/null || true)
+fi
 if [ -r /proc/device-tree/serial-number ]; then
     SERIAL=$(tr -d '\0\r\n ' < /proc/device-tree/serial-number 2>/dev/null || true)
 fi
-if [ -z "$SERIAL" ] && [ -r /sys/devices/soc0/serial_number ]; then
-    SERIAL=$(printf '%08x' "$(cat /sys/devices/soc0/serial_number)" 2>/dev/null || true)
+# If another FV04 chip boots U-Boot with dev-board default serial#, derive from unique SMEM serial_number
+if [ "$SERIAL" = "fv04-dev" ] && [ -n "$SOC_SN" ] && [ "$SOC_SN" != "0000000000" ]; then
+    SERIAL=""
+fi
+if [ -z "$SERIAL" ] && [ -n "$SOC_SN" ]; then
+    SERIAL=$(printf '%08x' "$SOC_SN" 2>/dev/null || true)
 fi
 [ -n "$SERIAL" ] || SERIAL="fv04qcs8550"
 if [ -r /proc/cmdline ]; then

@@ -1,0 +1,166 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# FV04 WCN7850 Wi-Fi 7 Regulatory Domain & 6 GHz Policy Helper
+# Guarded to no-op during boot-apply on factory 5.15.x kernels.
+set -eu
+
+CONF_FILE="/etc/default/fv04-wifi-regdom"
+DEFAULT_CC="CN"
+if [ -r "$CONF_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONF_FILE"
+    DEFAULT_CC="${FV04_WIFI_REGDOM:-CN}"
+fi
+
+get_global_cc() {
+    /usr/sbin/iw reg get 2>/dev/null | awk '/^global/{f=1;next} f && /^country /{gsub(":","",$2); print $2; exit}'
+}
+
+get_phy_cc() {
+    /usr/sbin/iw reg get 2>/dev/null | awk '/^phy#0/{f=1;next} f && /^country /{gsub(":","",$2); print $2; exit}'
+}
+
+apply_cc() {
+    target="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+    limit_dbm="${2:-}"
+
+    if [ -f /lib/firmware/regulatory.db ]; then
+        /usr/sbin/iw reg reload 2>/dev/null || true
+    fi
+
+    # Wait up to 5s if phy0 is still finishing QMI firmware init
+    for _ in $(seq 1 25); do
+        [ -d /sys/class/ieee80211/phy0 ] && break
+        sleep 0.2
+    done
+
+    g_cc="$(get_global_cc || true)"
+    p_cc="$(get_phy_cc || true)"
+
+    # If global already matches target but self-managed phy#0 differs (e.g. after module reload),
+    # bounce through SG first so cfg80211 notifies ath12k_reg_notifier.
+    if [ "$g_cc" = "$target" ] && [ -n "$p_cc" ] && [ "$p_cc" != "$target" ]; then
+        alt="SG"
+        [ "$target" = "SG" ] && alt="JP"
+        /usr/sbin/iw reg set "$alt" 2>/dev/null || true
+        sleep 0.3
+    fi
+
+    /usr/sbin/iw reg set "$target"
+    sleep 0.5
+
+    if [ -d /sys/class/net/wlan0 ]; then
+        if [ -n "$limit_dbm" ]; then
+            mbm=$((limit_dbm * 100))
+            /usr/sbin/iw dev wlan0 set txpower limit "$mbm" 2>/dev/null || true
+        elif [ "$target" = "CN" ]; then
+            /usr/sbin/iw dev wlan0 set txpower auto 2>/dev/null || true
+        fi
+    fi
+}
+
+show_status() {
+    g_cc="$(get_global_cc || echo unknown)"
+    p_cc="$(get_phy_cc || echo unknown)"
+    b4_total="$(/usr/sbin/iw phy phy0 info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c 'MHz \[' || true)"
+    b4_disabled="$(/usr/sbin/iw phy phy0 info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c '(disabled)' || true)"
+    b4_enabled=$((b4_total - b4_disabled))
+
+    echo "Boot default ($CONF_FILE): FV04_WIFI_REGDOM=$DEFAULT_CC"
+    echo "Active regulatory domain : global=$g_cc, phy#0=$p_cc"
+    if [ "$b4_enabled" -gt 0 ]; then
+        echo "6 GHz (Band 4) status    : ENABLED ($b4_enabled/$b4_total channels open)"
+    else
+        echo "6 GHz (Band 4) status    : DISABLED (0/$b4_total channels open)"
+    fi
+    /usr/sbin/iw reg get 2>/dev/null | sed -n '/^phy#0/,/^$/p'
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+    status)
+        show_status
+        ;;
+    apply-boot)
+        case "$(uname -r)" in
+            5.15.*) exit 0 ;;
+        esac
+        # Wait for phy0/wlan0 registration and let NetworkManager finish its initial
+        # boot scan/association so WMI_SET_CURRENT_COUNTRY_CMD never collides with
+        # WCN7850's initial 11d/hw scan on interface bring-up.
+        for _ in $(seq 1 50); do
+            [ -d /sys/class/net/wlan0 ] && break
+            sleep 0.2
+        done
+        sleep 6
+        for _ in $(seq 1 20); do
+            nm_state="$(/usr/bin/nmcli -t -f DEVICE,STATE dev status 2>/dev/null | awk -F: '$1=="wlan0"{print $2; exit}' || true)"
+            case "$nm_state" in
+                connecting*) sleep 0.5 ;;
+                *) break ;;
+            esac
+        done
+        apply_cc "$DEFAULT_CC" ""
+        ;;
+    cn|off)
+        apply_cc "CN" ""
+        show_status
+        ;;
+    hk)
+        shift
+        limit=""
+        if [ "${1:-}" = "--limit-dbm" ] && [ -n "${2:-}" ]; then
+            limit="$2"
+        fi
+        apply_cc "HK" "$limit"
+        show_status
+        ;;
+    us)
+        shift
+        limit=""
+        if [ "${1:-}" = "--limit-dbm" ] && [ -n "${2:-}" ]; then
+            limit="$2"
+        fi
+        apply_cc "US" "$limit"
+        show_status
+        ;;
+    set)
+        if [ -z "${2:-}" ]; then
+            echo "Usage: $0 set <CC> [--limit-dbm <dBm>]" >&2
+            exit 2
+        fi
+        cc="$2"
+        shift 2
+        limit=""
+        if [ "${1:-}" = "--limit-dbm" ] && [ -n "${2:-}" ]; then
+            limit="$2"
+        fi
+        apply_cc "$cc" "$limit"
+        show_status
+        ;;
+    set-default)
+        if [ -z "${2:-}" ]; then
+            echo "Usage: $0 set-default <CN|HK|US|CC>" >&2
+            exit 2
+        fi
+        new_def="$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]')"
+        cat > "$CONF_FILE" <<EOF
+# Default Wi-Fi regulatory domain applied automatically on FV04 boot / phy add.
+FV04_WIFI_REGDOM=$new_def
+EOF
+        apply_cc "$new_def" ""
+        show_status
+        ;;
+    *)
+        cat >&2 <<EOF
+Usage: $0 <command>
+  status                         Show current regdomain and 6 GHz Band 4 state
+  cn | off                       Switch to CN and disable 6 GHz (default compliant mode)
+  hk [--limit-dbm N]             Switch to HK (unlock 6 GHz 5945-6425 MHz)
+  us [--limit-dbm N]             Switch to US (unlock 6 GHz 5925-7125 MHz)
+  set <CC> [--limit-dbm N]       Switch to custom ISO country code <CC>
+  set-default <CN|HK|US|CC>      Persist boot default in $CONF_FILE and apply now
+EOF
+        exit 2
+        ;;
+esac

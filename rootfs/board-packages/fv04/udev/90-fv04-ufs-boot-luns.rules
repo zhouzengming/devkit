@@ -1,3 +1,9 @@
 # Hide Qualcomm UFS hardware boot/calibration/firmware/unused LUNs (LUN1..LUN7: sdb..sdh)
-# from desktop udisks2 / GNOME Files automounting to prevent accidental formatting.
+# and internal non-rootfs calibration/system partitions on LUN0 (sda) from desktop udisks2.
 SUBSYSTEM=="block", KERNEL=="sd[b-h]|sd[b-h][0-9]*", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="sda[0-9]*", ENV{ID_PART_ENTRY_NAME}=="ssd|persist|factory|misc|keystore|frp|rawdump|vm-keystore|catefv|secdata|recovery|cache|metadata", ENV{UDISKS_IGNORE}="1"
+
+# Enable USB remote-wakeup on root/external hubs and USB HID keyboards/mice/dongles
+# so mouse/keyboard activity reliably wakes blanked displays without autosuspend drops.
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="09", TEST=="power/wakeup", ATTR{power/wakeup}="enabled"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="03", RUN+="/bin/sh -c 'test -w /sys$devpath/../power/wakeup && echo enabled > /sys$devpath/../power/wakeup || true'"
