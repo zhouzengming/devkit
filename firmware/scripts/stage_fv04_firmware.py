@@ -356,6 +356,18 @@ def generate_dtbo_quarantine_map(
 
 REMOTE_TAR_SCRIPT = r"""
 set -eu
+cleanup_mounts=""
+trap 'for m in $cleanup_mounts; do umount "$m" 2>/dev/null || true; done' EXIT
+if [ ! -d /firmware/image ] && [ -e /dev/disk/by-partlabel/modem_a ]; then
+  mkdir -p /firmware
+  mount -o ro /dev/disk/by-partlabel/modem_a /firmware
+  cleanup_mounts="$cleanup_mounts /firmware"
+fi
+if [ ! -d /bt_firmware/image ] && [ -e /dev/disk/by-partlabel/bluetooth_a ]; then
+  mkdir -p /bt_firmware
+  mount -o ro /dev/disk/by-partlabel/bluetooth_a /bt_firmware
+  cleanup_mounts="$cleanup_mounts /bt_firmware"
+fi
 tar -cf - \
   /lib/firmware/a740_sqe.fw \
   /lib/firmware/a740_zap.mbn \
@@ -381,8 +393,9 @@ tar -cf - \
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--host", default="192.168.1.249", help="FV04 SSH host")
-    ap.add_argument("--user", default="ubuntu", help="FV04 SSH user")
+    ap.add_argument("--host", default="192.168.1.157", help="FV04 SSH host")
+    ap.add_argument("--user", default="root", help="FV04 SSH user")
+    ap.add_argument("--ssh-key", default=None, help="Optional SSH private key path")
     args = ap.parse_args()
 
     stage_root = REPO_ROOT / "firmware" / "staging" / "fv04"
@@ -405,8 +418,21 @@ def main() -> None:
     import io
     import tarfile
 
+    ssh_cmd = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "ConnectTimeout=10",
+    ]
+    if args.ssh_key:
+        ssh_cmd.extend(["-i", args.ssh_key])
+    ssh_cmd.extend([f"{args.user}@{args.host}", "bash -s"])
+
     proc = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", f"{args.user}@{args.host}", "bash -s"],
+        ssh_cmd,
         input=REMOTE_TAR_SCRIPT.encode("utf-8"),
         capture_output=True,
         timeout=120,
@@ -514,7 +540,23 @@ def main() -> None:
 
     b2_entries, b2_other_ies = parse_ath12k_board2(upstream_blobs["board-2.bin"])
     upstream_b2_count = len(b2_entries)
-    added_kiwi = 0
+    pci_prefix = "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107"
+    # FV04's WCN7850 hw2.0 reports unprogrammed OTP qmi-board-id=255 (0xff), so
+    # ath12k (ATH12K_BDF_SEARCH_BUS_AND_BOARD) looks up the 6-tuple key
+    # "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107,qmi-chip-id=2,qmi-board-id=255".
+    # Upstream linux-firmware maps qmi-board-id=255 to a Lenovo laptop M.2 card BDF
+    # (LE_Altai, differing in 3061 bytes of XBAR/5GHz-FEM routing), and Kalama
+    # tri-band HDK qmi-board-id=513 omits FV04's 57/58 + 77/78 external 5GHz FEM
+    # switch pairs (~38 dB loss on 5GHz Low Ch 36-64). Official upstream entry
+    # subsystem-device=3378 qmi-board-id=262 matches FV04's factory bdwlan.elf
+    # 2x2 external-FEM/XBAR matrix byte-for-byte (0B diff in 0x0200..0x8500) and
+    # restores full +38 dB 5GHz gain on WLAN.HMT.1.1.
+    fv04_fem_ref_key = "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=3378,qmi-chip-id=2,qmi-board-id=262"
+    if fv04_fem_ref_key not in b2_entries:
+        raise RuntimeError(f"Missing expected reference entry {fv04_fem_ref_key} in upstream board-2.bin")
+    b2_entries[f"{pci_prefix},qmi-chip-id=2,qmi-board-id=255"] = b2_entries[fv04_fem_ref_key]
+    b2_entries[f"{pci_prefix},qmi-chip-id=2,qmi-board-id=255,variant=FAIOT_FV04"] = b2_entries[fv04_fem_ref_key]
+    added_kiwi = 2
     for k, v in sorted(mem_fs.items()):
         if k.startswith("/firmware/image/kiwi/bdwlan.e") and not k.endswith(".elf"):
             ext = k.rsplit(".e", 1)[1]
@@ -527,10 +569,6 @@ def main() -> None:
                 if key not in b2_entries:
                     b2_entries[key] = v
                     added_kiwi += 1
-    # Also ensure fallback board-id=255 exists
-    if "bus=pci,qmi-chip-id=2,qmi-board-id=255" not in b2_entries and "/firmware/image/kiwi/bdwlan.elf" in mem_fs:
-        b2_entries["bus=pci,qmi-chip-id=2,qmi-board-id=255"] = mem_fs["/firmware/image/kiwi/bdwlan.elf"]
-        added_kiwi += 1
 
     merged_b2 = build_ath12k_board2(b2_entries, b2_other_ies)
     write_staged("ath12k/WCN7850/hw2.0/amss.bin", upstream_blobs["amss.bin"], f"{base_url}/amss.bin")

@@ -5,7 +5,7 @@
   "squash_self_test_a740_zap_passed": true,
   "fv04_phy_ucode20_matches_upstream_m3": false,
   "ath12k_board2_upstream_entries": 27,
-  "ath12k_board2_added_fv04_kiwi_entries": 111,
+  "ath12k_board2_added_fv04_kiwi_entries": 112,
   "dtbo_quarantine": {
     "entry_count": 40,
     "kalamap_symbols": 197,
@@ -187,6 +187,18 @@
       "source": "/lib/firmware/renesas_usb_fw.mem",
       "bytes": 13012,
       "sha256": "177560c224c73d040836b17082348036430ecf59e8a32d7736ce2b80b2634f97"
+    },
+    {
+      "staged": "qcom/qcs8550/qupv3fw.elf",
+      "source": "qupfw_a.bin[:elf_end]",
+      "bytes": 53520,
+      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
+    },
+    {
+      "staged": "qcom/sm8550/qupv3fw.elf",
+      "source": "qupfw_a.bin[:elf_end]",
+      "bytes": 53520,
+      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
     },
     {
       "staged": "qca/hmtbtfw10.tlv",
@@ -604,9 +616,9 @@
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/board-2.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 111 FV04 /firmware/image/kiwi/bdwlan.e* entries (preserving REGDB IE)",
-      "bytes": 12282460,
-      "sha256": "45aaebe88d6a6b218844f637e1c50a9d7c6f1b48c8cb9a3c114d3c39a1464dbb"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 112 FV04 /firmware/image/kiwi/bdwlan.e* entries (preserving REGDB IE)",
+      "bytes": 12282480,
+      "sha256": "145281634f05077b5171b931c803a134dc4a1f3e1804de1aa93e58e285ee28dd"
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/regdb.bin",
@@ -625,18 +637,6 @@
       "source": "/firmware/image/kiwi/phy_ucode20.elf",
       "bytes": 299660,
       "sha256": "c8935dbf7c725a5010c56f562ae40edd94281220b1a78c4be083607be0c87822"
-    },
-    {
-      "staged": "qcom/qcs8550/qupv3fw.elf",
-      "source": "qupfw_a.bin[:elf_end]",
-      "bytes": 53520,
-      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
-    },
-    {
-      "staged": "qcom/sm8550/qupv3fw.elf",
-      "source": "qupfw_a.bin[:elf_end]",
-      "bytes": 53520,
-      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
     }
   ]
 }
