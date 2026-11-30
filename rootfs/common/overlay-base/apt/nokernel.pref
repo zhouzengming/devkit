@@ -1,0 +1,6 @@
+# Protect mainline kernel (/boot) and bootloader chain from accidental overwrite
+# by generic Ubuntu kernel/bootloader packages, while keeping linux-libc-dev,
+# linux-firmware, and normal userland upgrades intact.
+Package: linux-image-* linux-modules-* linux-headers-* linux-generic* linux-qcom* flash-kernel u-boot-menu grub-*
+Pin: release *
+Pin-Priority: -10

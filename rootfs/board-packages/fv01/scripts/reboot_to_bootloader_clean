@@ -1,7 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
-# Reboot FV01 cleanly into Qualcomm ABL Fastboot mode via Linux qcom-pon reboot-mode driver
-set -eu
-
-sync
-exec systemctl --no-block --reboot-argument=bootloader reboot

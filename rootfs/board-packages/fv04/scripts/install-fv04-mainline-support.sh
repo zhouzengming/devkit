@@ -1,13 +1,26 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Install (or uninstall) FV04 mainline 7.3.1 modules, staged firmwares, and
-# dual-kernel-safe systemd helpers onto FV04's Ubuntu rootfs (/dev/sda4).
+# Install (or uninstall) FV04 mainline 7.3.1 modules, staged firmwares, shared
+# overlay-base policies, and dual-kernel-safe systemd helpers onto FV04's Ubuntu rootfs (/dev/sda4).
 #
 # All installed scripts/units check `uname -r` (or ConditionKernelVersion) and
 # no-op on factory 5.15.x, so rebooting back into factory boot_a is 100% unaffected.
 set -eu
 
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 STAGE_BASE="${STAGE_BASE:-/var/tmp/devkit-work/fv04-staging}"
+if [ -d "$STAGE_BASE/board-package" ]; then
+    BP="${BP:-$STAGE_BASE/board-package}"
+else
+    BP="${BP:-$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)}"
+fi
+if [ -d "$STAGE_BASE/overlay-base" ]; then
+    OVERLAY="${OVERLAY:-$STAGE_BASE/overlay-base}"
+elif [ -d "$SCRIPT_DIR/../../../common/overlay-base" ]; then
+    OVERLAY="${OVERLAY:-$(CDPATH= cd -- "$SCRIPT_DIR/../../../common/overlay-base" && pwd)}"
+else
+    OVERLAY="${OVERLAY:-$STAGE_BASE/overlay-base}"
+fi
 MODE="${1:---check}"
 
 FACTORY_ONLY_SERVICES="usb.service usbd.service ethd.service init_post_boot.service init_display.service init_audio.service bt_dlkm.service wlan_daemon.service start_cnss_daemon.service start_cnss_daemon_w.service qrtr_ns.service pdmapper.service qseecomd_init.service qseecomd.service smcinvoke.service binderfs.service servicemanager.service qmmf-server.service cdsp.service eva.service data-init.service msmirqbalance.service qcedev.service qrb_ros_startup.service qrng.service rmt_storage.service sscrpcd.service subsystem-ramdump.service tz_log.service"
@@ -17,11 +30,16 @@ case "$MODE" in
         echo "=== FV04 Mainline Staging Check ($STAGE_BASE) ==="
         ls -ld "$STAGE_BASE/rootfs/lib/modules/"* 2>/dev/null || echo "  (modules not staged)"
         ls -ld "$STAGE_BASE/firmware/"* 2>/dev/null || echo "  (firmware not staged)"
-        ls -ld "$STAGE_BASE/board-package/"* 2>/dev/null || echo "  (board-package not staged)"
+        ls -ld "$BP/"* 2>/dev/null || echo "  (board-package not staged: $BP)"
+        ls -ld "$OVERLAY/"* 2>/dev/null || echo "  (overlay-base not staged: $OVERLAY)"
         ;;
     --install)
         if [ "$(id -u)" -ne 0 ]; then
             echo "ERROR: --install requires root (sudo)." >&2
+            exit 1
+        fi
+        if [ ! -d "$OVERLAY" ]; then
+            echo "ERROR: shared overlay-base directory not found at $OVERLAY" >&2
             exit 1
         fi
         echo "Installing mainline modules into /lib/modules/ ..."
@@ -48,44 +66,60 @@ case "$MODE" in
         fi
         [ -f /lib/firmware/renesas_usb_fw.mem ] || cp -a "$STAGE_BASE/firmware/renesas_usb_fw.mem" /lib/firmware/
 
-        echo "Installing dual-kernel-safe FV04 board-package scripts & systemd units ..."
-        BP="$STAGE_BASE/board-package"
+        echo "Installing shared overlay-base & dual-kernel-safe FV04 board-package units ..."
+        # Remove pre-unification duplicate names if upgrading an earlier staging install
+        systemctl disable fv04-display-ondemand.service 2>/dev/null || true
+        rm -f /etc/systemd/system/fv04-display-ondemand.service \
+              /usr/local/sbin/fv04-display-ondemand.sh \
+              /etc/udev/rules.d/90-fv04-display-ondemand.rules \
+              /etc/udev/rules.d/99-z-fv04-udc-nowants.rules \
+              /etc/modprobe.d/fv04-tc956x.conf \
+              /etc/environment.d/60-fv04-gpu.conf \
+              /etc/profile.d/fv04-gpu-opencl.sh \
+              /etc/sysctl.d/60-fv04-console-loglevel.conf \
+              /etc/sysctl.d/90-fv04.conf \
+              /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf \
+              /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf
+
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-display-ondemand.sh" /usr/local/sbin/qcom-fv-display-ondemand.sh
+        install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
         install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/fv04-usb-gadget-setup.sh
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/fv04-usb-gadget-watch.sh
         install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
-        install -m 0755 "$BP/scripts/fv04-display-ondemand.sh" /usr/local/sbin/fv04-display-ondemand.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         install -m 0755 "$BP/scripts/fv04-fan-key-toggle-dual.py" /usr/local/sbin/fv04-fan-key-toggle-dual.py
         install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
         install -m 0755 "$BP/scripts/fv04-wifi-regdom" /usr/local/sbin/fv04-wifi-regdom
         install -m 0755 "$BP/scripts/fv04-grd-setup.sh" /usr/local/sbin/fv04-grd-setup.sh
-        install -m 0755 "$BP/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
         [ -f /etc/default/fv04-wifi-regdom ] || install -m 0644 "$BP/default/fv04-wifi-regdom" /etc/default/fv04-wifi-regdom
 
         rm -f /etc/modules-load.d/fv04-mainline.conf
-        install -m 0644 "$BP/modprobe.d/fv04-tc956x.conf" /etc/modprobe.d/fv04-tc956x.conf
+        install -m 0644 "$OVERLAY/modprobe.d/qcom-fv-tc956x.conf" /etc/modprobe.d/qcom-fv-tc956x.conf
+        install -m 0644 "$BP/modprobe.d/fv04-msm.conf" /etc/modprobe.d/fv04-msm.conf
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
-        install -m 0644 "$BP/udev/61-qcom-vpu-dec.rules" /etc/udev/rules.d/61-qcom-vpu-dec.rules
+        install -m 0644 "$OVERLAY/udev/61-qcom-vpu-dec.rules" /etc/udev/rules.d/61-qcom-vpu-dec.rules
         install -m 0644 "$BP/udev/71-fv04-wlan-powersave.rules" /etc/udev/rules.d/71-fv04-wlan-powersave.rules
-        install -m 0644 "$BP/udev/90-fv04-display-ondemand.rules" /etc/udev/rules.d/90-fv04-display-ondemand.rules
+        install -m 0644 "$OVERLAY/udev/90-qcom-fv-display-ondemand.rules" /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules
         install -m 0644 "$BP/udev/90-fv04-ufs-boot-luns.rules" /etc/udev/rules.d/90-fv04-ufs-boot-luns.rules
+        install -m 0644 "$OVERLAY/udev/99-z-qcom-fv-udc-nowants.rules" /etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules
+
         mkdir -p /etc/environment.d /etc/profile.d /etc/sysctl.d /etc/tmpfiles.d /usr/share/drirc.d /etc/systemd/sleep.conf.d
         install -m 0644 "$BP/systemd/sleep.conf.d/90-fv04-s2idle.conf" /etc/systemd/sleep.conf.d/90-fv04-s2idle.conf
-        install -m 0644 "$BP/drirc.d/10-qcom-fv-adreno.conf" /usr/share/drirc.d/10-qcom-fv-adreno.conf
-        install -m 0644 "$BP/environment.d/60-fv04-gpu.conf" /etc/environment.d/60-fv04-gpu.conf
+        install -m 0644 "$OVERLAY/drirc.d/10-qcom-fv-adreno.conf" /usr/share/drirc.d/10-qcom-fv-adreno.conf
+        install -m 0644 "$OVERLAY/environment.d/60-qcom-fv-gpu.conf" /etc/environment.d/60-qcom-fv-gpu.conf
         install -m 0644 "$BP/environment.d/60-fv04-vaapi.conf" /etc/environment.d/60-fv04-vaapi.conf
-        install -m 0644 "$BP/profile.d/fv04-gpu-opencl.sh" /etc/profile.d/fv04-gpu-opencl.sh
+        install -m 0644 "$OVERLAY/profile.d/qcom-fv-gpu-opencl.sh" /etc/profile.d/qcom-fv-gpu-opencl.sh
         [ -f "$BP/profile.d/fv04-vaapi.sh" ] && install -m 0644 "$BP/profile.d/fv04-vaapi.sh" /etc/profile.d/fv04-vaapi.sh
-        install -m 0644 "$BP/sysctl.d/60-fv04-console-loglevel.conf" /etc/sysctl.d/60-fv04-console-loglevel.conf
-        install -m 0644 "$BP/sysctl.d/90-fv04.conf" /etc/sysctl.d/90-fv04.conf
+        install -m 0644 "$OVERLAY/sysctl.d/60-qcom-fv-console-loglevel.conf" /etc/sysctl.d/60-qcom-fv-console-loglevel.conf
+        install -m 0644 "$OVERLAY/sysctl.d/90-qcom-fv.conf" /etc/sysctl.d/90-qcom-fv.conf
         install -m 0644 "$BP/tmpfiles.d/90-fv04-mm-tune.conf" /etc/tmpfiles.d/90-fv04-mm-tune.conf
-        if [ -f "$BP/gnome/monitors.xml" ]; then
+        if [ -f "$OVERLAY/gnome/monitors.xml" ]; then
             if id gdm >/dev/null 2>&1 && [ ! -f /var/lib/gdm3/.config/monitors.xml ]; then
                 install -d -m 0755 -o gdm -g gdm /var/lib/gdm3/.config
-                install -m 0644 -o gdm -g gdm "$BP/gnome/monitors.xml" /var/lib/gdm3/.config/monitors.xml
+                install -m 0644 -o gdm -g gdm "$OVERLAY/gnome/monitors.xml" /var/lib/gdm3/.config/monitors.xml
             fi
-            [ -f /etc/xdg/monitors.xml ] || install -m 0644 "$BP/gnome/monitors.xml" /etc/xdg/monitors.xml
+            [ -f /etc/xdg/monitors.xml ] || install -m 0644 "$OVERLAY/gnome/monitors.xml" /etc/xdg/monitors.xml
         fi
         getent group fastrpc >/dev/null 2>&1 || groupadd -r fastrpc
         if id ubuntu >/dev/null 2>&1; then
@@ -94,9 +128,10 @@ case "$MODE" in
         [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
         mkdir -p /etc/NetworkManager/conf.d
         install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
-        install -m 0644 "$BP/NetworkManager/conf.d/90-fv04-unmanaged.conf" /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
+        install -m 0644 "$OVERLAY/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
 
-        for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-bt-ready.service fv04-display-ondemand.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
+        install -m 0644 "$OVERLAY/systemd/qcom-fv-display-ondemand.service" /etc/systemd/system/qcom-fv-display-ondemand.service
+        for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-bt-ready.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
             install -m 0644 "$BP/systemd/$unit" "/etc/systemd/system/$unit"
         done
         mkdir -p /etc/systemd/system-generators
@@ -122,8 +157,8 @@ case "$MODE" in
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-grd-enable.conf" \
             /etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf
-        install -m 0644 "$BP/systemd/dropins/10-fv04-getty-tty1-hotplug.conf" \
-            /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf
+        install -m 0644 "$OVERLAY/systemd/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf" \
+            /etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-fan-dual-kernel.conf" \
             /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-rc-local-led.conf" \
@@ -143,7 +178,7 @@ case "$MODE" in
         sysctl --system >/dev/null 2>&1 || true
         systemd-tmpfiles --create /etc/tmpfiles.d/90-fv04-mm-tune.conf >/dev/null 2>&1 || true
         systemctl enable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
-                         fv04-bt-ready.service fv04-display-ondemand.service \
+                         fv04-bt-ready.service qcom-fv-display-ondemand.service \
                          fv04-network-loader.service fv04-wifi-regdom.service \
                          fv04-boot-diag-capture.service fv04-firstboot-grd.service \
                          gnome-remote-desktop.service serial-getty@ttyGS0.service
@@ -156,6 +191,7 @@ case "$MODE" in
             exit 1
         fi
         systemctl disable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
+                          qcom-fv-display-ondemand.service fv04-display-ondemand.service \
                           fv04-network-loader.service fv04-wifi-regdom.service \
                           fv04-boot-diag-capture.service serial-getty@ttyGS0.service 2>/dev/null || true
         for svc in $FACTORY_ONLY_SERVICES; do
@@ -163,6 +199,7 @@ case "$MODE" in
             rmdir "/etc/systemd/system/${svc}.d" 2>/dev/null || true
         done
         rm -f /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf \
+              /etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf \
               /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf \
               /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf \
               /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf \
@@ -179,23 +216,34 @@ case "$MODE" in
               /etc/systemd/system/dsp-mount.service.d \
               /etc/systemd/system/firmware-mount.service.d 2>/dev/null || true
         rm -f /etc/systemd/system/fv04-*.service \
+              /etc/systemd/system/qcom-fv-display-ondemand.service \
               /etc/systemd/system-generators/fv04-mainline-generator \
               /usr/local/sbin/fv04-*.sh \
+              /usr/local/sbin/qcom-fv-display-ondemand.sh \
               /usr/local/sbin/fv04-wifi-regdom \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \
               /etc/default/fv04-wifi-regdom \
               /etc/modules-load.d/fv04-mainline.conf \
+              /etc/modprobe.d/qcom-fv-tc956x.conf \
               /etc/modprobe.d/fv04-tc956x.conf \
+              /etc/modprobe.d/fv04-msm.conf \
               /etc/udev/rules.d/61-qcom-vpu-dec.rules \
               /etc/udev/rules.d/71-fv04-wlan-powersave.rules \
+              /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules \
               /etc/udev/rules.d/90-fv04-display-ondemand.rules \
+              /etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules \
               /usr/share/drirc.d/10-qcom-fv-adreno.conf \
+              /etc/environment.d/60-qcom-fv-gpu.conf \
               /etc/environment.d/60-fv04-gpu.conf \
               /etc/environment.d/60-fv04-vaapi.conf \
+              /etc/profile.d/qcom-fv-gpu-opencl.sh \
               /etc/profile.d/fv04-gpu-opencl.sh \
+              /etc/sysctl.d/60-qcom-fv-console-loglevel.conf \
               /etc/sysctl.d/60-fv04-console-loglevel.conf \
+              /etc/sysctl.d/90-qcom-fv.conf \
               /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf \
+              /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
         systemctl daemon-reload
         sync

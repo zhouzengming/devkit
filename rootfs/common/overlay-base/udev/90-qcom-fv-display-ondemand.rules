@@ -1,0 +1,3 @@
+# Start GDM desktop on demand whenever a physical DRM display (HDMI/DP/DSI) is hot-plugged.
+# Intentionally does NOT stop gdm on unplug to avoid killing an active user desktop session.
+ACTION=="change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{HOTPLUG}=="1", RUN+="/usr/bin/systemctl start --no-block qcom-fv-display-ondemand.service"

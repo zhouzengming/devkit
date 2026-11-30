@@ -1,0 +1,12 @@
+[Unit]
+Description=On-Demand GDM Desktop Starter (Start Only When Display Connected)
+ConditionKernelVersion=!5.15.*
+After=systemd-udevd.service systemd-logind.service dbus.service
+Wants=systemd-logind.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/qcom-fv-display-ondemand.sh check
+
+[Install]
+WantedBy=multi-user.target

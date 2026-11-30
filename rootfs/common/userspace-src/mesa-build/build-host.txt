@@ -1,6 +1,0 @@
-Linux qcs6490-odk 5.4.259 #1 SMP PREEMPT Mon Dec 16 12:28:06 UTC 2024 aarch64 aarch64 aarch64 GNU/Linux
-gcc (GCC) 11.2.0
-Copyright (C) 2021 Free Software Foundation, Inc.
-This is free software; see the source for copying conditions.  There is NO
-warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-

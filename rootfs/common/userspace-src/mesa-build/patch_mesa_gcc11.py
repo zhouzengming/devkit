@@ -4,8 +4,9 @@
 import difflib
 from pathlib import Path
 import re
+import sys
 
-root = Path('/data/fv01-build/gpu-userspace-20261107')
+root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('/data/fv01-build/gpu-userspace-20261107')
 path = root / 'mesa-24.3.4/src/freedreno/vulkan/tu_rmv.cc'
 before = path.read_text()
 marker = '// FV01 GCC11: initialize RMV union members with field assignments.'

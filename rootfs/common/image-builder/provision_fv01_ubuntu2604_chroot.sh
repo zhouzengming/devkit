@@ -1,13 +1,32 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Provision Ubuntu 26.04 LTS (resolute) Official GNOME Wayland Rootfs for FV01 (QCS6490)
-# Expects target rootfs mounted at $TARGET_ROOT (default: /mnt/nvme2604) and board-packages
-# staged at $STAGE_DIR (default: /tmp/fv01-rootfs-stage).
+# Expects target rootfs mounted at $TARGET_ROOT (default: /mnt/nvme2604).
+# Reads shared & FV01 overlays from $STAGE_DIR if staged there, or directly from the repo tree.
 set -euo pipefail
 umask 0022
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOTFS="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
 TARGET_ROOT="${TARGET_ROOT:-/mnt/nvme2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv01-rootfs-stage}"
+if [ -d "$STAGE_DIR/overlay-base" ]; then
+    OVERLAY_DIR="${OVERLAY_DIR:-$STAGE_DIR/overlay-base}"
+else
+    OVERLAY_DIR="${OVERLAY_DIR:-$REPO_ROOTFS/common/overlay-base}"
+fi
+if [ -d "$STAGE_DIR/fv01" ]; then
+    BOARD_DIR="${BOARD_DIR:-$STAGE_DIR/fv01}"
+else
+    BOARD_DIR="${BOARD_DIR:-$REPO_ROOTFS/board-packages/fv01}"
+fi
+if [ -d "$STAGE_DIR/userspace-src" ]; then
+    USERSPACE_SRC_DIR="${USERSPACE_SRC_DIR:-$STAGE_DIR/userspace-src}"
+else
+    USERSPACE_SRC_DIR="${USERSPACE_SRC_DIR:-$REPO_ROOTFS/common/userspace-src}"
+fi
+
 ROOT_UUID="${ROOT_UUID:-b9d1d9d9-51eb-4672-97ae-ec84ffcada54}"
 SWAP_SPEC="${SWAP_SPEC:-none}"
 DEFAULT_USER="${DEFAULT_USER:-ubuntu}"
@@ -46,7 +65,7 @@ EOF
 chroot "$TARGET_ROOT" dpkg --purge --force-all snapd 2>/dev/null || true
 
 # Defer file capability xattrs if host build kernel lacks CONFIG_EXT4_FS_SECURITY,
-# then replay them automatically on first boot into v19+ (CONFIG_EXT4_FS_SECURITY=y).
+# then replay them automatically on first boot into mainline kernel (CONFIG_EXT4_FS_SECURITY=y).
 if [ ! -f "$TARGET_ROOT/etc/fv01-firstboot-setcaps.sh" ]; then
     cat > "$TARGET_ROOT/etc/fv01-firstboot-setcaps.sh" << 'EOF'
 #!/bin/sh
@@ -83,6 +102,7 @@ chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     wireplumber libspa-0.2-bluetooth \
     parted gdisk e2fsprogs dosfstools btrfs-progs nvme-cli pciutils usbutils \
     i2c-tools gpiod lm-sensors util-linux psmisc file lsof htop vim git python3 \
+    device-tree-compiler \
     build-essential autoconf automake libtool pkg-config libyaml-dev libbsd-dev \
     ubuntu-desktop-minimal gdm3 gnome-shell fonts-noto-cjk \
     mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri \
@@ -91,6 +111,7 @@ chroot "$TARGET_ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils \
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg
 
+install -m 0644 "$OVERLAY_DIR/apt/nokernel.pref" "$TARGET_ROOT/etc/apt/preferences.d/nokernel.pref"
 rm -f "$TARGET_ROOT/usr/sbin/policy-rc.d"
 if [ -e "$TARGET_ROOT/usr/sbin/setcap.distrib" ]; then
     rm -f "$TARGET_ROOT/usr/sbin/setcap"
@@ -171,6 +192,9 @@ for fw_item in /lib/firmware/*; do
         cp -a "$fw_item" "$TARGET_ROOT/lib/firmware/$base"
     fi
 done
+if [ -d "$STAGE_DIR/firmware" ]; then
+    cp -af "$STAGE_DIR/firmware/." "$TARGET_ROOT/lib/firmware/"
+fi
 for gfw in a660_sqe.fw a660_gmu.bin a660_zap.mdt a660_zap.b00 a660_zap.b01 a660_zap.b02 a660_zap.elf; do
     if [ -e "$TARGET_ROOT/lib/firmware/$gfw" ] && [ ! -e "$TARGET_ROOT/lib/firmware/qcom/$gfw" ]; then
         cp -a "$TARGET_ROOT/lib/firmware/$gfw" "$TARGET_ROOT/lib/firmware/qcom/$gfw"
@@ -186,9 +210,9 @@ fi
 echo "[6/8] Building Qualcomm public FastRPC (adsprpcd, cdsprpcd, libcdsprpc) natively in chroot..."
 rm -rf "$TARGET_ROOT/tmp/fastrpc-build"
 mkdir -p "$TARGET_ROOT/tmp/fastrpc-build"
-cp -a "$STAGE_DIR/userspace-src/fastrpc-public" "$TARGET_ROOT/tmp/fastrpc-build/fastrpc-public"
-cp -f "$STAGE_DIR/userspace-src/fastrpc-public-local.patch" "$TARGET_ROOT/tmp/fastrpc-build/"
-cp -f "$STAGE_DIR/userspace-src/patch_fastrpc_listener_shutdown.py" "$TARGET_ROOT/tmp/fastrpc-build/"
+cp -a "$USERSPACE_SRC_DIR/fastrpc-public" "$TARGET_ROOT/tmp/fastrpc-build/fastrpc-public"
+cp -f "$USERSPACE_SRC_DIR/fastrpc-public-local.patch" "$TARGET_ROOT/tmp/fastrpc-build/"
+cp -f "$USERSPACE_SRC_DIR/patch_fastrpc_listener_shutdown.py" "$TARGET_ROOT/tmp/fastrpc-build/"
 
 chroot "$TARGET_ROOT" /bin/bash -c '
 set -euo pipefail
@@ -207,40 +231,72 @@ ldconfig
 '
 rm -rf "$TARGET_ROOT/tmp/fastrpc-build"
 
-echo "[7/8] Installing FV01 board-packages, USB NCM+ADB composite gadget, and GNOME Wayland policies..."
+echo "[7/8] Installing shared overlay-base, FV01 board-packages, USB NCM+ADB gadget, and GNOME Wayland policies..."
 install -d "$TARGET_ROOT/etc/modprobe.d" "$TARGET_ROOT/etc/modules-load.d" \
            "$TARGET_ROOT/etc/udev/rules.d" "$TARGET_ROOT/etc/sysctl.d" \
            "$TARGET_ROOT/etc/systemd/system" "$TARGET_ROOT/etc/systemd/logind.conf.d" \
+           "$TARGET_ROOT/etc/systemd/system.conf.d" \
            "$TARGET_ROOT/usr/lib/systemd/system-sleep" \
            "$TARGET_ROOT/etc/NetworkManager/conf.d" "$TARGET_ROOT/usr/local/sbin" \
            "$TARGET_ROOT/usr/local/bin" "$TARGET_ROOT/var/lib/fv01-fan" \
            "$TARGET_ROOT/etc/dconf/profile" "$TARGET_ROOT/etc/dconf/db/local.d"
 
-install -m 0755 "$STAGE_DIR/fv01/systemd/system-sleep/fv01-adbd-resume" \
-    "$TARGET_ROOT/usr/lib/systemd/system-sleep/fv01-adbd-resume"
-
-install -m 0644 "$STAGE_DIR/fv01/modprobe.d/"*.conf "$TARGET_ROOT/etc/modprobe.d/"
-install -m 0644 "$STAGE_DIR/fv01/modules-load.d/"*.conf "$TARGET_ROOT/etc/modules-load.d/"
-install -m 0644 "$STAGE_DIR/fv01/udev/60-fastrpc.rules" "$TARGET_ROOT/etc/udev/rules.d/60-fastrpc.rules"
-install -m 0644 "$STAGE_DIR/fv01/udev/90-fv01-display-ondemand.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-display-ondemand.rules"
-install -m 0644 "$STAGE_DIR/fv01/udev/90-fv01-ufs-boot-luns.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-ufs-boot-luns.rules"
-install -m 0644 "$STAGE_DIR/overlay-base/sysctl.d/90-qcom-fv.conf" "$TARGET_ROOT/etc/sysctl.d/90-qcom-fv.conf"
-install -m 0644 "$STAGE_DIR/fv01/sysctl.d/60-fv01-console-loglevel.conf" "$TARGET_ROOT/etc/sysctl.d/60-fv01-console-loglevel.conf"
+# Shared cross-board runtime overlays (rootfs/common/overlay-base)
+install -m 0755 "$OVERLAY_DIR/systemd/system-sleep/qcom-fv-adbd-resume" \
+    "$TARGET_ROOT/usr/lib/systemd/system-sleep/qcom-fv-adbd-resume"
+install -m 0644 "$OVERLAY_DIR/modprobe.d/qcom-fv-tc956x.conf" \
+    "$TARGET_ROOT/etc/modprobe.d/qcom-fv-tc956x.conf"
+install -m 0644 "$OVERLAY_DIR/udev/61-qcom-vpu-dec.rules" \
+    "$TARGET_ROOT/etc/udev/rules.d/61-qcom-vpu-dec.rules"
+install -m 0644 "$OVERLAY_DIR/udev/90-qcom-fv-display-ondemand.rules" \
+    "$TARGET_ROOT/etc/udev/rules.d/90-qcom-fv-display-ondemand.rules"
+install -m 0644 "$OVERLAY_DIR/udev/99-z-qcom-fv-udc-nowants.rules" \
+    "$TARGET_ROOT/etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules"
+install -m 0644 "$OVERLAY_DIR/sysctl.d/60-qcom-fv-console-loglevel.conf" \
+    "$TARGET_ROOT/etc/sysctl.d/60-qcom-fv-console-loglevel.conf"
+install -m 0644 "$OVERLAY_DIR/sysctl.d/90-qcom-fv.conf" \
+    "$TARGET_ROOT/etc/sysctl.d/90-qcom-fv.conf"
 install -d "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d"
-install -m 0644 "$STAGE_DIR/fv01/systemd/getty@tty1.service.d/10-fv01-getty-tty1-hotplug.conf" \
-    "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d/10-fv01-getty-tty1-hotplug.conf"
-install -m 0644 "$STAGE_DIR/fv01/NetworkManager/conf.d/90-fv01-unmanaged.conf" "$TARGET_ROOT/etc/NetworkManager/conf.d/90-fv01-unmanaged.conf"
-install -m 0644 "$STAGE_DIR/fv01/systemd/logind.conf.d/fv01-powerkey.conf" "$TARGET_ROOT/etc/systemd/logind.conf.d/fv01-powerkey.conf"
+install -m 0644 "$OVERLAY_DIR/systemd/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf" \
+    "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf"
+install -m 0644 "$OVERLAY_DIR/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" \
+    "$TARGET_ROOT/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
+install -m 0644 "$OVERLAY_DIR/systemd/logind.conf.d/90-qcom-fv-powerkey.conf" \
+    "$TARGET_ROOT/etc/systemd/logind.conf.d/90-qcom-fv-powerkey.conf"
+install -d "$TARGET_ROOT/etc/systemd/system/udisks2.service.d"
+install -m 0644 "$OVERLAY_DIR/systemd/udisks2.service.d/10-qcom-fv-path.conf" \
+    "$TARGET_ROOT/etc/systemd/system/udisks2.service.d/10-qcom-fv-path.conf"
+install -m 0755 "$OVERLAY_DIR/scripts/qcom-fv-display-ondemand.sh" \
+    "$TARGET_ROOT/usr/local/sbin/qcom-fv-display-ondemand.sh"
+install -m 0755 "$OVERLAY_DIR/scripts/qcom-fv-eject-wrapper.sh" \
+    "$TARGET_ROOT/usr/local/bin/eject"
+install -m 0755 "$OVERLAY_DIR/scripts/reboot_to_bootloader_clean" \
+    "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
+install -m 0644 "$OVERLAY_DIR/systemd/qcom-fv-display-ondemand.service" \
+    "$TARGET_ROOT/etc/systemd/system/qcom-fv-display-ondemand.service"
 
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv01-status-led.sh"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-display-ondemand.sh" "$TARGET_ROOT/usr/local/sbin/fv01-display-ondemand.sh"
-install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-status-led.service" "$TARGET_ROOT/etc/systemd/system/fv01-status-led.service"
-install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-display-ondemand.service" "$TARGET_ROOT/etc/systemd/system/fv01-display-ondemand.service"
-mkdir -p "$TARGET_ROOT/usr/local/lib" "$TARGET_ROOT/etc/systemd/system/adbd.service.d"
-chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/fv01-adbd-shell.so -x c - < "$STAGE_DIR/fv01/src/fv01-adbd-shell.c"
-chmod 0644 "$TARGET_ROOT/usr/local/lib/fv01-adbd-shell.so"
-install -m 0644 "$STAGE_DIR/fv01/systemd/adbd.service.d/10-fv01-interactive-bash.conf" "$TARGET_ROOT/etc/systemd/system/adbd.service.d/10-fv01-interactive-bash.conf"
+# FV01 board-specific policies & helpers (rootfs/board-packages/fv01)
+install -m 0644 "$BOARD_DIR/modprobe.d/"*.conf "$TARGET_ROOT/etc/modprobe.d/"
+install -m 0644 "$BOARD_DIR/modules-load.d/"*.conf "$TARGET_ROOT/etc/modules-load.d/"
+install -m 0644 "$BOARD_DIR/udev/60-fastrpc.rules" "$TARGET_ROOT/etc/udev/rules.d/60-fastrpc.rules"
+install -m 0644 "$BOARD_DIR/udev/90-fv01-ufs-boot-luns.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-ufs-boot-luns.rules"
+install -m 0644 "$BOARD_DIR/systemd/system.conf.d/10-fv01-watchdog.conf" \
+    "$TARGET_ROOT/etc/systemd/system.conf.d/10-fv01-watchdog.conf"
+install -m 0644 "$BOARD_DIR/config/fv01-dtoverlay.conf" "$TARGET_ROOT/etc/fv01-dtoverlay.conf"
+
+install -m 0755 "$BOARD_DIR/scripts/fv01-dtoverlay" "$TARGET_ROOT/usr/local/bin/fv01-dtoverlay"
+install -m 0755 "$BOARD_DIR/scripts/fv01-eud" "$TARGET_ROOT/usr/local/sbin/fv01-eud"
+install -m 0755 "$BOARD_DIR/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
+install -m 0755 "$BOARD_DIR/scripts/fv01-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv01-status-led.sh"
+install -m 0755 "$BOARD_DIR/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
+install -m 0755 "$BOARD_DIR/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
+install -m 0755 "$BOARD_DIR/scripts/fv01-fan-key-toggle" "$TARGET_ROOT/usr/local/sbin/fv01-fan-key-toggle"
+install -m 0755 "$BOARD_DIR/scripts/fv01-lscpu-wrapper.py" "$TARGET_ROOT/usr/local/bin/lscpu"
+
+mkdir -p "$TARGET_ROOT/usr/local/lib"
+chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -ldl < "$OVERLAY_DIR/src/qcom-fv-adbd-shell.c"
+chmod 0644 "$TARGET_ROOT/usr/local/lib/qcom-fv-adbd-shell.so"
+
 sed -i \
   -e 's/^# "\\eOH": beginning-of-line/"\\eOH": beginning-of-line/' \
   -e 's/^# "\\eOF": end-of-line/"\\eOF": end-of-line/' \
@@ -249,15 +305,7 @@ sed -i \
   -e 's/^# "\\e\[5~": history-search-backward/"\\e[5~": history-search-backward/' \
   -e 's/^# "\\e\[6~": history-search-forward/"\\e[6~": history-search-forward/' \
   "$TARGET_ROOT/etc/inputrc"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-setup.sh"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv01-usb-gadget-watch.sh"
-install -m 0755 "$STAGE_DIR/fv01/scripts/reboot_to_bootloader_clean" "$TARGET_ROOT/usr/local/sbin/reboot_to_bootloader_clean"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-fan-key-toggle" "$TARGET_ROOT/usr/local/sbin/fv01-fan-key-toggle"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-lscpu-wrapper.py" "$TARGET_ROOT/usr/local/bin/lscpu"
-install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-eject-wrapper.sh" "$TARGET_ROOT/usr/local/bin/eject"
-install -d "$TARGET_ROOT/etc/systemd/system/udisks2.service.d"
-install -m 0644 "$STAGE_DIR/fv01/systemd/udisks2.service.d/10-fv01-path.conf" \
-    "$TARGET_ROOT/etc/systemd/system/udisks2.service.d/10-fv01-path.conf"
+
 if [ -f "$TARGET_ROOT/usr/share/misc/pci.ids" ]; then
     install -d "$TARGET_ROOT/usr/share/hwdata"
     ln -snf /usr/share/misc/pci.ids "$TARGET_ROOT/usr/share/hwdata/pci.ids"
@@ -272,27 +320,30 @@ ln -snf /dsp/cdsp/fastrpc_shell_3 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_3"
 ln -snf /dsp/cdsp/fastrpc_shell_unsigned_3 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_unsigned_3"
 ln -snf /dsp/adsp/fastrpc_shell_0 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_0"
 ln -snf /usr/lib/dsp "$TARGET_ROOT/usr/lib/rfsa/adsp"
-install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv01-qairt-dsp.sh"
-install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-gpu-opencl.sh" "$TARGET_ROOT/etc/profile.d/fv01-gpu-opencl.sh"
+install -m 0644 "$BOARD_DIR/profile.d/fv01-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv01-qairt-dsp.sh"
+install -m 0644 "$OVERLAY_DIR/profile.d/qcom-fv-gpu-opencl.sh" "$TARGET_ROOT/etc/profile.d/qcom-fv-gpu-opencl.sh"
 install -d "$TARGET_ROOT/etc/environment.d" "$TARGET_ROOT/usr/share/drirc.d"
-install -m 0644 "$STAGE_DIR/fv01/drirc.d/10-qcom-fv-adreno.conf" "$TARGET_ROOT/usr/share/drirc.d/10-qcom-fv-adreno.conf"
-install -m 0644 "$STAGE_DIR/fv01/environment.d/60-fv01-gpu.conf" "$TARGET_ROOT/etc/environment.d/60-fv01-gpu.conf"
+install -m 0644 "$OVERLAY_DIR/drirc.d/10-qcom-fv-adreno.conf" "$TARGET_ROOT/usr/share/drirc.d/10-qcom-fv-adreno.conf"
+install -m 0644 "$OVERLAY_DIR/environment.d/60-qcom-fv-gpu.conf" "$TARGET_ROOT/etc/environment.d/60-qcom-fv-gpu.conf"
 cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
 EOF
 
-if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
+if [ -f "$OVERLAY_DIR/gnome/monitors.xml" ]; then
     install -d -m 0700 "$TARGET_ROOT/home/${DEFAULT_USER}/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
     install -d -m 0755 "$TARGET_ROOT/etc/xdg"
-    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/${DEFAULT_USER}/.config/monitors.xml"
-    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
-    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/etc/xdg/monitors.xml"
+    install -m 0644 "$OVERLAY_DIR/gnome/monitors.xml" "$TARGET_ROOT/home/${DEFAULT_USER}/.config/monitors.xml"
+    install -m 0644 "$OVERLAY_DIR/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
+    install -m 0644 "$OVERLAY_DIR/gnome/monitors.xml" "$TARGET_ROOT/etc/xdg/monitors.xml"
     chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
     chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
 fi
 
-for unit in fv01-network-loader.service fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service fv01-renesas-usb3.service fv01-fan-key-toggle.service adsprpcd.service cdsprpcd.service; do
-    install -m 0644 "$STAGE_DIR/fv01/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
+for unit in fv01-network-loader.service fv01-status-led.service \
+            fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service \
+            fv01-renesas-usb3.service fv01-fan-key-toggle.service fv01-bt-ready.service \
+            fv01-dtoverlay.service adsprpcd.service cdsprpcd.service; do
+    install -m 0644 "$BOARD_DIR/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
 done
 
 cat > "$TARGET_ROOT/etc/systemd/system/fv01-firstboot-setcaps.service" << 'EOF'
@@ -310,7 +361,7 @@ WantedBy=multi-user.target
 EOF
 
 # Override Ubuntu adbd.service so fv01-usb-gadget-setup.service owns ConfigFS g1 (NCM + ADB)
-# instead of adbd-usb-gadget overwriting g1 with ADB-only descriptors/serial.
+# and interactive `adb shell` + `adb reboot bootloader` work natively via qcom-fv-adbd-shell.so.
 rm -rf "$TARGET_ROOT/etc/systemd/system/adbd.service.d"
 ADBD_BIN="/usr/lib/android-sdk/platform-tools/adbd"
 if [ ! -x "$TARGET_ROOT$ADBD_BIN" ]; then
@@ -325,6 +376,7 @@ ConditionPathExists=/dev/usb-ffs/adb
 
 [Service]
 Type=notify
+Environment="LD_PRELOAD=/usr/local/lib/qcom-fv-adbd-shell.so"
 ExecStart=${ADBD_BIN}
 Restart=always
 RestartSec=2
@@ -358,49 +410,11 @@ EOF
 if [ -f "$TARGET_ROOT/etc/dconf/profile/ibus" ] && ! grep -qx "system-db:local" "$TARGET_ROOT/etc/dconf/profile/ibus"; then
     echo "system-db:local" >> "$TARGET_ROOT/etc/dconf/profile/ibus"
 fi
-cat > "$TARGET_ROOT/usr/share/glib-2.0/schemas/99-fv01-power.gschema.override" << 'EOF'
-[org.gnome.settings-daemon.plugins.power]
-sleep-inactive-ac-type='nothing'
-sleep-inactive-battery-type='nothing'
-power-button-action='nothing'
-
-[org.gnome.desktop.session]
-idle-delay=0
-
-[org.gnome.desktop.screensaver]
-lock-enabled=false
-
-[com.ubuntu.update-notifier]
-no-show-notifications=true
-regular-auto-launch-interval=36500
-hide-reboot-notification=true
-show-livepatch-status-icon=false
-
-[com.ubuntu.update-manager]
-check-dist-upgrades=false
-EOF
+install -m 0644 "$OVERLAY_DIR/dconf/99-qcom-fv-power.gschema.override" \
+    "$TARGET_ROOT/usr/share/glib-2.0/schemas/99-qcom-fv-power.gschema.override"
 chroot "$TARGET_ROOT" glib-compile-schemas --strict /usr/share/glib-2.0/schemas
-cat > "$TARGET_ROOT/etc/dconf/db/local.d/00-fv01-power" << 'EOF'
-[org/gnome/settings-daemon/plugins/power]
-sleep-inactive-ac-type='nothing'
-sleep-inactive-battery-type='nothing'
-power-button-action='nothing'
-
-[org/gnome/desktop/session]
-idle-delay=uint32 0
-
-[org/gnome/desktop/screensaver]
-lock-enabled=false
-
-[com/ubuntu/update-notifier]
-no-show-notifications=true
-regular-auto-launch-interval=int32 36500
-hide-reboot-notification=true
-show-livepatch-status-icon=false
-
-[apps/update-manager]
-check-dist-upgrades=false
-EOF
+install -m 0644 "$OVERLAY_DIR/dconf/00-qcom-fv-power" \
+    "$TARGET_ROOT/etc/dconf/db/local.d/00-qcom-fv-power"
 chroot "$TARGET_ROOT" dconf update
 
 # Disable background automatic APT/OS updates while keeping manual apt update/upgrade intact
@@ -415,8 +429,8 @@ APT::Periodic::Download-Upgradeable-Packages "0";
 APT::Periodic::AutocleanInterval "0";
 APT::Periodic::Unattended-Upgrade "0";
 EOF
-install -m 0644 "$STAGE_DIR/fv01/apt/99-fv01-no-auto-updates" \
-    "$TARGET_ROOT/etc/apt/apt.conf.d/99-fv01-no-auto-updates"
+install -m 0644 "$OVERLAY_DIR/apt/99-qcom-fv-no-auto-updates" \
+    "$TARGET_ROOT/etc/apt/apt.conf.d/99-qcom-fv-no-auto-updates"
 if [ -f "$TARGET_ROOT/etc/update-manager/release-upgrades" ]; then
     sed -i 's/^Prompt=.*/Prompt=never/' "$TARGET_ROOT/etc/update-manager/release-upgrades"
 fi
@@ -429,14 +443,14 @@ echo "ENABLED=0" > "$TARGET_ROOT/etc/default/motd-news"
 # Install dedicated FV01 ALSA UCM2 profile (WCD9385 3.5mm Headphones/Headset + VA DMIC)
 install -d "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01" \
            "$TARGET_ROOT/usr/share/alsa/ucm2/conf.d/sm8250"
-install -m 0644 "$STAGE_DIR/fv01/ucm2/Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
+install -m 0644 "$BOARD_DIR/ucm2/Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
     "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf"
-install -m 0644 "$STAGE_DIR/fv01/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf" \
+install -m 0644 "$BOARD_DIR/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf" \
     "$TARGET_ROOT/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf"
 ln -snf "../../Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
     "$TARGET_ROOT/usr/share/alsa/ucm2/conf.d/sm8250/QCS6490-FV01.conf"
 
-echo "[8/8] Enabling systemd services & graphical.target..."
+echo "[8/8] Enabling systemd services & on-demand desktop target (multi-user.target)..."
 mkdir -p "$TARGET_ROOT/var/lib/systemd/timesync"
 touch "$TARGET_ROOT/var/lib/systemd/timesync/clock"
 chroot "$TARGET_ROOT" chown -R systemd-timesync:systemd-timesync /var/lib/systemd/timesync 2>/dev/null || true
@@ -457,16 +471,20 @@ chroot "$TARGET_ROOT" systemctl enable \
     systemd-timesyncd.service \
     systemd-resolved.service \
     bluetooth.service \
+    fv01-bt-ready.service \
+    fv01-dtoverlay.service \
     fv01-network-loader.service \
     fv01-status-led.service \
-    fv01-display-ondemand.service \
+    qcom-fv-display-ondemand.service \
     fv01-usb-gadget-setup.service \
     adbd.service \
     fv01-usb-gadget-watch.service \
     fv01-usb-ncm-dhcp.service \
     fv01-renesas-usb3.service \
     fv01-fan-key-toggle.service \
-    fv01-firstboot-setcaps.service
+    fv01-firstboot-setcaps.service \
+    adsprpcd.service \
+    cdsprpcd.service
 
 chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
 chroot "$TARGET_ROOT" systemctl disable \

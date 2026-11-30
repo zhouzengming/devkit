@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Reboot cleanly into Qualcomm ABL / U-Boot Fastboot mode via Linux reboot-mode driver
+set -eu
+
+sync
+exec systemctl --no-block --reboot-argument=bootloader reboot

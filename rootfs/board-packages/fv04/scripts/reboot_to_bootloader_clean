@@ -1,7 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
-# Reboot FV04 cleanly into Qualcomm ABL Fastboot mode via PMK8550 SDAM + warm-reset
-set -eu
-
-sync
-exec systemctl --no-block --reboot-argument=bootloader reboot

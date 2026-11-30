@@ -59,7 +59,7 @@ PBL (Boot ROM)
    make ARCH=arm64 O=out/fv04 -j$(nproc) Image dtbs modules
    ```
 2. **在原厂根文件系统上安装双内核兼容支持包**：
-   将 `modules_install` 产物、`firmware/staging/fv04/` 固件与 `rootfs/board-packages/fv04/` 上传至板端 `/var/tmp/devkit-work/fv04-staging/`，执行：
+   将 `modules_install` 产物、`firmware/staging/fv04/` 固件、`rootfs/common/overlay-base/` 与 `rootfs/board-packages/fv04/` 上传至板端 `/var/tmp/devkit-work/fv04-staging/`（对应子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`），执行：
    ```bash
    sudo STAGE_BASE=/var/tmp/devkit-work/fv04-staging \
         sh /var/tmp/devkit-work/fv04-staging/board-package/scripts/install-fv04-mainline-support.sh --install
