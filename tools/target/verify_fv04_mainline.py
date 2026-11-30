@@ -45,7 +45,7 @@ record("0.3 Zero deferred devices & 3f40000.ipa sync_state cleared",
        deferred == "" and len(ipa_pending) == 0,
        f"deferred={repr(deferred)}, ipa_refs={len(ipa_pending)}")
 
-# 1A. NPU: FastRPC + QNN HTP v73 + GPT-SoVITS (npu-inference)
+# 1A. NPU: FastRPC + QNN HTP v73
 _, cdsp_st, _ = run(["systemctl", "is-active", "cdsprpcd.service"])
 _, adsp_st, _ = run(["systemctl", "is-active", "adsprpcd.service"])
 record("1A.1 Mainline cdsprpcd & adsprpcd active",
@@ -77,63 +77,6 @@ for tmod in ("libcalculator.so", "libmultithreading.so"):
         u_ok = False
     u_details.append(f"{tmod}:{'PASS' if rc_u == 0 else 'FAIL'}")
 record("1A.2b CDSP FastRPC unsigned PD (calculator + multithreading)", u_ok, ", ".join(u_details))
-
-# Check / start npu-inference.service and wait for /health == ok
-run(["systemctl", "start", "npu-inference.service"], timeout=15)
-gsv_ok = False
-health_data = {}
-for _ in range(45):
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8456/health", timeout=3) as resp:
-            health_data = json.loads(resp.read().decode("utf-8"))
-            if health_data.get("status") == "ok":
-                gsv_ok = True
-                break
-    except Exception:
-        pass
-    time.sleep(2)
-
-# Parse optional --api-key from npu-inference.service if any
-svc_unit = open("/etc/systemd/system/npu-inference.service").read() if os.path.exists("/etc/systemd/system/npu-inference.service") else ""
-m_key = re.search(r"--api-key\s+(\S+)", svc_unit)
-api_key = m_key.group(1) if m_key else None
-
-if gsv_ok:
-    # Verify serve_tts.py process maps mainline libcdsprpc.so & holds /dev/fastrpc-cdsp
-    _, pid_s, _ = run(["systemctl", "show", "-p", "MainPID", "--value", "npu-inference.service"])
-    maps_txt = open(f"/proc/{pid_s}/maps", errors="replace").read() if pid_s.isdigit() and int(pid_s) > 0 else ""
-    fds = [os.readlink(p) for p in glob.glob(f"/proc/{pid_s}/fd/*") if os.path.exists(p)] if pid_s.isdigit() else []
-    uses_mainline_rpc = "/opt/fv04-mainline/fastrpc/lib/libcdsprpc" in maps_txt
-    holds_cdsp_dev = any("fastrpc-cdsp" in x for x in fds)
-
-    req_body = json.dumps({
-        "model": "gpt-sovits",
-        "input": "你好，高通八五五零主线内核神经网络加速验证通过。",
-        "voice": (health_data.get("voices") or ["default-voice"])[0],
-        "response_format": "wav"
-    }).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    t0 = time.time()
-    req = urllib.request.Request("http://127.0.0.1:8456/v1/audio/speech", data=req_body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        wav_raw = resp.read()
-    synth_s = time.time() - t0
-    with wave.open(io.BytesIO(wav_raw), "rb") as wf:
-        sr = wf.getframerate()
-        nframes = wf.getnframes()
-        pcm = wf.readframes(nframes)
-    samples = struct.unpack(f"<{len(pcm)//2}h", pcm)
-    rms = math.sqrt(sum(s * s for s in samples) / max(1, len(samples)))
-    dur_s = nframes / float(sr)
-    record("1A.3 QNN HTP v73 GPT-SoVITS 6-model live TTS synthesis",
-           uses_mainline_rpc and holds_cdsp_dev and dur_s > 1.0 and rms > 200.0,
-           f"pid={pid_s}, mainline_libcdsprpc={uses_mainline_rpc}, fastrpc_cdsp_fd={holds_cdsp_dev}, "
-           f"sr={sr}Hz, dur={dur_s:.2f}s, rms={rms:.1f}, latency={synth_s:.2f}s")
-else:
-    _, jlog, _ = run(["journalctl", "-u", "npu-inference.service", "-n", "25", "--no-pager"])
-    record("1A.3 QNN HTP v73 GPT-SoVITS 6-model live TTS synthesis", False, f"health={health_data} log={jlog[-400:]}")
 
 # 1B. GPU Adreno 740 (Mesa 24.3.4 Freedreno FD740 GLES 3.2 + Turnip Vulkan 1.3)
 rc_gles, out_gles, err_gles = run(["/opt/fv04-mainline/bin/fv04-gpu-env", "/opt/fv04-mainline/bin/gpu_gles31_check"], timeout=30)

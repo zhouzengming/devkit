@@ -1,0 +1,134 @@
+# FV01 (`QCS6490`) 系统构建、引导切换与使用指南
+
+本指南说明如何在 **FV01 (`A6490PF1` / `A6490BF1`，Qualcomm `QCS6490`)** 开发板上完成原厂备份、主线 Linux 内核临时引导、开源 EL2 引导链（`TF-A + OP-TEE + U-Boot 2026.10`）切换、Ubuntu 26.04 LTS 系统部署以及日常外设操作。
+
+---
+
+## 1. 硬件接口与基础参数速查
+
+| 项目 | 参数与设备节点 | 使用注意事项 |
+| :--- | :--- | :--- |
+| **处理器与内存** | `QCS6490`（`4×Cortex-A55 + 4×Cortex-A78`），8 GiB LPDDR4X/5 | 主线设备树源码：`arch/arm64/boot/dts/qcom/qcs6490-fv01.dts` |
+| **调试串口** | `qupv3_1` SE5 `uart@994000`（`ttyMSM0`，`115200 8N1`） | 内核早期串口参数：`earlycon=qcom_geni,0x994000 console=ttyMSM0,115200n8` |
+| **主存储 (UFS)** | 128 GB UFS（6 个逻辑单元 `sda..sdf`，根分区通常为 `/dev/sda9`） | 不同启动次序下块设备名可能变化，内核 `root=` 参数应优先使用 `PARTUUID=` |
+| **扩展存储** | M.2 Key-M NVMe（`PCIe1` 下游）+ microSD 卡槽（`mmc@8804000`，低有效卡检测 `GPIO91`） | NVMe 供电与复位由内核 `fv01_m2_pwr` 驱动管理 |
+| **千兆交换网口** | `PCIe1` `TC956x` 主控 (`eth0`) + `QCA8337` DSA 交换口 | 面板网口 `8`（WAN）对应 `swp1`，`9` 对应 `swp2`，`10` 对应 `swp4`，`11` 对应 `swp5`（`swp3` 未引出物理接口） |
+| **无线连接** | `PCIe0` `WCN6855`（Wi-Fi 6E，`ath11k_pci`）+ 蓝牙 `hci0`（高速 UART） | 需在 `/lib/firmware/ath11k/WCN6855/hw2.1/` 与 `/lib/firmware/qca/` 放置对应固件 |
+| **音视频接口** | HDMI-OUT（`DSI-0` -> `LT9611` `1-0039`）、HDMI-IN（`LT6911C` `1-002b`）、3.5mm 耳机孔（`WCD938x`） | 桌面服务支持按 HDMI 热插拔自动启停，无显示器连接时不占用图形内存 |
+| **原厂启动格式** | Android Legacy Boot `v0`（`gzip Image + appended DTB`） | 原厂 `abl_a` 仅读取前 512 字节 `cmdline`，且解压后内核上限约 45.5 MiB |
+
+---
+
+## 2. 前置准备：备份原厂分区与准备固件
+
+在对开发板执行任何配置修改前，先在运行原厂系统的开发板上通过 SSH 完成全盘 GPT 与关键固件分区的只读备份：
+
+```powershell
+.\.venv\Scripts\python.exe tools\audit\backup_board.py `
+  --board fv01 `
+  --host <fv01-ip> `
+  --user <ssh-user> `
+  --out-dir resources/fv01/recovery/device-backup
+```
+
+随后按 [`../modules/firmware.md`](../modules/firmware.md) 提取板载 GPU、ADSP、CDSP、Venus 视频编解码、WCN6855 与 Renesas USB 3.0 固件，备好待安装至目标根分区 `/lib/firmware/`。
+
+---
+
+## 3. 方式一：不刷写分区的内存临时引导（原厂 ABL 模式）
+
+若希望在不改动任何板载分区的前提下测试自编译的主线 Linux 内核：
+
+1. **编译主线内核与设备树**（详见 [`../modules/kernel.md`](../modules/kernel.md)）：
+   ```bash
+   cd kernel/linux
+   make ARCH=arm64 O=out/fv01 qcom_fv_defconfig fv01.config
+   make ARCH=arm64 O=out/fv01 -j$(nproc) Image dtbs modules
+   ```
+2. **封装 Legacy `v0` 启动镜像**（脚本会自动检查 512 字节 `cmdline` 长度并隔离原厂 `dtbo_a` 符号）：
+   ```powershell
+   .\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py `
+     --board fv01 `
+     --kernel kernel/linux/out/fv01/arch/arm64/boot/Image `
+     --dtb kernel/linux/out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01.dtb `
+     --cmdline "earlycon=qcom_geni,0x994000 console=ttyMSM0,115200n8 root=PARTUUID=<rootfs-partuuid> rootwait rw" `
+     --output scratch/fv01/images/boot-fv01-test.img
+   ```
+3. **切入 Fastboot 并从内存启动**：
+   ```bash
+   # 在板端有序切入 Bootloader（勿直接使用原厂 /sbin/reboot 包装脚本，该脚本会丢弃 bootloader 参数）
+   sudo systemctl --no-block reboot bootloader
+   ```
+   待宿主机识别到 `fastboot` 设备（`18D1:D00D`）后执行：
+   ```powershell
+   fastboot boot scratch/fv01/images/boot-fv01-test.img
+   ```
+   断电或普通重启后，设备会自动回到原有系统。
+
+---
+
+## 4. 方式二：切换至开源 EL2 引导链（`TF-A + OP-TEE + U-Boot 2026.10`）
+
+FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 **TF-A (`BL2`/`BL31`) + OP-TEE (`BL32` PAS) + U-Boot `2026.10` (`BL33`)**，使 Linux 原生运行在 **ARM64 EL2 (`VHE`)** 模式并启用 `/dev/kvm` 硬件虚拟化，同时直接从 UFS 根分区读取 `/boot/extlinux/extlinux.conf`（不再受原厂 Legacy `v0` 镜像大小与 512 字节 `cmdline` 限制）。
+
+### 4.1 所需补丁与配置文件
+
+配套补丁与设备树位于 [`../../uefi/u-boot/fv01/`](../../uefi/u-boot/fv01/)，启动菜单模板位于 [`../../uefi/esp-grub/fv01/extlinux.conf`](../../uefi/esp-grub/fv01/extlinux.conf)：
+- `patches/tfa-kodiak-fv01-disable-eud.patch`：Trusted Firmware-A `kodiak` 平台适配补丁；
+- `patches/optee-kodiak-lpass-fv01-usb_eud.patch`：OP-TEE OS 高通 PAS 远端处理器认证与外设权限补丁；
+- `patches/uboot-fv01-el2-smmu-fastboot.patch`、`dts/qcs6490-fv01.dts`、`configs/uboot-fv01-extra.cfg`：U-Boot `2026.10` EL2 SMMU、UFS 与 Type-C Fastboot 支持；
+- `extlinux.conf`：放置于板端根分区 `/boot/extlinux/extlinux.conf` 的引导菜单。
+
+### 4.2 根分区预置与无损分区表调整要点
+
+1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-fv01`、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-fv01/` 已安装完毕。
+2. **原地调整末尾空闲分区（不搬移已有数据分区）**：
+   - 在 `LUN 1`（`/dev/sdb`）将 `xbl_config_a` 向后利用空闲的 `last_parti` 扩容至 `512 KiB`，以容纳支持 EL2/KVM 的 `xbl_config_kvm.elf`；
+   - 在 `LUN 4`（`/dev/sde`）保持前 68 个分区扇区不变，仅从末尾空闲 `last_parti` 切分出 `uefi_a`（`5 MiB`，存放合成签名的 `fip.elf`）、`xbl_ramdump_a`（`2 MiB`）与备用 `uefi_b`（`5 MiB`）；
+   - 全程不触碰 `LUN 0`（根分区）、`LUN 2`（原厂 `xbl_b` 备份槽）、`LUN 3`（`cdt`/`ddr`）与 `LUN 5`（射频校准分区）。
+3. **写入与回读校验**：将 `QCS6490` 开源引导配套底层加载器、`bl2.mbn`（写入 `tz_a`）及 `fip.elf`（写入 `uefi_a`）刷入 `_a` 槽位后，务必对每个分区执行 `dd iflag=direct` SHA-256 回读比对，全部一致后再执行重启。
+4. **回退方法**：若需回退至原厂引导链，可通过 Fastboot 或 9008 模式将步骤 2 备份的 `LUN 1` 与 `LUN 4` 原始 `_a` 分区镜像写回即可恢复。
+
+> 仓库中另保留了一份面向标准 EDK2 UEFI + **ACPI 6.4** 引导路线的离线设计草案（**待实现，尚未在 FV01 实机开发验证**），详见 [`project-mu-uefi-guide.md`](project-mu-uefi-guide.md)。
+
+---
+
+## 5. 部署 Ubuntu 26.04 LTS 根文件系统
+
+可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `provision_fv01_ubuntu2604_chroot.sh` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。
+
+---
+
+## 6. 日常功能使用与常见问题排障
+
+### 6.1 单线重启进入 Fastboot 或 9008 EDL 模式
+
+```bash
+# 重启进入 U-Boot / ABL Fastboot 模式（USB VID:PID = 18D1:D00D）
+sudo systemctl reboot bootloader
+
+# 免拆机短接重启进入高通 9008 Emergency Download 模式（USB VID:PID = 05C6:9008）
+sudo systemctl --reboot-argument=edl reboot
+```
+
+### 6.2 启用 40-Pin 排针扩展功能（DTBO 叠加层）
+
+主线内核编译会同步产出扩展排针 `.dtbo` 叠加包（如 SPI、CAN、UART、I2S 等），将其放入板端 `/boot/overlays/` 后，在 `/boot/extlinux/extlinux.conf` 对应启动项中增加 `FDTOVERLAYS` 行即可在下次启动生效：
+
+```text
+FDTOVERLAYS /boot/overlays/fv01-can-mcp2517fd.dtbo
+```
+
+### 6.3 散热风扇与状态指示灯控制
+
+- **风扇控制**：内核 `fv01-fan` 驱动已绑定 `cpu-thermal` 自动温控；如需手动查看或调整挡位，可通过 `/sys/bus/platform/drivers/fv01-fan/` 下的 `hwmon` 接口读写。
+- **RGB 状态灯**：位于 `/sys/class/leds/` 下（由 PM8350C LPG 驱动），板级服务默认在系统启动完成后点亮低亮度绿色常亮指示灯，关机时自动熄灭。
+
+### 6.4 常见问题排查
+
+1. **执行 `fastboot` 时设备管理器出现 `05C6:9501` 而非 `18D1:D00D`**：
+   - 说明原厂 Bootloader 的 DWC3 USB 端点 0 因非有序热复位停留在异常状态；切勿反复写入 `soft_connect=disconnect`，直接对开发板执行一次**完整断电重上电**即可恢复正常枚举。
+2. **拔掉 HDMI 显示器后希望确认桌面内存占用**：
+   - `fv01-display-ondemand` `udev` 规则会在检测到无显示输出连接时保持 `multi-user.target`（不启动 `gdm3`），插入 HDMI 显示器后自动拉起图形登录界面。
+3. **浏览器硬件视频解码**：
+   - 安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）并确认 `/dev/video-dec0` 符号链接存在，浏览器即可调用 `qcom-venus` V4L2 状态机接口硬解 H.264 / HEVC 视频。

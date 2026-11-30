@@ -31,8 +31,8 @@ uefi:
   framebuffer_base: 0xE1000000
   framebuffer_mode: 1920x1080x32
 connection_defaults:
-  fastboot_serial: "fv01-dev"
+  fastboot_serial: ""          # Set device serial when multiple boards are attached
   fastboot_usb_vid_pid: "18D1:D00D"
-  uart_port: COM6
+  uart_port: ""                # e.g. COM6 on Windows or /dev/ttyUSB0 on Linux
   uart_baud: 115200
   lan_hostname: fv01.local

@@ -7,7 +7,7 @@ import re
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OUT = ROOT / "diagnostics" / "firmware-analysis"
+OUT = ROOT / "scratch" / "fv01" / "firmware-analysis"
 OUT.mkdir(parents=True, exist_ok=True)
 all_archives = []
 pattern = re.compile(r"(^|/)([^/]*(?:boot|dtbo|dtb|kernel|source|src|defconfig|config\.gz|rawprogram|patch[0-9]|firehose|readme|manifest|vmlinux|Image|vendor_dlkm|modules|firmware)[^/]*$)|\.(?:ko|dts|dtsi|dtb|dtbo)$", re.I)

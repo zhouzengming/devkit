@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[2]
 SOURCE=ROOT/"kernel-work/linux-6.18.60/arch/arm64/boot/dts/qcom"
 OUT=ROOT/"kernel-work/fv01-port/dts"
 OUT.mkdir(parents=True,exist_ok=True)
-live=json.loads((ROOT/"diagnostics/firmware-analysis/live/running.nodes.json").read_text())
+live=json.loads((ROOT/"scratch/fv01/firmware-analysis/live/running.nodes.json").read_text())
 
 
 def block(text,marker):

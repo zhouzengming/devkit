@@ -9,9 +9,9 @@ from pathlib import Path
 import re
 
 ROOT=Path(__file__).resolve().parents[2]
-OUT=ROOT/"diagnostics/firmware-analysis/port-audit"
+OUT=ROOT/"scratch/fv01/firmware-analysis/port-audit"
 OUT.mkdir(parents=True,exist_ok=True)
-nodes=json.loads((ROOT/"diagnostics/firmware-analysis/live/running.nodes.json").read_text())
+nodes=json.loads((ROOT/"scratch/fv01/firmware-analysis/live/running.nodes.json").read_text())
 runtime_file=OUT/"runtime-port-baseline.json"
 runtime=json.loads(runtime_file.read_text()) if runtime_file.exists() else {}
 bindings=defaultdict(list)

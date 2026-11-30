@@ -14,7 +14,7 @@ import zipfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OUT = ROOT / "diagnostics" / "firmware-analysis"
+OUT = ROOT / "scratch" / "fv01" / "firmware-analysis"
 MAGIC = b"\xd0\x0d\xfe\xed"
 
 

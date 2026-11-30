@@ -393,7 +393,7 @@ tar -cf - \
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--host", default="192.168.1.157", help="FV04 SSH host")
+    ap.add_argument("--host", default="172.16.42.1", help="FV04 SSH host")
     ap.add_argument("--user", default="root", help="FV04 SSH user")
     ap.add_argument("--ssh-key", default=None, help="Optional SSH private key path")
     args = ap.parse_args()

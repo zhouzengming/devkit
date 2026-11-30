@@ -138,7 +138,7 @@ def main() -> int:
     ap.add_argument(
         "--live-dts",
         type=Path,
-        default=REPO_ROOT / "diagnostics" / "fv04" / "baseline" / "factory-live-fdt.dts",
+        default=REPO_ROOT / "resources" / "fv04" / "baseline-dumps" / "factory-live-fdt.dts",
     )
     ap.add_argument(
         "--symbol-map",

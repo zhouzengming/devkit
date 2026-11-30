@@ -1,31 +1,31 @@
 # AGENTS.md — DevKit 工作区规范与存放准则
 
-本文件定义 AI Agent 在 `DevKit` 工作区开展 `fv01`（QCS6490）与 `fv04`（QCS8550）开发、调试与文档整理时必须遵守的**目录存放逻辑、架构约束、实机安全红线与环境规程**。工作区提示词规则文件仅保留本 `AGENTS.md`（请勿新建重复的 `AGENT.md` 或 `CLAUDE.md`）。
+本文件定义 AI Agent 在 `DevKit` 工作区开展 `fv01`（QCS6490）与 `fv04`（QCS8550）开发、调试与文档维护时必须遵守的**目录存放逻辑、架构约束、实机安全红线与环境规程**。工作区提示词规则文件仅保留本 `AGENTS.md`（请勿新建重复的 `AGENT.md` 或 `CLAUDE.md`）。
 
 ---
 
 ## 1. 目录存放逻辑与文件路由表
 
-任何新建、提取或生成的文件，必须严格按以下职责归位，**严禁在工作区根目录散落脚本、日志或镜像**：
+任何新建、提取或生成的文件，必须严格按以下职责归位，**严禁在工作区根目录散落脚本、日志或镜像，严禁在各源码子目录散落 `.md` 文档，严禁将过程研发报告或调试日志提交进 Git 仓库**：
 
 | 目录 | 准入内容（放什么） | 禁入红线（严禁放什么） | Git 策略 |
 | :--- | :--- | :--- | :---: |
-| `boards/` | `<board>.yaml` 板级连接与打包参数；`docs/<board>/` 跨阶段架构总结与移植指南 | 临时调试记录、源码、二进制文件 | 追踪 |
-| `kernel/` | `linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img` | 顶层忽略子仓工作树 |
-| `firmware/` | `scripts/`（固件提取、`pil-squasher`、`board-2.bin` 与 DXE 修补脚本）、`topology-src/`、`manifests/`（SHA-256 清单）；加工产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪脚本与清单，忽略 `staging/` |
-| `uefi/` | `Platforms/AidLux/{AidLuxCommonPkg,Fv01Pkg,Fv04Pkg}` 源码与 ACPI ASL；`esp-grub/` 菜单模板；`scripts/` 构建辅助脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制（应由 `firmware/staging/` 提供）、成品 `.img` | 追踪源码与配置 |
+| `docs/` | **全仓唯一文档中心**：`hardware-reference.md` 硬件参考手册、`{fv01,fv04}/` 板级使用指南、`modules/` 各工程模块构建与工具指南（根目录仅保留入口 `README.md` 与本 `AGENTS.md`） | 过程验收报告、阶段状态流水账、调试日志、源码或二进制文件 | 追踪 |
+| `boards/` | `<board>.yaml` 板级连接与镜像打包参数配置 | Markdown 文档、源码、二进制文件 | 追踪 |
+| `kernel/` | `linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树）；`.gitkeep` 占位 | 闭源固件二进制、宿主机打包脚本、临时 `.img`、散落文档 | 顶层忽略子仓工作树 |
+| `firmware/` | `scripts/`（固件提取、`pil-squasher`、`board-2.bin` 与音频拓扑生成脚本）、`manifests/`（SHA-256 清单）；加工产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪脚本与清单，忽略 `staging/` |
+| `uefi/` | `u-boot/<board>/` 开源 U-Boot 补丁与配置；`Platforms/AidLux/Fv01Pkg` Project Mu UEFI 离线草案源码与 ACPI ASL（待实机实现验证）；`esp-grub/` 菜单模板；`scripts/` 构建辅助脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制（应由 `firmware/staging/` 提供）、成品 `.img` | 追踪源码与配置 |
 | `rootfs/` | `common/`（Ubuntu ARM64 镜像构建流、`fastrpc-public` 等开源用户态构建脚本/补丁）；`board-packages/<board>/`（`systemd`、`udev`、sysctl 等板级运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪脚本、补丁与配置 |
-| `tools/` | 跨板可复用的定型宿主机工具：`bootimg/` 封装器、`audit/` 逆向审计、`target/` 串口与硬件冒烟测试（须通过参数或 `boards/*.yaml` 解耦板型，禁止硬编码单板路径/序列号） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
-| `release/<board>/` | 经实机验证通过的里程碑**黄金镜像**（`boot.img`、`vendor_boot.img`、`uefi.img`、`*.deb`、ESP 成品）及配套 `SHA256SUMS.txt` | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 仅追踪 `SHA256SUMS.txt` 与说明，忽略二进制 |
+| `tools/` | 跨板可复用的定型宿主机工具：`bootimg/` 封装器、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型，禁止硬编码单板路径/序列号） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
+| `release/<board>/` | 本地归档已验证的黄金二进制镜像（`boot.img`、`*.mbn`、`*.deb`）及校验清单（如需对外分发走 GitHub Releases） | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 全量忽略 |
 | `resources/` | `shared/` 公共源码包与文档；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 全量忽略 |
-| `diagnostics/<board>/` | `baseline/`（原厂 FDT、分区/硬件基线 JSON/MD）、`reports/`（里程碑 `VERIFICATION_REPORT.md`）、`logs/`（验收通过的关键 `dmesg` 等精简文本日志） | **严禁存放任何 `.img` / `.dtb` / `.ko` / `.binlog` 大文件**，严禁在此留存未合入主工程域的孤本源码 | 追踪纯文本与 JSON |
-| `scratch/<board>/` | **一切日常临时产物**：`probes/`（一次性探测小程序/脚本）、`logs/`（后台串口原始流日志）、`images/`（二分试错候选 `.img`/`.dtb`/`.ko`） | 不可再生的唯一源码或备份（调通后必须立即迁出晋升） | 全量忽略（随时可清空） |
+| `scratch/` | **一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告草稿） | 不可再生的唯一正式源码或救砖备份（功能定型后必须立即将代码与使用说明提炼合入主工程域与 `docs/`） | 全量忽略（不入仓） |
 
-### 文件流转四步闭环
-1. **排障期**：所有临时代码、实时串口流日志、二分试错镜像一律写入 `scratch/<board>/`。
-2. **收敛期**：验证通过后，立即将驱动/DTS/配置合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`；通用脚本脱敏后晋升至 `tools/`。
-3. **归档期**：黄金镜像拷入 `release/<board>/` 并更新 `SHA256SUMS.txt`；精简验收报告写入 `diagnostics/<board>/reports/`。
-4. **清理期**：子任务收尾后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
+### 文档编写与文件流转四步闭环
+1. **仓库文档定位**：除根目录 `README.md` 与 `AGENTS.md` 外，全仓所有 Markdown 文档统一维护在 `docs/` 下，一律采用**平实清晰的「使用指南 / 参考手册」形式**（`README.md` 简要介绍并通过链接跳转 `docs/` 独立子指南）；过程性的阶段状态汇报与测试验收报告一律放入 `scratch/reports/`，不进入版本库。
+2. **排障期**：所有临时代码、实时串口流日志、二分试错镜像与测试报告一律写入 `scratch/`。
+3. **收敛期**：验证通过后，立即将驱动/DTS/配置合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`，通用脚本脱敏后晋升至 `tools/`，并将新增功能的操作用法同步更新至 `docs/` 对应指南。
+4. **清理期**：黄金镜像拷入 `release/<board>/` 并更新 `SHA256SUMS.txt` 后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
 
 ---
 
@@ -48,7 +48,7 @@
 2. **持久化改造前置备份与免 9008 原则**：
    - 在首次对任一开发板执行底层持久化变更前，必须核实 `resources/<board>/recovery/` 已存在该设备完整的 GPT 与关键分区原始备份，并先给出含完整回退路径的分步计划；方案设计应具备软件自愈/回退能力，避免依赖手动短接进入 9008 模式。
 3. **跨板隔离核验**：
-   - 执行 `fastboot`、`adb`、SSH 或串口指令前，先核对 `boards/<board>.yaml` 中的设备序列号、端口与镜像格式（FV01 为 Legacy `v0`，FV04 为 GKI `v4 + vendor_boot`），严禁跨板混用镜像或 Firehose programmer。
+   - 执行 `fastboot`、`adb`、SSH 或串口指令前，先核对 `boards/<board>.yaml` 中的设备序列号、端口与镜像格式（FV01 原厂为 Legacy `v0`，FV04 原厂 Ubuntu 为 Boot `v2`、Android 为 GKI `v4 + vendor_boot`），严禁跨板混用镜像或 Firehose programmer。
 4. **调试通道与测试效率**：
    - 开发板系统在线时，优先使用 **SSH 或 ADB** 进行交互、传输和长耗时编译；**串口**主要用于 Bootloader 交互、崩溃现场与早期启动捕获。
    - 后台监控串口时，将原始流静默写入 `scratch/<board>/logs/`，不要持续刷屏终端占用宿主机资源。
@@ -58,7 +58,7 @@
 
 ## 4. 构建环境与 Git 卫生
 
-- **编译环境优先级**：开发板在线时优先在板端原生 `aarch64` 环境编译依赖与测试程序；板端不便或编译 UEFI 时，使用宿主机 WSL2 内的独立隔离目录（如 `/var/tmp/devkit-work/`）与独立 Python `venv`，严禁修改 WSL 全局系统环境，构建完产物回拷后立即清理 `Build/` 等大型中间目录。
+- **编译环境优先级**：开发板在线时优先在板端原生 `aarch64` 环境编译依赖与测试程序；板端不便或编译 UEFI 时，使用宿主机独立隔离的 WSL2 工作目录（如 `/var/tmp/devkit-work/`）与独立 Python `venv`，严禁修改 WSL 全局系统环境，构建完产物回拷后立即清理 `Build/` 等大型中间目录。
 - **宿主机 Python 隔离**：Windows 侧所有脚本一律使用 `.\.venv\Scripts\python.exe` 执行，新增依赖同步更新至 `requirements.txt`，严禁污染宿主机全局 Python。
 - **命令超时保护与进度监控**：所有外部网络、解包、跨机传输与构建命令必须显式配置硬超时（如 PowerShell `WaitForExit(<ms>)` 或 Linux `timeout <sec>s`），严禁无超时阻塞；当命令转入后台任务运行时，必须同步配合 `schedule` 定时器（绑定 `TimerCondition`）主动巡检进度，避免长时间静默干等。
 - **换行符规范**：顶层与子项目 Git 仓库保持 `core.autocrlf=false`，确保同步至开发板或 WSL 的 `.sh`、`.patch`、`.dts`、`grub.cfg` 严格维持 `LF` 换行。

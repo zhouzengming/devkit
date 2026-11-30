@@ -6,7 +6,7 @@ import subprocess
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-OUT = ROOT / "diagnostics" / "firmware-analysis" / "accelerator-tests"
+OUT = ROOT / "scratch" / "fv01" / "logs" / "accelerator-tests"
 ADB = r"C:\Dev\platform-tools\adb.exe"
 SERIAL = "fv01-dev"
 

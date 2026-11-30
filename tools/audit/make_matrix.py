@@ -1,5 +1,5 @@
 import json, pathlib, re, hashlib, struct
-root=pathlib.Path('diagnostics/firmware-analysis')
+root=pathlib.Path('scratch/fv01/firmware-analysis')
 labels=['FV01_V02.07b01_debug','aidlux_docs_aibox-6490_FV01_SDK_V01.11b01_debug-20240411','T01_LE_V01.02b01_debug','aidlux_docs_aibox-6490_T01_LA_V01.12b01_20260122_user','FV01_A13_V01.10b01_2024070511_user']
 out=[]
 for lab in labels:

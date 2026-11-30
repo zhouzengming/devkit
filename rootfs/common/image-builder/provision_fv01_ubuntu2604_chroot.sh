@@ -9,7 +9,10 @@ umask 0022
 TARGET_ROOT="${TARGET_ROOT:-/mnt/nvme2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv01-rootfs-stage}"
 ROOT_UUID="${ROOT_UUID:-b9d1d9d9-51eb-4672-97ae-ec84ffcada54}"
-SWAP_SPEC="${SWAP_SPEC:-LABEL=fv01-optane}"
+SWAP_SPEC="${SWAP_SPEC:-none}"
+DEFAULT_USER="${DEFAULT_USER:-ubuntu}"
+DEFAULT_PASS="${DEFAULT_PASS:-password}"
+MIGRATE_WIFI="${MIGRATE_WIFI:-0}"
 
 echo "[1/8] Preparing chroot mounts and policy-rc.d..."
 mountpoint -q "$TARGET_ROOT"
@@ -122,47 +125,28 @@ if [ -n "$SWAP_SPEC" ] && [ "$SWAP_SPEC" != "none" ]; then
     printf '%s  none  swap  sw,pri=100,discard=once,nofail,x-systemd.device-timeout=5s  0  0\n' "$SWAP_SPEC" >> "$TARGET_ROOT/etc/fstab"
 fi
 
-echo "[4/8] Creating user ubuntu, migrating credentials/SSH keys & saved Wi-Fi profiles..."
+echo "[4/8] Creating default OEM admin user (${DEFAULT_USER})..."
 chroot "$TARGET_ROOT" /bin/sh -c 'getent group fastrpc >/dev/null || groupadd -r fastrpc'
-chroot "$TARGET_ROOT" /bin/sh -c 'id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ubuntu'
-for grp in adm sudo video render audio plugdev netdev input fastrpc; do
+chroot "$TARGET_ROOT" /bin/sh -c "id -u ${DEFAULT_USER} >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ${DEFAULT_USER}"
+for grp in adm dialout cdrom sudo video render audio plugdev netdev input fastrpc; do
     if chroot "$TARGET_ROOT" getent group "$grp" >/dev/null 2>&1; then
-        chroot "$TARGET_ROOT" usermod -aG "$grp" ubuntu
+        chroot "$TARGET_ROOT" usermod -aG "$grp" "$DEFAULT_USER"
     fi
 done
-
-USER_HASH="$(awk -F: '$1=="ubuntu"{print $2}' /etc/shadow)"
-if [ -n "$USER_HASH" ] && [ "$USER_HASH" != "!" ] && [ "$USER_HASH" != "*" ]; then
-    awk -F: -v OFS=: -v h="$USER_HASH" '$1=="ubuntu"{$2=h} {print}' "$TARGET_ROOT/etc/shadow" > "$TARGET_ROOT/etc/shadow.tmp"
-    chmod 0640 "$TARGET_ROOT/etc/shadow.tmp"
-    chown root:shadow "$TARGET_ROOT/etc/shadow.tmp"
-    mv "$TARGET_ROOT/etc/shadow.tmp" "$TARGET_ROOT/etc/shadow"
-fi
-
-if [ -d /home/ubuntu/.ssh ]; then
-    mkdir -p "$TARGET_ROOT/home/ubuntu/.ssh"
-    cp -a /home/ubuntu/.ssh/. "$TARGET_ROOT/home/ubuntu/.ssh/"
-    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.ssh
-    chmod 0700 "$TARGET_ROOT/home/ubuntu/.ssh"
-    [ ! -f "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys" ] || chmod 0600 "$TARGET_ROOT/home/ubuntu/.ssh/authorized_keys"
-fi
-mkdir -p "$TARGET_ROOT/home/ubuntu/.config"
-echo "yes" > "$TARGET_ROOT/home/ubuntu/.config/gnome-initial-setup-done"
-chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
-
-mkdir -p "$TARGET_ROOT/etc/sudoers.d"
-cat > "$TARGET_ROOT/etc/sudoers.d/90-fv01-ubuntu" << 'EOF'
-ubuntu ALL=(ALL) NOPASSWD:ALL
-EOF
-chmod 0440 "$TARGET_ROOT/etc/sudoers.d/90-fv01-ubuntu"
+printf '%s:%s\n' "$DEFAULT_USER" "$DEFAULT_PASS" | chroot "$TARGET_ROOT" chpasswd
+mkdir -p "$TARGET_ROOT/home/${DEFAULT_USER}/.config"
+echo "yes" > "$TARGET_ROOT/home/${DEFAULT_USER}/.config/gnome-initial-setup-done"
+chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
 
 mkdir -p "$TARGET_ROOT/etc/NetworkManager/system-connections"
-for nmf in /etc/NetworkManager/system-connections/*.nmconnection; do
-    [ -f "$nmf" ] || continue
-    cp -f "$nmf" "$TARGET_ROOT/etc/NetworkManager/system-connections/"
-done
-chmod 0600 "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
-chown root:root "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
+if [ "$MIGRATE_WIFI" = "1" ]; then
+    for nmf in /etc/NetworkManager/system-connections/*.nmconnection; do
+        [ -f "$nmf" ] || continue
+        cp -f "$nmf" "$TARGET_ROOT/etc/NetworkManager/system-connections/"
+    done
+    chmod 0600 "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
+    chown root:root "$TARGET_ROOT/etc/NetworkManager/system-connections/"*.nmconnection 2>/dev/null || true
+fi
 
 # Ensure NetworkManager manages Ethernet and Wi-Fi on Ubuntu Desktop
 mkdir -p "$TARGET_ROOT/etc/netplan"
@@ -298,12 +282,12 @@ cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 EOF
 
 if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
-    install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
+    install -d -m 0700 "$TARGET_ROOT/home/${DEFAULT_USER}/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
     install -d -m 0755 "$TARGET_ROOT/etc/xdg"
-    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/ubuntu/.config/monitors.xml"
+    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/${DEFAULT_USER}/.config/monitors.xml"
     install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
     install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/etc/xdg/monitors.xml"
-    chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
+    chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
     chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
 fi
 

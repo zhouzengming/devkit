@@ -9,15 +9,15 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "diagnostics/firmware-analysis/boot-recovery"
-OUT.mkdir(exist_ok=True)
+OUT = ROOT / "scratch/fv01/firmware-analysis/boot-recovery"
+OUT.mkdir(parents=True, exist_ok=True)
 PACKAGES = [
     ROOT / "resources/fv01/roms/ubuntu/FV01_V02.07b01_debug.zip",
     ROOT / "resources/fv01/roms/ubuntu/aidlux_docs_aibox-6490_FV01_SDK_V01.11b01_debug-20240411.zip",
     ROOT / "resources/fv01/roms/android/aidlux_docs_aibox-6490_T01_LA_V01.12b01_20260122_user.zip",
     ROOT / "resources/fv01/roms/linux/T01_LE_V01.02b01_debug.zip",
 ]
-backup_dir = ROOT / "diagnostics/firmware-analysis/device-backup-20261101"
+backup_dir = ROOT / "scratch/fv01/firmware-analysis/device-backup-20261101"
 backup = json.loads((backup_dir / "verified-manifest.json").read_text("utf-8"))
 backups = {e["name"]: e for e in backup["partitions"]}
 gpt_record = next(e for e in backup["gpt_edges"] if e["file"] == "sde-gpt-head.bin")

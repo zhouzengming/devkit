@@ -78,16 +78,4 @@ EOF
     mkdir -p "$EARLY_DIR/multi-user.target.wants"
     ln -sf ../cdsprpcd.service "$EARLY_DIR/multi-user.target.wants/cdsprpcd.service"
     ln -sf ../adsprpcd.service "$EARLY_DIR/multi-user.target.wants/adsprpcd.service"
-
-    mkdir -p "$EARLY_DIR/npu-inference.service.d"
-    cat > "$EARLY_DIR/npu-inference.service.d/10-fv04-mainline-fastrpc.conf" << 'EOF'
-[Unit]
-After=dsp-mount.service cdsprpcd.service
-Wants=dsp-mount.service cdsprpcd.service
-
-[Service]
-SupplementaryGroups=fastrpc render video
-Environment=LD_LIBRARY_PATH=/opt/fv04-mainline/fastrpc/lib
-Environment=LD_PRELOAD=/opt/fv04-mainline/fastrpc/lib/libcdsprpc.so
-EOF
 fi

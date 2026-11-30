@@ -4,8 +4,11 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Ephemeral debugging & scratch sandbox (always safe to purge)
+# Ephemeral debugging, logs, candidate images & archived R&D reports (never tracked)
 scratch/
+
+# Local compiled release binaries & manifests (distribute via GitHub Releases if needed)
+release/
 
 # Read-only vendor archives, ROMs, programmers & live partition backups
 resources/
@@ -17,28 +20,3 @@ firmware/staging/
 kernel/linux/
 kernel/vendor-ref/
 rootfs/common/userspace-src/fastrpc-public/
-
-# Golden release binary images (SHA256SUMS.txt & READMEs ARE tracked)
-release/**/*.img
-release/**/Image*
-release/**/*.efi
-release/**/*.deb
-release/**/*.dtb
-release/**/*.dtbo
-release/**/*.tar.*
-release/**/*.zst
-release/**/*.bin
-release/**/*.mbn
-
-# Prevent stray binary images or giant logs inside diagnostics/
-diagnostics/**/*.img
-diagnostics/**/*.dtb
-diagnostics/**/*.dtbo
-diagnostics/**/*.bin
-diagnostics/**/*.mbn
-diagnostics/**/*.binlog
-diagnostics/**/*.jsonl
-diagnostics/**/*.tar.*
-diagnostics/**/*.zst
-diagnostics/**/*.zip
-diagnostics/**/*.ko

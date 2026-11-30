@@ -46,10 +46,10 @@ uefi:
   splash_framebuffer_base: 0xB8000000
   splash_framebuffer_size: 0x02B00000
 connection_defaults:
-  adb_serial: "fv04-dev"
+  adb_serial: ""               # Set device serial when multiple boards are attached
   adb_usb_vid_pid: "05C6:901D"
-  fastboot_serial: "fv04-dev"
+  fastboot_serial: ""
   fastboot_usb_vid_pid: "18D1:D00D"
-  uart_port: "COM6"    # USB-SERIAL CH340 (VID_1A86&PID_7523)
+  uart_port: ""                # USB-SERIAL CH340 (VID_1A86&PID_7523), e.g. COM6 or /dev/ttyUSB0
   uart_baud: 115200
   lan_hostname: fv04.local

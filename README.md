@@ -1,82 +1,135 @@
-# Qualcomm DevKit (`FV01` & `FV04`)
+# Qualcomm DevKit (`FV01` & `FV04`) 使用指南
 
-本仓库是面向同源底板边缘计算开发板家族——**FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)**——的一体化系统软件工程仓库，覆盖 **主线 Linux 内核（Multiplatform）、高通固件修补流水线、Project Mu UEFI 引导器与现代 Ubuntu ARM64 Rootfs** 的研发与发布。
+本仓库提供 **FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)** 两款同源载板边缘计算开发板的完整系统构建与配置工具链，包含主线 Linux 内核构建指引、板载闭源固件提取脚本、开源引导加载器（U-Boot / TF-A，以及待实机开发验证的 Project Mu UEFI 草案）及 Ubuntu 26.04 LTS ARM64 根文件系统配置包。
 
 ---
 
-## 1. 目标硬件规格对照
+## 1. 适用硬件概览
 
-两款开发板采用高度同源的载板设计（千兆多网口交换、M.2 Key-M 扩展、HDMI IN/OUT、全功能 Type-C、树莓派兼容排针/CSI/DSI 等），核心差异在于 SoC 代际升级及部分外围接口演进：
-
-| 维度 | FV01 (`fv01`) | FV04 (`fv04`) |
+| 项目 | FV01 (`fv01`) | FV04 (`fv04`) |
 | :--- | :--- | :--- |
 | **整机 / 裸板型号** | `A6490BF1` / `A6490PF1` | `A8550BF1` / `A8550PF1` |
 | **处理器 (SoC)** | Qualcomm `QCS6490` (`sc7280` / `kodiak`) | Qualcomm `QCS8550` (`sm8550` / `kalama`) |
-| **GPU / NPU** | Adreno 643 (`a660`) / Hexagon HTP `v68` (12 TOPS) | Adreno 740 (`a740`) / Hexagon HTP `v73` (48 TOPS) |
-| **视频硬编解码** | 主线 `qcom-venus` (`vpu20_1v.mbn`) | 主线 `qcom-iris` (`vpu30_4v.mbn`) |
-| **出厂系统基线** | Ubuntu 20.04.6 LTS (`Linux 5.4.259`) | Ubuntu 22.04.5 LTS (`Linux 5.15.148-qki-android13`) |
-| **原厂启动链封装** | Android Legacy Boot `v0`（单 `boot.img` 尾随 DTB） | Android 13 GKI `v4`（`boot` + `vendor_boot` + `dtbo`） |
-| **UEFI 平台基类** | `Mu-Silicium` `KodiakPkg` (`Fv01Pkg`) | `Mu-Silicium` `KailuaPkg` (`Fv04Pkg`) |
+| **CPU / 内存** | `4×A55 + 4×A78`（8 GiB LPDDR4X/5） | `3×A510 + 2×A715 + 2×A710 + 1×X3`（16 GiB LPDDR5X） |
+| **GPU / VPU / NPU** | Adreno 643 / `qcom-venus` / Hexagon HTP `v68` | Adreno 740 / `qcom-iris` / Hexagon HTP `v73` |
+| **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.3） |
+| **载板公共外设** | `PCIe1` 扩展 M.2 NVMe、Renesas USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、全功能 Type-C、`WCD938x` 音频及 40-Pin 排针 | 同左 |
+| **推荐引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS |
+
+> 详细的双板硬件差异、I2C/UART/SPI 总线地址及 GPIO 引脚速查表请参阅 [docs/hardware-reference.md](docs/hardware-reference.md)。
 
 ---
 
-## 2. 子系统进展看板
+## 2. 文档导航 (`docs/`)
 
-| 工程模块 | FV01 (`QCS6490`) 当前状态 | FV04 (`QCS8550`) 当前状态 |
+全仓所有文档统一集中于 [`docs/`](docs/) 目录下，请按目标跳转对应指南：
+
+| 类别 | 文档入口 | 适用内容 |
 | :--- | :--- | :--- |
-| **Kernel** (`kernel/`) | **Linux `7.3.1`（`qcom-fv/7.3.1` 单仓共线）实机持久化通过**：CPU/SMMU/UFS/SDXC/NVMe、TC956x+QCA8337 四口千兆 DSA、WCN6855 Wi-Fi/BT、Adreno 643 DRM/Turnip、ADSP/CDSP FastRPC HTP `v68`、Venus H.264 编解码、LT9611 HDMI-OUT 动态切换、Type-C USB 3.0 + `s2idle`、温控风扇/状态灯/按键全部闭环。 | **Linux `7.3.1-fv04`（`qcom-fv/7.3.1` 单仓共线）实机持久化通过**：UFS + `qcom-ice`、PCIe0 WCN7850 Wi-Fi 7 + BT 5.3、PCIe1 TC9563 下 NVMe + Renesas USB3 + 四口千兆 DSA、Adreno 740 Freedreno/Turnip、`qcom-iris` H.264/HEVC 硬编解码、AudioReach + LT9611 HDMI 音视频、LT6911C/CAMSS、ADSP/CDSP FastRPC + HTP `v73` NPU、40-Pin 排针、48 温区与官方 Gunyah `/dev/gunyah` 双核 Guest VM 全部闭环（`16/16 PASS`）。 |
-| **Firmware** (`firmware/`) | 已完成原厂 ADSP / CDSP / Venus / GPU ZAP `pil-squasher` 单文件 `.mbn` 压制与 SHA-256 清单归档。 | 已完成 104 个暂存固件（`adsp`/`cdsp`/`vpu30_4v`/`a740`/`qupv3fw`/定制 `QCS8550-FV04-tplg.bin`/合并校准表 `board-2.bin`）确定性生成与清单校验。 |
-| **UEFI / Boot** (`uefi/`) | 已完成 `Project Mu` Phase 5 构建审计及开源 `openfw` EL2 引导链实机落地（解锁原生 EL2 `/dev/kvm`）。 | **开源 `U-Boot 2026.10`（Hardened v14）实机持久化驻留 `uefi_a`**：内置 TZ `PAS_ID=19` QUPv3 固件预载与单根 Type-C 线 `reboot bootloader` 自恢复，直引 `/boot/extlinux/extlinux.conf` 启动主线内核（闭源 UEFI DXE 与 `abl_a` 已退出启动链路）。 |
-| **Rootfs** (`rootfs/`) | 已完成主线 Mesa、公开 `libcdsprpc` 及 USB/FastRPC 守护服务适配，并在 NVMe 部署 Ubuntu 26.04 ARM64。 | **已完成 Ubuntu 26.04 LTS (`Resolute Raccoon`) 板载 UFS `/dev/sda4` (`106.9 GiB`) 全栈持久化迁移与 11 维终验**：`openfw` U-Boot `2026.10` + `/boot/Image-7.3.1-fv04` 原生自启，按需 GNOME 50 Wayland、定制 `resources 1.10.2-0ubuntu3.1+fv04`、`Mesa 26.0.8`（`FD740` OpenGL 4.6 / Turnip Vulkan 1.4 / RustiCL OpenCL 3.0）、Iris VPU、AudioReach UCM2、QAIRT `2.52.0` HTP `v73`（QNN+SNPE）与 Gunyah Guest VM 全部闭环。 |
+| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、DTBO 排针叠加层与日常维护 |
+| | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、风扇/音频/硬解/Gunyah VM 使用 |
+| | [FV01 Project Mu UEFI 指南（待实现）](docs/fv01/project-mu-uefi-guide.md) | **待实现（尚未实机验证）**：EDK2 二级 UEFI + ACPI 6.4 桌面引导离线草案与后续联调说明 |
+| | [双板硬件与引脚速查手册](docs/hardware-reference.md) | FV04 vs FV01 全子系统对照、总线地址、GPIO 映射与原厂固件包结构说明 |
+| **分模块构建手册** | [内核构建指南](docs/modules/kernel.md) | 检出 [`zhouzengming/linux`](https://github.com/zhouzengming/linux)（`qcom-fv/7.3.1`）与编译 `Image` / `.dtb` / `.deb` |
+| | [固件提取指南](docs/modules/firmware.md) | 从开发板只读提取并合并闭源 `.mbn` 固件、射频校准 `board-2.bin` 与 AudioReach 音频拓扑 |
+| | [引导器构建指南](docs/modules/bootloader.md) | 编译开源 U-Boot `2026.10`、封装 MBN v7 镜像（及待实机验证的 Project Mu UEFI 草案） |
+| | [根文件系统指南](docs/modules/rootfs.md) | 安装板级支持包、从零构建 Ubuntu 26.04 LTS 镜像、编译 FastRPC 与 Chromium 硬解包 |
+| | [宿主机与板端工具](docs/modules/tools.md) | 分区备份、`boot.img`（`v0` / `v2`）打包、串口控制、外设自检、并发烤机与 Gunyah VMM |
 
 ---
 
-## 3. 仓库模块导航
+## 3. 五步快速上手
+
+由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），首次克隆后按以下顺序操作：
+
+### 第 1 步：初始化 Python 环境并检出主线内核源码
+
+```powershell
+git clone https://github.com/zhouzengming/devkit.git
+cd devkit
+
+# 创建宿主机虚拟环境并安装依赖
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 检出主线 Linux 内核（Linux / WSL2 可直接 git clone；Windows NTFS 须先开启空目录大小写敏感）
+New-Item -ItemType Directory -Force kernel\linux | Out-Null
+fsutil.exe file setCaseSensitiveInfo "$PWD\kernel\linux" enable
+git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https://github.com/zhouzengming/linux.git kernel/linux
+```
+
+### 第 2 步：备份原厂分区并提取板载固件
+
+开发板运行原厂系统并连通 SSH 时，先完成只读备份与固件提取（以 `fv04` 为例，`fv01` 详见 [FV01 使用指南](docs/fv01/usage-guide.md)）：
+
+```powershell
+.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe firmware\scripts\stage_fv04_firmware.py --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe firmware\scripts\build_fv04_audioreach_tplg.py
+```
+
+### 第 3 步：编译主线内核并在内存中零刷写试跑
+
+在开发板原生 `aarch64` 环境或 Linux / WSL2 交叉编译环境中编译内核（详见 [内核构建指南](docs/modules/kernel.md)）：
+
+```bash
+cd kernel/linux
+# FV01 将 fv04.config 替换为 fv01.config；交叉编译追加 CROSS_COMPILE=aarch64-linux-gnu-
+make ARCH=arm64 O=out/fv04 qcom_fv_defconfig fv04.config
+make ARCH=arm64 O=out/fv04 -j$(nproc) Image dtbs modules
+```
+
+使用 [`tools/bootimg/`](docs/modules/tools.md) 打包 `boot.img` 后，通过 `fastboot boot` 在内存中临时启动验证（不写任何分区，断电重启即恢复原系统）：
+
+```powershell
+# FV01（Android Legacy Boot v0）
+.\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py `
+  --board fv01 `
+  --kernel kernel/linux/out/fv01/arch/arm64/boot/Image `
+  --dtb kernel/linux/out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01.dtb `
+  --cmdline "earlycon=qcom_geni,0x994000 console=ttyMSM0,115200n8 root=PARTUUID=<rootfs-partuuid> rootwait rw" `
+  --output scratch/fv01/images/boot-fv01-test.img
+fastboot boot scratch/fv01/images/boot-fv01-test.img
+
+# FV04（Android Boot v2，原厂 ABL 模式；开源 U-Boot 模式追加 --no-abl-quarantine --gzip-kernel）
+.\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
+  --board fv04 `
+  --kernel kernel/linux/out/fv04/arch/arm64/boot/Image `
+  --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
+  --base-boot resources/fv04/recovery/device-backup/boot_a.bin `
+  --cmdline "earlycon=qcom_geni,0x00a9c000 console=ttyMSM0,115200n8 root=/dev/sda4 rootwait rw net.ifnames=0" `
+  --output scratch/fv04/images/boot-fv04-test.img
+fastboot boot scratch/fv04/images/boot-fv04-test.img
+```
+
+### 第 4 步：编译开源引导器（可选）
+
+按 [引导器构建指南](docs/modules/bootloader.md) 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南持久化至 `uefi_a`。
+
+### 第 5 步：安装板级支持包或构建 Ubuntu 26.04 LTS 根文件系统
+
+按 [根文件系统指南](docs/modules/rootfs.md) 选择在原厂系统上安装双内核兼容支持包（`install-fv04-mainline-support.sh`），或使用 `provision_fv0{1,4}_ubuntu2604_chroot.sh` 构建完整的 Ubuntu 26.04 LTS GNOME Wayland 根文件系统。
+
+---
+
+## 4. 目录结构说明
 
 ```text
 DevKit/
-├── boards/         # 双板硬件规格描述 (fv01.yaml / fv04.yaml) 与核心移植技术文档
-├── kernel/         # 主线 Linux 多平台内核树 (linux) 与原厂只读参考树
-├── firmware/       # 高通闭源固件提取、pil-squasher 压制、射频/拓扑修补流水线
-├── uefi/           # Project Mu 平台包 (AidLuxCommonPkg / Fv01Pkg / Fv04Pkg) 与 GRUB2 配置
-├── rootfs/         # Ubuntu ARM64 根文件系统构建、开源加速组件与板级服务配置包
-├── tools/          # 宿主机通用工具（bootimg 封装、FDT/分区逆向审计、串口与硬件冒烟验证）
-├── release/        # 各阶段实机验收通过的黄金镜像与 SHA256SUMS.txt
-├── resources/      # 只读原厂刷机包、硬件手册、Firehose 与实机分区备份（gitignore 忽略）
-├── diagnostics/    # 原厂硬件基线快照与各里程碑验收报告
-└── scratch/        # 本地临时调试工作区（gitignore 忽略）
+├── docs/           # 全仓统一文档中心（双板使用指南、硬件引脚手册与各模块构建指南）
+├── boards/         # 板级连接与打包参数配置 (fv01.yaml / fv04.yaml)
+├── kernel/         # 主线 Linux 内核工作树检出位置
+├── firmware/       # 板载闭源固件提取、分段合并与音频拓扑构建脚本及哈希清单
+├── uefi/           # 开源 U-Boot 2026.10 补丁/脚本，以及待实机验证的 Project Mu UEFI 草案与菜单模板
+├── rootfs/         # Ubuntu 26.04 根文件系统构建脚本、浏览器硬解补丁与板级配置包
+└── tools/          # 原厂分区备份、启动镜像封装、串口控制与硬件自检脚本
 ```
 
-> 面向 AI 协作助手的目录存放路由、代码卫生与实机操作红线，请参见 [AGENTS.md](AGENTS.md)。
+> 在本工作区开展协作开发的目录存放规则与硬件调试安全要求请参见 [AGENTS.md](AGENTS.md)。
 
 ---
 
-## 4. 快速开始与核心文档
+## 5. 开源许可与固件说明
 
-### 4.1 宿主机工具环境
-
-在 Windows PowerShell 下使用工作区内置虚拟环境运行 `tools/` 中的审计、打包与串口工具：
-
-```powershell
-# 查看环境或补装依赖
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-### 4.2 临时引导已发布黄金镜像（非破坏性）
-
-所有已验收镜像位于 `release/<board>/`，可通过 Fastboot 在内存中安全临时启动（断电重启即恢复原厂系统）：
-
-```powershell
-# 临时引导 FV01 或 FV04 主线 Linux 7.3.1 黄金镜像
-fastboot boot release/fv01/kernel-v22/boot-7.3.1-unified-v22.img
-fastboot boot release/fv04/boot-fv04-7.3.1-ufs.img
-```
-
-### 4.3 关键文档索引
-
-- **FV01 硬件手册（离线归档）**：`resources/fv01/docs/A6490PF1/A6490PF1-user-manual-text.md`
-- **FV01 内核移植进度与经验**：[FV01-kernel-porting-progress-20261108.md](boards/docs/fv01/FV01-kernel-porting-progress-20261108.md)、[FV01-kernel-porting-experience-20261108.md](boards/docs/fv01/FV01-kernel-porting-experience-20261108.md)
-- **FV01 Project Mu UEFI 构建与上板指南**：[uefi-04-build-and-boot-test-guide.md](boards/docs/fv01/uefi-04-build-and-boot-test-guide.md)
-- **FV04 开源引导链、主线 7.3.1 与 Gunyah 架构总结**：[FV04-architecture-and-mainline-7.3.1-summary-20261125.md](boards/docs/fv04/FV04-architecture-and-mainline-7.3.1-summary-20261125.md)
-- **FV04 全子系统与专项实机验收报告**：[VERIFICATION_REPORT.md](diagnostics/fv04/reports/VERIFICATION_REPORT.md)、[ufs-ubuntu2604-cutover-20261125.md](diagnostics/fv04/reports/ufs-ubuntu2604-cutover-20261125.md)、[ubuntu2604-rootfs-trial-20261125.md](diagnostics/fv04/reports/ubuntu2604-rootfs-trial-20261125.md)、[openfw-stage2-uefi-a-cutover-20261124.md](diagnostics/fv04/reports/openfw-stage2-uefi-a-cutover-20261124.md)、[gunyah-vm-integration-20261125.md](diagnostics/fv04/reports/gunyah-vm-integration-20261125.md)
-- **串口自动化控制说明**：[SERIAL_CONTROL.md](tools/target/SERIAL_CONTROL.md)
+- 本仓库内的原创脚本、设备树源码、系统配置与内核/引导器补丁遵循各自文件头声明的开源协议（如 `GPL-2.0-only`、`BSD-3-Clause` 或 `MIT`）。
+- 本仓库**不包含也不分发任何高通或板卡厂商的闭源专有二进制固件**（如 `.mbn`、`.elf`、`.bin` 或完整刷机镜像）；运行所需的专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中自行提取。

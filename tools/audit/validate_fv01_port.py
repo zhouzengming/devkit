@@ -10,8 +10,8 @@ from extract_firmware_trees import parse_fdt
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = (Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else
-       ROOT / "diagnostics/firmware-analysis/kernel-build/fv01-wip-6.18.60")
-live = json.loads((ROOT / "diagnostics/firmware-analysis/live/running.nodes.json").read_text())
+       ROOT / "scratch/fv01/firmware-analysis/kernel-build/fv01-wip-6.18.60")
+live = json.loads((ROOT / "scratch/fv01/firmware-analysis/live/running.nodes.json").read_text())
 blob = (OUT / "qcs6490-fv01-wip.dtb").read_bytes()
 nodes, rendered = parse_fdt(blob)
 (OUT / "qcs6490-fv01-wip.dts").write_text(rendered, encoding="utf-8")
@@ -102,7 +102,7 @@ def reservations(data):
         result.append([address, size])
 
 
-live_blob = (ROOT / "diagnostics/firmware-analysis/live/running.dtb").read_bytes()
+live_blob = (ROOT / "scratch/fv01/firmware-analysis/live/running.dtb").read_bytes()
 check("FDT memreserve entries preserved", reservations(blob) == reservations(live_blob))
 result = {"status": "WIP_DO_NOT_FLASH", "checks": checks, "passed": all(x["passed"] for x in checks),
           "limits": "No boot, pin waveform, driver binding, firmware authentication, or hardware function is proven."}
