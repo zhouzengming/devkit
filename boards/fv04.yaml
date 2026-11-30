@@ -8,7 +8,7 @@ soc:
   codename: kalama
   soc_id: 603            # 0x25B (QCS_KALAMAP rev 2.0, SKU QCS_KALAMAP-2-AC)
   msm_id: 0x25B
-  qcom_board_id: 0x1001F # KalamaP HDK (0x1001f, 0x0)
+  qcom_board_id: 0x1001F
   upstream_dts_prefix: qcs8550
   base_dtsi: sm8550.dtsi
   cpu_topology: 3x Cortex-A510 + 2x Cortex-A715 + 2x Cortex-A710 + 1x Cortex-X3 (ARMv9.0-A)
@@ -18,21 +18,27 @@ soc:
   video_codec_driver: qcom-iris
   wifi_bt_chip: WCN7850/WCN7851 (FastConnect 7800, PCI 17cb:1107, ath12k)
 boot:
-  active_bootloader: u-boot-2026.10-v14     # Persisted in LUN4 uefi_a (MBNv7 @ 0xa7000000 -> /boot/extlinux/extlinux.conf)
-  format: android_boot_v2                   # Fastboot temporary boot / fallback image format (96 MiB boot_a, no vendor_boot)
-  android_rom_format: android_gki_v4_vendor_boot  # Only Android LA ROM uses boot v4 + init_boot + vendor_boot + super
-  factory_kernel_baseline: 5.15.148-qki-consolidate-android13-8-g46a318bb187f-dirty
-  factory_os_baseline: Ubuntu 22.04.5 LTS (RhinoPi-X1-Ubuntu-2026052015)
-  active_os: Ubuntu 26.04 LTS (Resolute Raccoon, persisted on UFS /dev/sda4)
+  active_bootloader: u-boot-2026.10            # Persisted in LUN4 uefi_a (MBNv7 @ 0xa7000000 -> /boot/extlinux/extlinux.conf)
+  active_os: Ubuntu 26.04 LTS
+  factory_os_baseline: Ubuntu 22.04.5 LTS
+  factory_kernel_baseline: 5.15.148-qki-consolidate-android13
+  format: android_boot_v2                      # Fastboot temporary boot / fallback image format (96 MiB boot_a, no vendor_boot)
+  android_rom_format: android_gki_v4_vendor_boot
+  bootloader_unlocked: true
+  uses_vendor_boot: false
+  uses_dtbo_partition: true
+  appended_dtb: false
   page_size: 4096
   kernel_addr: 0x80008000
   ramdisk_addr: 0x80000000
   tags_addr: 0x80000100
   dtb_addr: 0x81F00000
-  uses_vendor_boot: false
-  uses_dtbo_partition: true
-  bootloader_unlocked: true
-  debug_uart_addr: 0x00A9C000               # qupv3_1 SE7 (gpio26 TX / gpio27 RX)
+  abl_kernel_load_addr: 0x80008000
+  abl_xpu_ceiling_addr: 0x0                    # No 45.5 MiB XPU ceiling on FV04
+  max_uncompressed_image_mib: 0                # 0 = unrestricted within 96 MiB boot_a slot
+  max_primary_cmdline_bytes: 1535              # Boot v2 cmdline (512 B) + extra_cmdline (1024 B)
+  debug_uart_addr: 0x00A9C000                  # qupv3_1 SE7 (gpio26 TX / gpio27 RX)
+  rootfs_dev: /dev/sda4
   default_cmdline: 'printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 scsi_mod.scan=sync nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off mem_sleep_default=s2idle net.ifnames=0 zswap.enabled=0 panic=5 root=/dev/sda4 androidboot.bootdevice=1d84000.ufshc androidboot.fstab_suffix=default androidboot.baseband=apq systemd.setenv="SLOT_SUFFIX=_a" skip_initramfs rootwait rw init=/sbin/init'
   canonical_dtb: qcom/qcs8550-fv04.dtb
 kernel:
@@ -40,16 +46,19 @@ kernel:
   branch: qcom-fv/7.3.1
   defconfig: qcom_fv_defconfig
   fragment: fv04.config
-uefi:
-  mu_silicium_pkg: Fv04Pkg
-  soc_dsc_inc: KailuaPkg/KailuaPkg.dsc.inc
+bootloader:
+  uboot_port_dir: uefi/u-boot/fv04
+  extlinux_template: uefi/esp-grub/fv04/extlinux.conf
+  project_mu_pkg: ""                           # Not used on FV04 (uses upstream U-Boot 2026.10)
   splash_framebuffer_base: 0xB8000000
   splash_framebuffer_size: 0x02B00000
+  splash_framebuffer_mode: 1920x1080x32
 connection_defaults:
-  adb_serial: ""               # Set device serial when multiple boards are attached
+  adb_serial: ""                               # Set device serial when multiple boards are attached
   adb_usb_vid_pid: "05C6:901D"
   fastboot_serial: ""
   fastboot_usb_vid_pid: "18D1:D00D"
-  uart_port: ""                # USB-SERIAL CH340 (VID_1A86&PID_7523), e.g. COM6 or /dev/ttyUSB0
+  edl_usb_vid_pid: "05C6:9008"
+  uart_port: ""                                # e.g. COM6 on Windows or /dev/ttyUSB0 on Linux
   uart_baud: 115200
   lan_hostname: fv04.local

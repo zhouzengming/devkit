@@ -60,6 +60,8 @@ def parse_simple_yaml(path: Path) -> dict[str, Any]:
                 val.startswith("'") and val.endswith("'")
             ):
                 parsed: Any = val[1:-1].replace('\\"', '"')
+            elif val.lower() in ("null", "~"):
+                parsed = None
             elif val.lower() in ("true", "false"):
                 parsed = val.lower() == "true"
             else:

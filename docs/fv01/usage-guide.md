@@ -12,7 +12,7 @@
 | **调试串口** | `qupv3_1` SE5 `uart@994000`（`ttyMSM0`，`115200 8N1`） | 内核早期串口参数：`earlycon=qcom_geni,0x994000 console=ttyMSM0,115200n8` |
 | **主存储 (UFS)** | 128 GB UFS（6 个逻辑单元 `sda..sdf`，根分区通常为 `/dev/sda9`） | 不同启动次序下块设备名可能变化，内核 `root=` 参数应优先使用 `PARTUUID=` |
 | **扩展存储** | M.2 Key-M NVMe（`PCIe1` 下游）+ microSD 卡槽（`mmc@8804000`，低有效卡检测 `GPIO91`） | NVMe 供电与复位由内核 `fv01_m2_pwr` 驱动管理 |
-| **千兆交换网口** | `PCIe1` `TC956x` 主控 (`eth0`) + `QCA8337` DSA 交换口 | 面板网口 `8`（WAN）对应 `swp1`，`9` 对应 `swp2`，`10` 对应 `swp4`，`11` 对应 `swp5`（`swp3` 未引出物理接口） |
+| **千兆交换网口** | `PCIe1` `TC956x` 主控 (`eth0`) + `QCA8337` DSA 交换口 (`swp1..swp4`) | 面板网口 `8`（WAN）对应 `swp1`，`9`、`10`、`11`（LAN）依次对应 `swp2`、`swp3`、`swp4` |
 | **无线连接** | `PCIe0` `WCN6855`（Wi-Fi 6E，`ath11k_pci`）+ 蓝牙 `hci0`（高速 UART） | 需在 `/lib/firmware/ath11k/WCN6855/hw2.1/` 与 `/lib/firmware/qca/` 放置对应固件 |
 | **音视频接口** | HDMI-OUT（`DSI-0` -> `LT9611` `1-0039`）、HDMI-IN（`LT6911C` `1-002b`）、3.5mm 耳机孔（`WCD938x`） | 桌面服务支持按 HDMI 热插拔自动启停，无显示器连接时不占用图形内存 |
 | **原厂启动格式** | Android Legacy Boot `v0`（`gzip Image + appended DTB`） | 原厂 `abl_a` 仅读取前 512 字节 `cmdline`，且解压后内核上限约 45.5 MiB |

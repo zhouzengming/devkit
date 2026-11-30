@@ -6,33 +6,59 @@ models:
 soc:
   part_number: QCS6490
   codename: kodiak
+  soc_id: 498            # 0x1F2 (QCS6490 / YupikP IoT rev 1.0)
+  msm_id: 0x1F2
+  qcom_board_id: 0x10120
   upstream_dts_prefix: qcs6490
   base_dtsi: kodiak.dtsi
-  msm_id: 0x1F1
+  cpu_topology: 4x Cortex-A55 + 3x Cortex-A78 + 1x Cortex-A78 (ARMv8.2-A)
+  ram: 8 GiB LPDDR4X/5
   gpu: Adreno 643 (a660)
   npu_htp_arch: v68
   video_codec_driver: qcom-venus
+  wifi_bt_chip: WCN6855 (FastConnect 6900, PCI 17cb:1103, ath11k)
 boot:
-  format: android_legacy_v0
+  active_bootloader: tfa-optee-u-boot-2026.10  # Open-source EL2 (/dev/kvm) chain reading /boot/extlinux/extlinux.conf
+  active_os: Ubuntu 26.04 LTS
+  factory_os_baseline: Ubuntu 20.04.6 LTS
+  factory_kernel_baseline: 5.4.259
+  format: android_legacy_v0                    # Factory ABL fastboot boot format (gzip Image + appended DTB)
+  android_rom_format: android_legacy_v0
+  bootloader_unlocked: true
+  uses_vendor_boot: false
+  uses_dtbo_partition: true
+  appended_dtb: true
+  page_size: 4096
+  kernel_addr: 0x80008000
+  ramdisk_addr: 0x80008000
+  tags_addr: 0x80000100
+  dtb_addr: 0x0                                # Unused in Legacy v0 (DTB is appended directly after Image.gz)
   abl_kernel_load_addr: 0x83800000
   abl_xpu_ceiling_addr: 0x86200000
   max_uncompressed_image_mib: 45.5
   max_primary_cmdline_bytes: 511
-  appended_dtb: true
+  debug_uart_addr: 0x00994000                  # qupv3_1 SE5 (gpio22 TX / gpio23 RX)
+  rootfs_dev: /dev/sda9
+  default_cmdline: "earlycon=qcom_geni,0x00994000 console=ttyMSM0,115200n8 root=/dev/sda9 rootwait rw"
   canonical_dtb: qcom/qcs6490-fv01.dtb
 kernel:
   repo: https://github.com/zhouzengming/linux
   branch: qcom-fv/7.3.1
   defconfig: qcom_fv_defconfig
   fragment: fv01.config
-uefi:
-  mu_silicium_pkg: Fv01Pkg
-  soc_dsc_inc: KodiakPkg/KodiakPkg.dsc.inc
-  framebuffer_base: 0xE1000000
-  framebuffer_mode: 1920x1080x32
+bootloader:
+  uboot_port_dir: uefi/u-boot/fv01
+  extlinux_template: uefi/esp-grub/fv01/extlinux.conf
+  project_mu_pkg: Fv01Pkg                      # Offline draft under uefi/Platforms/AidLux/Fv01Pkg (unverified on hardware)
+  splash_framebuffer_base: 0xE1000000
+  splash_framebuffer_size: 0x02400000
+  splash_framebuffer_mode: 1920x1080x32
 connection_defaults:
-  fastboot_serial: ""          # Set device serial when multiple boards are attached
+  adb_serial: ""                               # Set device serial when multiple boards are attached
+  adb_usb_vid_pid: "05C6:901D"
+  fastboot_serial: ""
   fastboot_usb_vid_pid: "18D1:D00D"
-  uart_port: ""                # e.g. COM6 on Windows or /dev/ttyUSB0 on Linux
+  edl_usb_vid_pid: "05C6:9008"
+  uart_port: ""                                # e.g. COM6 on Windows or /dev/ttyUSB0 on Linux
   uart_baud: 115200
   lan_hostname: fv01.local

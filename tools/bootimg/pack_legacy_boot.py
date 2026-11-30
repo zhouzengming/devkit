@@ -58,6 +58,8 @@ def parse_simple_yaml(path: Path) -> dict[str, Any]:
         else:
             if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
                 parsed: Any = val[1:-1]
+            elif val.lower() in ("null", "~"):
+                parsed = None
             elif val.lower() in ("true", "false"):
                 parsed = val.lower() == "true"
             else:
@@ -425,11 +427,11 @@ def main() -> int:
     load_addr = int(boot_cfg.get("abl_kernel_load_addr", 0x83800000))
     xpu_ceil = int(boot_cfg.get("abl_xpu_ceiling_addr", 0x86200000))
 
-    page_size = 4096
-    kernel_addr = 0x80008000
-    ramdisk_addr = 0x80008000
+    page_size = int(boot_cfg.get("page_size", 4096))
+    kernel_addr = int(boot_cfg.get("kernel_addr", 0x80008000))
+    ramdisk_addr = int(boot_cfg.get("ramdisk_addr", 0x80008000))
     second_addr = 0x80F00000
-    tags_addr = 0x80000100
+    tags_addr = int(boot_cfg.get("tags_addr", 0x80000100))
     os_version = 0
     cmdline: str | None = args.cmdline
 
@@ -447,18 +449,20 @@ def main() -> int:
 
     if args.cmdline_file:
         cmdline = args.cmdline_file.read_text(encoding="utf-8").strip()
+    if cmdline is None and boot_cfg.get("default_cmdline"):
+        cmdline = str(boot_cfg["default_cmdline"])
     if not cmdline:
-        raise SystemExit("must provide --cmdline, --cmdline-file, or --base-boot")
+        raise SystemExit("must provide --cmdline, --cmdline-file, --base-boot, or boot.default_cmdline in YAML")
 
     cmdline_len = len(cmdline.encode("ascii"))
-    if cmdline_len > max_cmd_bytes:
+    if max_cmd_bytes > 0 and cmdline_len > max_cmd_bytes:
         raise SystemExit(
             f"ERROR: cmdline is {cmdline_len} B, exceeding ABL primary cmdline limit ({max_cmd_bytes} B)"
         )
 
     _raw_img, gz_img, kinfo = load_arm64_kernel(args.kernel)
     max_img_bytes = int(max_img_mib * 1024 * 1024)
-    if kinfo["image_size"] > max_img_bytes:
+    if max_img_bytes > 0 and kinfo["image_size"] > max_img_bytes:
         raise SystemExit(
             f"ERROR: ARM64 image_size {kinfo['image_size_mib']} MiB exceeds limit {max_img_mib} MiB"
         )
