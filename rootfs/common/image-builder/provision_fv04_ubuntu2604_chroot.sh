@@ -247,26 +247,36 @@ install -m 0755 "$STAGE_DIR/fv04/systemd/system-sleep/fv04-adbd-resume" \
 
 install -m 0644 "$STAGE_DIR/fv04/modprobe.d/"*.conf "$TARGET_ROOT/etc/modprobe.d/"
 install -m 0644 "$STAGE_DIR/fv04/udev/60-fastrpc.rules" "$TARGET_ROOT/etc/udev/rules.d/60-fastrpc.rules"
+install -m 0644 "$STAGE_DIR/fv04/udev/61-qcom-vpu-dec.rules" "$TARGET_ROOT/etc/udev/rules.d/61-qcom-vpu-dec.rules"
+install -m 0644 "$STAGE_DIR/fv04/udev/71-fv04-wlan-powersave.rules" "$TARGET_ROOT/etc/udev/rules.d/71-fv04-wlan-powersave.rules"
 install -m 0644 "$STAGE_DIR/fv04/udev/90-fv04-display-ondemand.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv04-display-ondemand.rules"
 install -m 0644 "$STAGE_DIR/fv04/udev/90-fv04-ufs-boot-luns.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv04-ufs-boot-luns.rules"
 install -m 0644 "$STAGE_DIR/fv04/udev/99-z-fv04-udc-nowants.rules" "$TARGET_ROOT/etc/udev/rules.d/99-z-fv04-udc-nowants.rules"
 
-cat > "$TARGET_ROOT/etc/sysctl.d/90-fv04.conf" << 'EOF'
-# Enable full Magic SysRq over serial UART (COM6 BREAK + key) for zero-power-cycle recovery
-kernel.sysrq = 1
-# Standard swappiness with Optane NVMe swap disabled by default
-vm.swappiness = 60
-EOF
+install -m 0644 "$STAGE_DIR/fv04/sysctl.d/90-fv04.conf" \
+    "$TARGET_ROOT/etc/sysctl.d/90-fv04.conf"
+install -m 0644 "$STAGE_DIR/fv04/sysctl.d/60-fv04-console-loglevel.conf" \
+    "$TARGET_ROOT/etc/sysctl.d/60-fv04-console-loglevel.conf"
+install -d "$TARGET_ROOT/etc/tmpfiles.d"
+install -m 0644 "$STAGE_DIR/fv04/tmpfiles.d/90-fv04-mm-tune.conf" \
+    "$TARGET_ROOT/etc/tmpfiles.d/90-fv04-mm-tune.conf"
+install -d "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d"
+install -m 0644 "$STAGE_DIR/fv04/systemd/dropins/10-fv04-getty-tty1-hotplug.conf" \
+    "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf"
 
 install -m 0644 "$STAGE_DIR/fv04/NetworkManager/conf.d/90-fv04-unmanaged.conf" \
     "$TARGET_ROOT/etc/NetworkManager/conf.d/90-fv04-unmanaged.conf"
 install -m 0644 "$STAGE_DIR/fv04/systemd/logind.conf.d/fv04-powerkey.conf" \
     "$TARGET_ROOT/etc/systemd/logind.conf.d/fv04-powerkey.conf"
+install -d "$TARGET_ROOT/etc/systemd/sleep.conf.d"
+install -m 0644 "$STAGE_DIR/fv04/systemd/sleep.conf.d/90-fv04-s2idle.conf" \
+    "$TARGET_ROOT/etc/systemd/sleep.conf.d/90-fv04-s2idle.conf"
 install -m 0644 "$STAGE_DIR/fv04/systemd/system.conf.d/10-fv04-watchdog.conf" \
     "$TARGET_ROOT/etc/systemd/system.conf.d/10-fv04-watchdog.conf"
 
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv04-network-loader.sh"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv04-status-led.sh"
+install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-bt-ready.sh" "$TARGET_ROOT/usr/local/sbin/fv04-bt-ready.sh"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-display-ondemand.sh" "$TARGET_ROOT/usr/local/sbin/fv04-display-ondemand.sh"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-usb-gadget-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv04-usb-gadget-setup.sh"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-usb-gadget-watch.sh" "$TARGET_ROOT/usr/local/sbin/fv04-usb-gadget-watch.sh"
@@ -274,9 +284,10 @@ install -m 0755 "$STAGE_DIR/fv04/scripts/reboot_to_bootloader_clean" "$TARGET_RO
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-fan-key-toggle-dual.py" "$TARGET_ROOT/usr/local/sbin/fv04-fan-key-toggle"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-lscpu-wrapper.py" "$TARGET_ROOT/usr/local/bin/lscpu"
 install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-eject-wrapper.sh" "$TARGET_ROOT/usr/local/bin/eject"
+install -m 0755 "$STAGE_DIR/fv04/scripts/fv04-grd-setup.sh" "$TARGET_ROOT/usr/local/sbin/fv04-grd-setup.sh"
 
 mkdir -p "$TARGET_ROOT/usr/local/lib"
-chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/fv04-adbd-shell.so -x c - < "$STAGE_DIR/fv04/src/fv04-adbd-shell.c"
+chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/fv04-adbd-shell.so -x c - -ldl < "$STAGE_DIR/fv04/src/fv04-adbd-shell.c"
 chmod 0644 "$TARGET_ROOT/usr/local/lib/fv04-adbd-shell.so"
 
 sed -i \
@@ -307,16 +318,25 @@ ln -snf /dsp/adsp/fastrpc_shell_0 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_0"
 ln -snf /usr/lib/dsp "$TARGET_ROOT/usr/lib/rfsa/adsp"
 install -m 0644 "$STAGE_DIR/fv04/profile.d/fv04-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv04-qairt-dsp.sh"
 install -m 0644 "$STAGE_DIR/fv04/profile.d/fv04-gpu-opencl.sh" "$TARGET_ROOT/etc/profile.d/fv04-gpu-opencl.sh"
-install -d "$TARGET_ROOT/etc/environment.d"
+install -m 0644 "$STAGE_DIR/fv04/profile.d/fv04-vaapi.sh" "$TARGET_ROOT/etc/profile.d/fv04-vaapi.sh"
+install -d "$TARGET_ROOT/etc/environment.d" "$TARGET_ROOT/usr/share/drirc.d"
+install -m 0644 "$STAGE_DIR/fv04/drirc.d/10-qcom-fv-adreno.conf" "$TARGET_ROOT/usr/share/drirc.d/10-qcom-fv-adreno.conf"
 install -m 0644 "$STAGE_DIR/fv04/environment.d/60-fv04-gpu.conf" "$TARGET_ROOT/etc/environment.d/60-fv04-gpu.conf"
+install -m 0644 "$STAGE_DIR/fv04/environment.d/60-fv04-vaapi.conf" "$TARGET_ROOT/etc/environment.d/60-fv04-vaapi.conf"
+if [ -f "$STAGE_DIR/fv04/chrome/chrome-flags.conf" ]; then
+    install -d "$TARGET_ROOT/etc/opt/chrome"
+    install -m 0644 "$STAGE_DIR/fv04/chrome/chrome-flags.conf" "$TARGET_ROOT/etc/opt/chrome/chrome-flags.conf"
+fi
 cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
 EOF
 
 if [ -f "$STAGE_DIR/fv04/gnome/monitors.xml" ]; then
     install -d -m 0700 "$TARGET_ROOT/home/${DEFAULT_USER}/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
+    install -d -m 0755 "$TARGET_ROOT/etc/xdg"
     install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/home/${DEFAULT_USER}/.config/monitors.xml"
     install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
+    install -m 0644 "$STAGE_DIR/fv04/gnome/monitors.xml" "$TARGET_ROOT/etc/xdg/monitors.xml"
     chroot "$TARGET_ROOT" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
     chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
 fi
@@ -324,9 +344,13 @@ fi
 for unit in fv04-network-loader.service fv04-status-led.service fv04-display-ondemand.service \
             fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-usb-ncm-dhcp.service \
             fv04-fan-key-toggle.service fv04-bt-ready.service fv04-firstboot-ssh.service \
-            adsprpcd.service cdsprpcd.service; do
+            fv04-firstboot-grd.service adsprpcd.service cdsprpcd.service; do
     install -m 0644 "$STAGE_DIR/fv04/systemd/$unit" "$TARGET_ROOT/etc/systemd/system/$unit"
 done
+
+install -d "$TARGET_ROOT/etc/systemd/system/gnome-remote-desktop.service.d"
+install -m 0644 "$STAGE_DIR/fv04/systemd/dropins/10-fv04-grd-enable.conf" \
+    "$TARGET_ROOT/etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf"
 
 # Override Ubuntu adbd.service so fv04-usb-gadget-setup.service owns ConfigFS g1 (NCM + ADB + ACM)
 # and interactive `adb shell` launches login bash with Readline support.
@@ -445,6 +469,8 @@ chroot "$TARGET_ROOT" systemctl enable \
     bluetooth.service \
     fv04-bt-ready.service \
     fv04-firstboot-ssh.service \
+    fv04-firstboot-grd.service \
+    gnome-remote-desktop.service \
     fv04-network-loader.service \
     fv04-status-led.service \
     fv04-display-ondemand.service \
@@ -460,7 +486,12 @@ chroot "$TARGET_ROOT" systemctl enable \
 chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
 chroot "$TARGET_ROOT" systemctl disable \
     ModemManager.service \
+    nvmf-autoconnect.service \
     pd-mapper.service \
+    cups-browsed.service \
+    cups.service \
+    cups.socket \
+    cups.path \
     apt-daily.timer \
     apt-daily-upgrade.timer \
     unattended-upgrades.service \

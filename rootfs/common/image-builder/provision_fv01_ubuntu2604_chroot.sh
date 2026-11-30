@@ -238,14 +238,21 @@ install -m 0755 "$STAGE_DIR/fv01/systemd/system-sleep/fv01-adbd-resume" \
 install -m 0644 "$STAGE_DIR/fv01/modprobe.d/"*.conf "$TARGET_ROOT/etc/modprobe.d/"
 install -m 0644 "$STAGE_DIR/fv01/modules-load.d/"*.conf "$TARGET_ROOT/etc/modules-load.d/"
 install -m 0644 "$STAGE_DIR/fv01/udev/60-fastrpc.rules" "$TARGET_ROOT/etc/udev/rules.d/60-fastrpc.rules"
+install -m 0644 "$STAGE_DIR/fv01/udev/90-fv01-display-ondemand.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-display-ondemand.rules"
 install -m 0644 "$STAGE_DIR/fv01/udev/90-fv01-ufs-boot-luns.rules" "$TARGET_ROOT/etc/udev/rules.d/90-fv01-ufs-boot-luns.rules"
 install -m 0644 "$STAGE_DIR/overlay-base/sysctl.d/90-qcom-fv.conf" "$TARGET_ROOT/etc/sysctl.d/90-qcom-fv.conf"
+install -m 0644 "$STAGE_DIR/fv01/sysctl.d/60-fv01-console-loglevel.conf" "$TARGET_ROOT/etc/sysctl.d/60-fv01-console-loglevel.conf"
+install -d "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d"
+install -m 0644 "$STAGE_DIR/fv01/systemd/getty@tty1.service.d/10-fv01-getty-tty1-hotplug.conf" \
+    "$TARGET_ROOT/etc/systemd/system/getty@tty1.service.d/10-fv01-getty-tty1-hotplug.conf"
 install -m 0644 "$STAGE_DIR/fv01/NetworkManager/conf.d/90-fv01-unmanaged.conf" "$TARGET_ROOT/etc/NetworkManager/conf.d/90-fv01-unmanaged.conf"
 install -m 0644 "$STAGE_DIR/fv01/systemd/logind.conf.d/fv01-powerkey.conf" "$TARGET_ROOT/etc/systemd/logind.conf.d/fv01-powerkey.conf"
 
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-network-loader.sh" "$TARGET_ROOT/usr/local/sbin/fv01-network-loader.sh"
 install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-status-led.sh" "$TARGET_ROOT/usr/local/sbin/fv01-status-led.sh"
+install -m 0755 "$STAGE_DIR/fv01/scripts/fv01-display-ondemand.sh" "$TARGET_ROOT/usr/local/sbin/fv01-display-ondemand.sh"
 install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-status-led.service" "$TARGET_ROOT/etc/systemd/system/fv01-status-led.service"
+install -m 0644 "$STAGE_DIR/fv01/systemd/fv01-display-ondemand.service" "$TARGET_ROOT/etc/systemd/system/fv01-display-ondemand.service"
 mkdir -p "$TARGET_ROOT/usr/local/lib" "$TARGET_ROOT/etc/systemd/system/adbd.service.d"
 chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/fv01-adbd-shell.so -x c - < "$STAGE_DIR/fv01/src/fv01-adbd-shell.c"
 chmod 0644 "$TARGET_ROOT/usr/local/lib/fv01-adbd-shell.so"
@@ -283,7 +290,8 @@ ln -snf /dsp/adsp/fastrpc_shell_0 "$TARGET_ROOT/usr/lib/dsp/fastrpc_shell_0"
 ln -snf /usr/lib/dsp "$TARGET_ROOT/usr/lib/rfsa/adsp"
 install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-qairt-dsp.sh" "$TARGET_ROOT/etc/profile.d/fv01-qairt-dsp.sh"
 install -m 0644 "$STAGE_DIR/fv01/profile.d/fv01-gpu-opencl.sh" "$TARGET_ROOT/etc/profile.d/fv01-gpu-opencl.sh"
-install -d "$TARGET_ROOT/etc/environment.d"
+install -d "$TARGET_ROOT/etc/environment.d" "$TARGET_ROOT/usr/share/drirc.d"
+install -m 0644 "$STAGE_DIR/fv01/drirc.d/10-qcom-fv-adreno.conf" "$TARGET_ROOT/usr/share/drirc.d/10-qcom-fv-adreno.conf"
 install -m 0644 "$STAGE_DIR/fv01/environment.d/60-fv01-gpu.conf" "$TARGET_ROOT/etc/environment.d/60-fv01-gpu.conf"
 cat > "$TARGET_ROOT/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
@@ -291,8 +299,10 @@ EOF
 
 if [ -f "$STAGE_DIR/fv01/gnome/monitors.xml" ]; then
     install -d -m 0700 "$TARGET_ROOT/home/ubuntu/.config" "$TARGET_ROOT/var/lib/gdm3/.config"
+    install -d -m 0755 "$TARGET_ROOT/etc/xdg"
     install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/home/ubuntu/.config/monitors.xml"
     install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/var/lib/gdm3/.config/monitors.xml"
+    install -m 0644 "$STAGE_DIR/fv01/gnome/monitors.xml" "$TARGET_ROOT/etc/xdg/monitors.xml"
     chroot "$TARGET_ROOT" chown -R ubuntu:ubuntu /home/ubuntu/.config
     chroot "$TARGET_ROOT" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
 fi
@@ -340,13 +350,12 @@ WantedBy=multi-user.target
 EOF
 chmod 0644 "$TARGET_ROOT/etc/systemd/system/adbd.service"
 
-# Configure GDM3 Wayland auto-login for ubuntu and prevent idle suspend / blanking on devboard
+# Configure GDM3 Wayland login screen (AutomaticLogin disabled; started on-demand when display connected)
 if [ -f "$TARGET_ROOT/etc/gdm3/custom.conf" ]; then
     cat > "$TARGET_ROOT/etc/gdm3/custom.conf" << 'EOF'
 [daemon]
 WaylandEnable=true
-AutomaticLoginEnable=true
-AutomaticLogin=ubuntu
+AutomaticLoginEnable=false
 
 [security]
 
@@ -457,7 +466,7 @@ else
     chroot "$TARGET_ROOT" ssh-keygen -A
 fi
 
-chroot "$TARGET_ROOT" systemctl set-default graphical.target
+chroot "$TARGET_ROOT" systemctl set-default multi-user.target
 chroot "$TARGET_ROOT" systemctl enable \
     NetworkManager.service \
     wpa_supplicant.service \
@@ -466,6 +475,7 @@ chroot "$TARGET_ROOT" systemctl enable \
     bluetooth.service \
     fv01-network-loader.service \
     fv01-status-led.service \
+    fv01-display-ondemand.service \
     fv01-usb-gadget-setup.service \
     adbd.service \
     fv01-usb-gadget-watch.service \
@@ -477,6 +487,7 @@ chroot "$TARGET_ROOT" systemctl enable \
 chroot "$TARGET_ROOT" systemctl enable ssh.socket 2>/dev/null || chroot "$TARGET_ROOT" systemctl enable ssh.service || true
 chroot "$TARGET_ROOT" systemctl disable \
     ModemManager.service \
+    nvmf-autoconnect.service \
     pd-mapper.service \
     apt-daily.timer \
     apt-daily-upgrade.timer \

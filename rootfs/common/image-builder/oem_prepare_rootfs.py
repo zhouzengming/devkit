@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Prepare a mounted Ubuntu rootfs directory for OEM image packaging.
+"""Prepare a mounted Ubuntu rootfs directory (FV01 / FV04) for clean OEM distribution.
 
-Resets per-machine identity (/etc/machine-id, OpenSSH host keys), saved network
-profiles, and APT/transient build caches on an offline mounted target directory.
+Resets per-machine identity (/etc/machine-id, OpenSSH host keys), saved Wi-Fi/Bluetooth
+credentials, desktop/browser session state, backup kernels, world-writable permissions,
+logs, and APT/transient build caches on an offline mounted target directory.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import shutil
 from pathlib import Path
+import shutil
+import stat
 
 
 def clear_children(directory: Path, keep_names: set[str] | None = None) -> None:
@@ -27,15 +29,85 @@ def clear_children(directory: Path, keep_names: set[str] | None = None) -> None:
             item.unlink(missing_ok=True)
 
 
+def fix_world_writable(base: Path) -> None:
+    if not base.exists() or base.is_symlink():
+        return
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dp = Path(dirpath)
+        if not dp.is_symlink():
+            st = dp.stat().st_mode
+            # Preserve sticky /tmp-style dirs if ever encountered, clear o+w elsewhere
+            if (st & stat.S_IWOTH) and not (st & stat.S_ISVTX):
+                os.chmod(dp, stat.S_IMODE(st) & ~stat.S_IWOTH & ~stat.S_IWGRP)
+        for fn in filenames:
+            fp = dp / fn
+            if not fp.is_symlink():
+                st = fp.stat().st_mode
+                if st & stat.S_IWOTH:
+                    os.chmod(fp, stat.S_IMODE(st) & ~stat.S_IWOTH & ~stat.S_IWGRP)
+
+
+def detect_board(root: Path) -> str:
+    hostname = (root / "etc" / "hostname").read_text(encoding="utf-8", errors="ignore").lower() if (root / "etc" / "hostname").is_file() else ""
+    if "fv01" in hostname or (root / "var" / "lib" / "fv01-fan").exists():
+        return "fv01"
+    return "fv04"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, required=True, help="Mounted offline rootfs path")
+    ap.add_argument("--board", choices=["auto", "fv01", "fv04"], default="auto", help="Target board")
     args = ap.parse_args()
     root = args.root.resolve()
     if not (root / "etc" / "os-release").is_file():
         raise SystemExit(f"ERROR: {root} is not a mounted Linux rootfs")
 
+    board = detect_board(root) if args.board == "auto" else args.board
+
+    # 1. Converge /boot backup artifacts
+    boot_dir = root / "boot"
+    if boot_dir.is_dir():
+        for item in list(boot_dir.iterdir()):
+            if item.name.endswith((".bak", ".old")) or "-debug" in item.name or "-dbg" in item.name:
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+
+    # 2. Clean accounts (/home/ubuntu & /root)
     clear_children(root / "home", keep_names={"ubuntu"})
+    ubuntu_home = root / "home" / "ubuntu"
+    if ubuntu_home.is_dir():
+        clear_children(
+            ubuntu_home,
+            keep_names={
+                ".bashrc",
+                ".profile",
+                ".bash_logout",
+                ".config",
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Music",
+                "Pictures",
+                "Public",
+                "Templates",
+                "Videos",
+            },
+        )
+        for xdg_sub in ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos"):
+            clear_children(ubuntu_home / xdg_sub)
+        clear_children(ubuntu_home / ".config", keep_names={"monitors.xml"})
+
+    root_home = root / "root"
+    if root_home.is_dir():
+        clear_children(root_home, keep_names={".bashrc", ".profile"})
+
+    clear_children(root / "var" / "lib" / "gdm3" / ".cache")
+    clear_children(root / "var" / "lib" / "gdm3" / ".local")
+
+    # 3. Clean saved Wi-Fi, Bluetooth, DHCP & transient state
     clear_children(root / "etc" / "NetworkManager" / "system-connections")
     clear_children(root / "etc" / "netplan", keep_names={"01-network-manager-all.yaml"})
     clear_children(root / "var" / "lib" / "NetworkManager")
@@ -44,14 +116,31 @@ def main() -> int:
     clear_children(root / "tmp")
     clear_children(root / "var" / "tmp")
     clear_children(root / "var" / "crash")
+    clear_children(root / "var" / "lib" / "systemd" / "coredump")
     clear_children(root / "var" / "lib" / "apt" / "lists")
-    clear_children(root / "var" / "cache" / "apt" / "archives")
+    clear_children(root / "var" / "cache" / "apt" / "archives", keep_names={"partial", "lock"})
+    clear_children(root / "var" / "cache" / "apt" / "archives" / "partial")
     clear_children(root / "var" / "log" / "journal")
+    clear_children(root / "var" / "log" / "apt")
 
     for bin_cache in (root / "var" / "cache" / "apt").glob("*.bin"):
         bin_cache.unlink(missing_ok=True)
+    for log_f in (root / "var" / "log").glob("*.log*"):
+        if log_f.is_file() and not log_f.is_symlink():
+            log_f.write_bytes(b"")
+    for utmp_name in ("wtmp", "btmp", "lastlog"):
+        uf = root / "var" / "log" / utmp_name
+        if uf.is_file() and not uf.is_symlink():
+            uf.write_bytes(b"")
+
+    # 4. Reset per-machine SSH host keys, RDP TLS keys & machine-id
     for key_file in (root / "etc" / "ssh").glob("ssh_host_*"):
         key_file.unlink(missing_ok=True)
+    grd_cert_dir = (
+        root / "var" / "lib" / "gnome-remote-desktop" / ".local" / "share" / "gnome-remote-desktop" / "certificates"
+    )
+    for rdp_key in ("rdp-tls.crt", "rdp-tls.key"):
+        (grd_cert_dir / rdp_key).unlink(missing_ok=True)
 
     machine_id = root / "etc" / "machine-id"
     machine_id.write_bytes(b"")
@@ -62,22 +151,22 @@ def main() -> int:
     dbus_mid.unlink(missing_ok=True)
     dbus_mid.symlink_to("/etc/machine-id")
 
-    for acct_dir in (root / "root", root / "home" / "ubuntu"):
-        if acct_dir.is_dir():
-            shutil.rmtree(acct_dir / ".cache", ignore_errors=True)
-    (root / "home" / "ubuntu" / ".config" / "gnome-initial-setup-done").unlink(missing_ok=True)
-
-    fan_dir = root / "var" / "lib" / "fv04-fan"
+    # 5. Default fan mode = auto
+    fan_dir = root / "var" / "lib" / f"{board}-fan"
     fan_dir.mkdir(parents=True, exist_ok=True)
     (fan_dir / "mode").write_text("auto\n", encoding="utf-8")
+    (fan_dir / "state").write_text("auto\n", encoding="utf-8")
 
+    # 6. Normalize system & module permissions (eliminate world-writable files/dirs)
+    for sys_sub in ("boot", "etc", "usr/local", "opt", "lib/modules", "root"):
+        fix_world_writable(root / sys_sub)
     mod_root = root / "lib" / "modules"
     if mod_root.is_dir():
         for kdir in mod_root.iterdir():
             if kdir.is_dir():
                 os.chmod(kdir, 0o755)
 
-    print("OEM_PREPARE_ROOTFS_OK")
+    print(f"OEM_PREPARE_ROOTFS_OK ({board})")
     return 0
 
 
