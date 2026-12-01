@@ -26,6 +26,10 @@ python -m venv .venv
 - `tools/firmware/`（详细说明见 [`firmware.md`](firmware.md)）：
   - `stage_board_firmware.py`：双板统一（`--board {fv01,fv04}`）全量私有固件只读提取、PIL 合并与 `board-2.bin` 合成工具，支持 `--host` 在线流式提取与 `--from-backup` 离线重建；
   - `build_audioreach_tplg.py`：Qualcomm AudioReach 音频拓扑构建工具（扩展注入 `SECONDARY_MI2S_RX` HDMI 音频后端）。
+- `tools/rootfs/`（详细说明见 [`rootfs.md`](rootfs.md)）：
+  - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 LTS GNOME Wayland `chroot` 自动化装机脚本；
+  - `oem_prepare_rootfs.py`：离线根文件系统机器标识、无线凭据与缓存脱敏清理工具（`--root <dir> --board {auto,fv01,fv04}`）；
+  - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`。
 - `tools/target/`：

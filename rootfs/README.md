@@ -1,6 +1,6 @@
 # Ubuntu 26.04 根文件系统与板级策略目录 (`rootfs/`)
 
-本目录遵循 **「机制在内核，策略在用户态」** 原则，维护 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) 的 **Ubuntu 26.04 LTS (`resolute`) ARM64 镜像自动化构建流、跨板通用运行策略层、开源用户态加速补丁及单板专属运行配置**。
+本目录遵循 **「机制在内核，策略在用户态」** 原则，纯正维护部署至 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) 目标系统内的**跨板通用运行策略层、板端开源用户态源码补丁及单板专属运行配置**；配套的 `chroot` 装机、离线脱敏清理与双内核安装脚本统一位于 [`../tools/rootfs/`](../tools/rootfs/)。
 
 ---
 
@@ -8,14 +8,12 @@
 
 ```text
 rootfs/
-├── common/                        # 双板共用构建流、源码补丁与通用策略覆盖层
+├── common/                        # 双板共用系统策略覆盖层与板端用户态源码补丁
 │   ├── overlay-base/              # 双板完全一致的 24 项系统策略 (按需桌面、adbd 增强垫片、网络/GPU/VPU/dconf/APT/sysctl)
-│   ├── image-builder/             # Ubuntu 26.04 chroot 装机脚本、OEM 脱敏清理脚本与无损试用 initramfs 构建器
-│   ├── chromium-qcom-fv/          # 适配 FV01 Venus 与 FV04 Iris 的双板自适应 ungoogled-chromium VPU 硬解补丁器
-│   └── userspace-src/             # 公开 fastrpc 补丁、Gunyah 轻量级 VMM 源码 (gunyah-vmm/)、Resources 监控补丁与旧版 Mesa 编译脚本
-└── board-packages/                # 仅存放与具体 SoC / 硬件强绑定的差异化运行配置
+│   └── userspace-src/             # 公开 fastrpc 补丁、Gunyah 轻量级 VMM 源码 (gunyah-vmm/) 与 Resources 硬件监控补丁
+└── board-packages/                # 仅存放安装至目标系统的单板差异化运行配置与板端守护脚本
     ├── fv01/                      # QCS6490 专属：40-Pin fv01-dtoverlay、fv01-eud、NCM+ADB、Hexagon v68、WCD9385+DMIC UCM2
-    └── fv04/                      # QCS8550 专属：5.15/主线双内核兼容安装器、NCM+ADB+ACM、绿灯 brightness=1、双键风扇、VA-API、AudioReach UCM2
+    └── fv04/                      # QCS8550 专属：5.15/主线双内核隔离单元、NCM+ADB+ACM、绿灯 brightness=1、双键风扇、VA-API、AudioReach UCM2
 ```
 
 ---
@@ -24,32 +22,32 @@ rootfs/
 
 ### 方式一：在 FV04 原厂系统上安装主线双内核兼容支持包
 
-将主线模块、提取好的固件、`rootfs/common/overlay-base/` 与 `rootfs/board-packages/fv04/` 放到板端 `/var/tmp/devkit-work/fv04-staging/`（子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`）后执行：
+将主线模块、提取好的固件、`rootfs/common/overlay-base/`、`rootfs/board-packages/fv04/` 与 [`../tools/rootfs/install_mainline_support.sh`](../tools/rootfs/install_mainline_support.sh) 上传至板端 `/var/tmp/devkit-work/fv04-staging/`（子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`）后执行：
 
 ```bash
 sudo STAGE_BASE=/var/tmp/devkit-work/fv04-staging \
-     sh /var/tmp/devkit-work/fv04-staging/board-package/scripts/install-fv04-mainline-support.sh --install
+     sh /var/tmp/devkit-work/fv04-staging/install_mainline_support.sh --board fv04 --install
 ```
 
 ### 方式二：从零构建全新 Ubuntu 26.04 LTS ARM64 根文件系统
 
-将官方 Ubuntu 26.04 ARM64 `ubuntu-base` 解压至目标挂载点后，在 ARM64 环境运行对应装机脚本（在完整检出的仓库内运行时会自动定位 `common/` 与 `board-packages/`）：
+将官方 Ubuntu 26.04 ARM64 `ubuntu-base` 解压至目标挂载点后，在 ARM64 环境调用 [`../tools/rootfs/provision_ubuntu2604_chroot.sh`](../tools/rootfs/provision_ubuntu2604_chroot.sh)（在完整检出的仓库内运行时会自动定位 `rootfs/common/`、`rootfs/board-packages/`、`firmware/staging/` 与 `uefi/extlinux/`）：
 
 ```bash
 # 构建 FV04 Ubuntu 26.04 根分区
 sudo TARGET_ROOT=/mnt/fv04-ubuntu2604 ROOT_UUID=<ext4-uuid> \
-     bash rootfs/common/image-builder/provision_fv04_ubuntu2604_chroot.sh
+     bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04
 
 # 构建 FV01 Ubuntu 26.04 根分区
 sudo TARGET_ROOT=/mnt/nvme2604 ROOT_UUID=<ext4-uuid> \
-     bash rootfs/common/image-builder/provision_fv01_ubuntu2604_chroot.sh
+     bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01
 
 # 离线打包分发镜像前执行 OEM 脱敏清理
-python3 rootfs/common/image-builder/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board fv04
+python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board fv04
 ```
 
 ---
 
 ## 3. 详细说明
 
-公开 FastRPC、`ungoogled-chromium` 硬件视频解码 `.deb` 构建与 Gunyah 虚拟机编译运行步骤请参阅 [`../docs/modules/rootfs.md`](../docs/modules/rootfs.md)。
+公开 FastRPC、独立子仓 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) 硬件视频解码 `.deb` 构建与 Gunyah 虚拟机编译运行步骤请参阅 [`../docs/modules/rootfs.md`](../docs/modules/rootfs.md)。

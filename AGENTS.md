@@ -15,8 +15,8 @@
 | `kernel/` | 入口 `README.md`；`linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img`、二级散落文档 | 追踪 `README.md`，忽略子仓工作树 |
 | `firmware/` | 入口 `README.md`；`manifests/`（固件 SHA-256 清单与原厂 DTBO 符号隔离表）；提取产物输出至 `staging/<board>/` | 宿主机提取脚本（应放 `tools/firmware/`）；未经清单记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪 `README.md` 与清单，忽略 `staging/` |
 | `uefi/` | 入口 `README.md`；`u-boot/`（保留入口 `README.md`，子仓检出至 `u-boot/src/`）；`extlinux/` 启动菜单模板；`tfa-optee/` FV01 EL2 配套补丁；`project-mu/` Project Mu UEFI 离线草案（待实机实现验证） | 宿主机构建与封装脚本（应放 `tools/bootimg/`）；编译中间目录 `Build/`、已证伪实验代码、原厂闭源 `.efi` 二进制、成品 `.img` | 追踪配置/补丁，忽略 `u-boot/src/` |
-| `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用策略、Ubuntu ARM64 镜像构建流、开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、脚本、补丁与配置 |
-| `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 引导器构建与镜像封装、`firmware/` 固件提取与拓扑合成、`release/` 定型产物归档、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
+| `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用运行策略、`userspace-src/` 板端开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行配置与守护脚本） | 宿主机构建与安装工具（应放 `tools/rootfs/`）；大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、板端脚本、补丁与配置 |
+| `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 引导器构建与镜像封装、`firmware/` 固件提取与拓扑合成、`rootfs/` 根文件系统装机与脱敏安装、`release/` 定型产物归档、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
 | `release/` | 入口 `README.md`；由 `tools/release/` 生成的 `<board>/{kernel,bootloader,packages}/` 固定目录结构，本地归档已验证黄金镜像与 `SHA256SUMS.txt`（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、手工随机命名的版本子目录、源码补丁副本或二级散落文档 | 仅追踪 `README.md`，其余忽略 |
 | `resources/` | 入口 `README.md`；`shared/` 公共资料；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 仅追踪 `README.md`，其余忽略 |
 | `scratch/` | 入口 `README.md`；**一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告） | 不可再生的唯一正式源码或救砖备份（定型后须提炼合入主工程域与 `docs/`） | 仅追踪 `README.md`，其余忽略 |

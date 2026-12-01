@@ -1,27 +1,68 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Install (or uninstall) FV04 mainline 7.3.1 modules, staged firmwares, shared
-# overlay-base policies, and dual-kernel-safe systemd helpers onto FV04's Ubuntu rootfs (/dev/sda4).
+# Install (or uninstall) mainline 7.3.1 modules, staged firmwares, shared
+# overlay-base policies, and dual-kernel-safe systemd helpers onto a factory Ubuntu rootfs.
 #
 # All installed scripts/units check `uname -r` (or ConditionKernelVersion) and
-# no-op on factory 5.15.x, so rebooting back into factory boot_a is 100% unaffected.
+# no-op on the factory kernel, so rebooting back into factory boot_a is unaffected.
+#
+# Usage:
+#   sh tools/rootfs/install_mainline_support.sh [--board fv04] [--check | --install | --uninstall]
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-STAGE_BASE="${STAGE_BASE:-/var/tmp/devkit-work/fv04-staging}"
+DEVKIT_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." 2>/dev/null && pwd || true)"
+BOARD="${BOARD:-fv04}"
+MODE="--check"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --board)
+            BOARD="${2:-}"
+            shift 2
+            ;;
+        --check|--install|--uninstall)
+            MODE="$1"
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,10p' "$0"
+            exit 0
+            ;;
+        *)
+            echo "Usage: sh tools/rootfs/install_mainline_support.sh [--board fv04] [--check | --install | --uninstall]" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$BOARD" != "fv04" ]; then
+    echo "ERROR: factory dual-kernel staging installer currently supports --board fv04 (for FV01 use provision_ubuntu2604_chroot.sh --board fv01)." >&2
+    exit 2
+fi
+
+STAGE_BASE="${STAGE_BASE:-/var/tmp/devkit-work/${BOARD}-staging}"
 if [ -d "$STAGE_BASE/board-package" ]; then
     BP="${BP:-$STAGE_BASE/board-package}"
+elif [ -n "$DEVKIT_ROOT" ] && [ -d "$DEVKIT_ROOT/rootfs/board-packages/$BOARD" ]; then
+    BP="${BP:-$DEVKIT_ROOT/rootfs/board-packages/$BOARD}"
 else
-    BP="${BP:-$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)}"
+    BP="${BP:-$STAGE_BASE/board-package}"
 fi
 if [ -d "$STAGE_BASE/overlay-base" ]; then
     OVERLAY="${OVERLAY:-$STAGE_BASE/overlay-base}"
-elif [ -d "$SCRIPT_DIR/../../../common/overlay-base" ]; then
-    OVERLAY="${OVERLAY:-$(CDPATH= cd -- "$SCRIPT_DIR/../../../common/overlay-base" && pwd)}"
+elif [ -n "$DEVKIT_ROOT" ] && [ -d "$DEVKIT_ROOT/rootfs/common/overlay-base" ]; then
+    OVERLAY="${OVERLAY:-$DEVKIT_ROOT/rootfs/common/overlay-base}"
 else
     OVERLAY="${OVERLAY:-$STAGE_BASE/overlay-base}"
 fi
-MODE="${1:---check}"
+if [ -d "$STAGE_BASE/firmware" ]; then
+    FW_STAGE="${FW_STAGE:-$STAGE_BASE/firmware}"
+elif [ -n "$DEVKIT_ROOT" ] && [ -d "$DEVKIT_ROOT/firmware/staging/$BOARD" ]; then
+    FW_STAGE="${FW_STAGE:-$DEVKIT_ROOT/firmware/staging/$BOARD}"
+else
+    FW_STAGE="${FW_STAGE:-$STAGE_BASE/firmware}"
+fi
 
 FACTORY_ONLY_SERVICES="usb.service usbd.service ethd.service init_post_boot.service init_display.service init_audio.service bt_dlkm.service wlan_daemon.service start_cnss_daemon.service start_cnss_daemon_w.service qrtr_ns.service pdmapper.service qseecomd_init.service qseecomd.service smcinvoke.service binderfs.service servicemanager.service qmmf-server.service cdsp.service eva.service data-init.service msmirqbalance.service qcedev.service qrb_ros_startup.service qrng.service rmt_storage.service sscrpcd.service subsystem-ramdump.service tz_log.service"
 
@@ -29,7 +70,7 @@ case "$MODE" in
     --check)
         echo "=== FV04 Mainline Staging Check ($STAGE_BASE) ==="
         ls -ld "$STAGE_BASE/rootfs/lib/modules/"* 2>/dev/null || echo "  (modules not staged)"
-        ls -ld "$STAGE_BASE/firmware/"* 2>/dev/null || echo "  (firmware not staged)"
+        ls -ld "$FW_STAGE/"* 2>/dev/null || echo "  (firmware not staged: $FW_STAGE)"
         ls -ld "$BP/"* 2>/dev/null || echo "  (board-package not staged: $BP)"
         ls -ld "$OVERLAY/"* 2>/dev/null || echo "  (overlay-base not staged: $OVERLAY)"
         ;;
@@ -52,19 +93,19 @@ case "$MODE" in
         echo "Installing non-conflicting mainline firmwares into /lib/firmware/ ..."
         mkdir -p /lib/firmware/qcom/qcs8550 /lib/firmware/qcom/sm8550 /lib/firmware/qcom/vpu \
                  /lib/firmware/ath12k/WCN7850/hw2.0
-        for f in "$STAGE_BASE/firmware/qcom/"*; do
+        for f in "$FW_STAGE/qcom/"*; do
             [ -f "$f" ] || continue
             [ -e "/lib/firmware/qcom/$(basename "$f")" ] || cp -a "$f" /lib/firmware/qcom/
         done
-        cp -af "$STAGE_BASE/firmware/qcom/qcs8550/"* /lib/firmware/qcom/qcs8550/
-        cp -af "$STAGE_BASE/firmware/qcom/sm8550/"* /lib/firmware/qcom/sm8550/
-        cp -af "$STAGE_BASE/firmware/qcom/vpu/"* /lib/firmware/qcom/vpu/
-        cp -af "$STAGE_BASE/firmware/ath12k/WCN7850/hw2.0/"* /lib/firmware/ath12k/WCN7850/hw2.0/
+        cp -af "$FW_STAGE/qcom/qcs8550/"* /lib/firmware/qcom/qcs8550/
+        cp -af "$FW_STAGE/qcom/sm8550/"* /lib/firmware/qcom/sm8550/
+        cp -af "$FW_STAGE/qcom/vpu/"* /lib/firmware/qcom/vpu/
+        cp -af "$FW_STAGE/ath12k/WCN7850/hw2.0/"* /lib/firmware/ath12k/WCN7850/hw2.0/
         if [ ! -L /lib/firmware/qca ]; then
             mkdir -p /lib/firmware/qca
-            cp -an "$STAGE_BASE/firmware/qca/"* /lib/firmware/qca/
+            cp -an "$FW_STAGE/qca/"* /lib/firmware/qca/
         fi
-        [ -f /lib/firmware/renesas_usb_fw.mem ] || cp -a "$STAGE_BASE/firmware/renesas_usb_fw.mem" /lib/firmware/
+        [ -f /lib/firmware/renesas_usb_fw.mem ] || cp -a "$FW_STAGE/renesas_usb_fw.mem" /lib/firmware/
 
         echo "Installing shared overlay-base & dual-kernel-safe FV04 board-package units ..."
         # Remove pre-unification duplicate names if upgrading an earlier staging install

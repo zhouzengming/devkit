@@ -100,7 +100,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ## 5. 部署 Ubuntu 26.04 LTS 根文件系统
 
-可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `provision_fv01_ubuntu2604_chroot.sh` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。
+可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。
 
 ---
 

@@ -107,7 +107,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 5 步：安装板级支持包或构建 Ubuntu 26.04 LTS 根文件系统
 
-按 [根文件系统指南](docs/modules/rootfs.md) 选择在原厂系统上安装双内核兼容支持包（`install-fv04-mainline-support.sh`），或使用 `provision_fv0{1,4}_ubuntu2604_chroot.sh` 构建完整的 Ubuntu 26.04 LTS GNOME Wayland 根文件系统。
+按 [根文件系统指南](docs/modules/rootfs.md) 调用 `tools/rootfs/` 下的工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），或使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建完整的 Ubuntu 26.04 LTS GNOME Wayland 根文件系统。
 
 ---
 
@@ -120,8 +120,8 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 ├── kernel/         # 主线 Linux 内核子仓检出位置 (zhouzengming/linux @ qcom-fv/7.3.1)
 ├── firmware/       # 双板对称固件 SHA-256 清单、ABL DTBO 符号隔离表与本地暂存固件树
 ├── uefi/           # 开源 U-Boot 子仓检出位置 (zhouzengming/u-boot @ qcom-fv/2026.10)、extlinux 模板与 TF-A/OP-TEE 补丁
-├── rootfs/         # Ubuntu 26.04 根文件系统构建脚本、跨板通用策略层与板级配置包
-├── tools/          # 宿主机全套双板通用工具（分区备份、固件提取、引导构建与镜像封装、定型发布、串口与压测）
+├── rootfs/         # 跨板通用运行策略层、板端开源用户态源码补丁与单板配置包
+├── tools/          # 宿主机全套双板通用工具（分区备份、固件提取、引导与镜像封装、根文件系统装机、定型发布、串口与压测）
 ├── release/        # 本地已验证定型镜像归档目录（二进制产物忽略不入仓）
 ├── resources/      # 本地只读原厂刷机包、资料与实机分区备份目录（备份内容忽略不入仓）
 └── scratch/        # 本地临时日志、候选测试镜像与过程报告目录（临时内容忽略不入仓）

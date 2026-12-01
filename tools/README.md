@@ -21,6 +21,10 @@ tools/
 ├── firmware/
 │   ├── stage_board_firmware.py      # 双板统一全量私有固件提取与合成工具 (--board {fv01,fv04}，输出至 firmware/staging/)
 │   └── build_audioreach_tplg.py     # Qualcomm AudioReach 音频拓扑构建工具（扩展合成 SECONDARY_MI2S_RX HDMI 音频后端）
+├── rootfs/
+│   ├── provision_ubuntu2604_chroot.sh # 双板统一 Ubuntu 26.04 LTS GNOME Wayland chroot 自动化装机脚本 (--board {fv01,fv04})
+│   ├── oem_prepare_rootfs.py        # 离线根分区 OEM 分发前置脱敏清理工具 (--root <dir> --board {auto,fv01,fv04})
+│   └── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
 ├── release/
 │   └── stage_board_release.py       # 双板通用定型产物归档工具（强制 release/<board>/{kernel,bootloader,packages} 固定结构并生成 SHA256SUMS.txt）
 └── target/

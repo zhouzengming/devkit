@@ -56,10 +56,10 @@ PBL (Boot ROM)
    make ARCH=arm64 O=out/fv04 -j$(nproc) Image dtbs modules
    ```
 2. **在原厂根文件系统上安装双内核兼容支持包**：
-   将 `modules_install` 产物、`firmware/staging/fv04/` 固件、`rootfs/common/overlay-base/` 与 `rootfs/board-packages/fv04/` 上传至板端 `/var/tmp/devkit-work/fv04-staging/`（对应子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`），执行：
+   将 `modules_install` 产物、`firmware/staging/fv04/` 固件、`rootfs/common/overlay-base/`、`rootfs/board-packages/fv04/` 及 [`../../tools/rootfs/install_mainline_support.sh`](../../tools/rootfs/install_mainline_support.sh) 上传至板端 `/var/tmp/devkit-work/fv04-staging/`（对应子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`），执行：
    ```bash
    sudo STAGE_BASE=/var/tmp/devkit-work/fv04-staging \
-        sh /var/tmp/devkit-work/fv04-staging/board-package/scripts/install-fv04-mainline-support.sh --install
+        sh /var/tmp/devkit-work/fv04-staging/install_mainline_support.sh --board fv04 --install
    ```
    所有新增服务均带内核版本判断，重启回原厂 `5.15` 内核时自动跳过，互不干扰。
 3. **封装带原厂 DTBO 符号隔离的 Android Boot `v2` 镜像并临时启动**：
@@ -93,7 +93,7 @@ PBL (Boot ROM)
 
 ### 4.2 构建或刷入 Ubuntu 26.04 LTS 系统
 
-- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `provision_fv04_ubuntu2604_chroot.sh`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码），离线打包分发前运行 `oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存。
+- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码），离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存。
 - **使用 9008 刷机包时的冷启动注意事项**：
   QCS8550 的 Firehose 编程器（`xbl_s_devprg_ns.melf`）要求芯片处于**冷复位（Cold Boot）**状态（若从已加载过 `SHRM` 的运行态系统热复位进 `9008`，编程器初始化 DDR 时会自动硬复位退出）。因此需要手工进入 `9008` 刷机时，请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口后执行烧录脚本。
 
