@@ -103,7 +103,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 4 步：编译开源引导器（可选）
 
-检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/`，按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash uefi/scripts/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
+检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash uefi/scripts/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
 
 ### 第 5 步：安装板级支持包或构建 Ubuntu 26.04 LTS 根文件系统
 

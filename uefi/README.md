@@ -8,7 +8,7 @@
 
 ```text
 uefi/
-├── u-boot/                        # (.gitignore 忽略子仓工作树) 双板融合 U-Boot 仓库检出目录 (分支: qcom-fv/2026.10)
+├── u-boot/                        # U-Boot 挂载目录（保留 u-boot/README.md，源码检出至 u-boot/src/）
 ├── extlinux/                      # 根分区 /boot/extlinux/extlinux.conf 启动菜单模板
 │   ├── fv01.conf                  # FV01 原生 EL2 (/dev/kvm) 启动菜单模板
 │   └── fv04.conf                  # FV04 UFS 主线内核与 .bak 回退启动菜单模板
@@ -28,15 +28,17 @@ uefi/
 
 ### 第 1 步：首次检出双板融合 U-Boot 仓库
 
+详见 [`u-boot/README.md`](u-boot/README.md)：
+
 - **在 Linux / WSL2 或开发板原生 `aarch64` 环境中**：
   ```bash
-  git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot
+  git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src
   ```
 - **在 Windows NTFS 文件系统中**（克隆前先对空目录开启大小写敏感）：
   ```powershell
-  New-Item -ItemType Directory -Force uefi\u-boot | Out-Null
-  fsutil.exe file setCaseSensitiveInfo "$PWD\uefi\u-boot" enable
-  git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot
+  New-Item -ItemType Directory -Force uefi\u-boot\src | Out-Null
+  fsutil.exe file setCaseSensitiveInfo "$PWD\uefi\u-boot\src" enable
+  git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src
   ```
 
 ### 第 2 步：构建双板开源 U-Boot 镜像（Linux / WSL2）
@@ -50,10 +52,10 @@ bash uefi/scripts/build_uboot.sh --board fv04
 bash uefi/scripts/build_uboot.sh --board fv01
 ```
 
-也可直接在 `uefi/u-boot` 源码树中按与 `kernel/linux` 一致的 Kbuild 配置片段方式编译：
+也可直接在 `uefi/u-boot/src` 源码树中按与 `kernel/linux` 一致的 Kbuild 配置片段方式编译：
 
 ```bash
-cd uefi/u-boot
+cd uefi/u-boot/src
 make O=out/fv01 qcom_fv_defconfig fv01.config
 make O=out/fv04-chainload qcom_fv_defconfig fv04.config
 make O=out/fv04-uefi qcom_fv_defconfig fv04.config uefi-mbn.config

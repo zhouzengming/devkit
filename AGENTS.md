@@ -14,7 +14,7 @@
 | `boards/` | 入口 `README.md`；`<board>.yaml` 板级连接与镜像打包参数配置 | 二级散落文档、源码、二进制文件 | 追踪 |
 | `kernel/` | 入口 `README.md`；`linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img`、二级散落文档 | 追踪 `README.md`，忽略子仓工作树 |
 | `firmware/` | 入口 `README.md`；`manifests/`（固件 SHA-256 清单与原厂 DTBO 符号隔离表）；提取产物输出至 `staging/<board>/` | 宿主机提取脚本（应放 `tools/firmware/`）；未经清单记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪 `README.md` 与清单，忽略 `staging/` |
-| `uefi/` | 入口 `README.md`；`u-boot/`（多平台 U-Boot 子仓挂载点）；`extlinux/` 启动菜单模板；`tfa-optee/` FV01 EL2 配套补丁；`scripts/` 统一构建脚本；`project-mu/` Project Mu UEFI 离线草案（待实机实现验证） | 编译中间目录 `Build/`、已证伪实验代码、原厂闭源 `.efi` 二进制、成品 `.img` | 追踪配置/脚本，忽略 `u-boot/` 子仓 |
+| `uefi/` | 入口 `README.md`；`u-boot/`（保留入口 `README.md`，子仓检出至 `u-boot/src/`）；`extlinux/` 启动菜单模板；`tfa-optee/` FV01 EL2 配套补丁；`scripts/` 统一构建脚本；`project-mu/` Project Mu UEFI 离线草案（待实机实现验证） | 编译中间目录 `Build/`、已证伪实验代码、原厂闭源 `.efi` 二进制、成品 `.img` | 追踪配置/脚本，忽略 `u-boot/src/` |
 | `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用策略、Ubuntu ARM64 镜像构建流、开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、脚本、补丁与配置 |
 | `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 封装器、`firmware/` 固件提取与拓扑合成、`release/` 定型产物归档、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
 | `release/` | 入口 `README.md`；由 `tools/release/` 生成的 `<board>/{kernel,bootloader,packages}/` 固定目录结构，本地归档已验证黄金镜像与 `SHA256SUMS.txt`（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、手工随机命名的版本子目录、源码补丁副本或二级散落文档 | 仅追踪 `README.md`，其余忽略 |

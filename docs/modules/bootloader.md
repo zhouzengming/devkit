@@ -6,7 +6,7 @@
 
 ## 1. 目录与子仓结构
 
-- `uefi/u-boot/`（`.gitignore` 忽略子仓工作树）：检出 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`），内部按标准主线目录维护双板支持：
+- `uefi/u-boot/`（仅追踪 [`README.md`](../../uefi/u-boot/README.md)，子仓工作树检出至 `uefi/u-boot/src/` 并由 `.gitignore` 忽略）：维护 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`），内部按标准主线目录组织双板支持：
   - 公共基础配置：`configs/qcom_fv_defconfig`（基于 `qcom_defconfig`，统一开启 `18d1:d00d` USB Fastboot、`sysboot`、PSCI 复位与 Android Boot 镜像支持）；
   - 板级配置片段：`board/qualcomm/fv01.config`、`board/qualcomm/fv04.config`、`board/qualcomm/uefi-mbn.config`；
   - 板级环境与设备树：`board/qualcomm/{fv01,fv04}.env`、`dts/upstream/src/arm64/qcom/{qcs6490-fv01,qcs8550-fv04}.dts`、`arch/arm/dts/qcs6490-fv01-u-boot.dtsi`；
@@ -22,9 +22,9 @@
 
 1. **首次检出 `zhouzengming/u-boot` 仓库**（需安装 `gcc-aarch64-linux-gnu`、`bison`、`flex`、`swig`、`dtc`、`python3-pyelftools`）：
    ```bash
-   git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot
+   git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src
    ```
-   *（若在 Windows NTFS 下检出，请先对空的 `uefi\u-boot` 目录执行 `fsutil.exe file setCaseSensitiveInfo "$PWD\uefi\u-boot" enable`，并加 `-c core.autocrlf=false -c core.symlinks=false` 克隆；`build_uboot.sh` 在 WSL2 中运行时会自动在临时目录展开符号链接并完成隔离编译。）*
+   *（若在 Windows NTFS 下检出，请先对空的 `uefi\u-boot\src` 目录执行 `fsutil.exe file setCaseSensitiveInfo "$PWD\uefi\u-boot\src" enable`，并加 `-c core.autocrlf=false -c core.symlinks=false` 克隆；`build_uboot.sh` 在 WSL2 中运行时会自动在临时目录展开符号链接并完成隔离编译。）*
 
 2. **构建 FV04 开源 U-Boot 镜像**：
    ```bash

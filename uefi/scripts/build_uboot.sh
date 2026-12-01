@@ -37,7 +37,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEVKIT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-UBOOT_SRC="${UBOOT_SRC:-${DEVKIT_ROOT}/uefi/u-boot}"
+UBOOT_SRC="${UBOOT_SRC:-${DEVKIT_ROOT}/uefi/u-boot/src}"
 OUT_DIR="${OUT_DIR:-${DEVKIT_ROOT}/scratch/${BOARD}/images}"
 
 if [[ "$(uname -m)" == "aarch64" ]]; then
@@ -48,7 +48,7 @@ fi
 
 if [[ ! -d "${UBOOT_SRC}/.git" ]]; then
     echo "ERROR: U-Boot repository not found at ${UBOOT_SRC}" >&2
-    echo "Clone it first: git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot" >&2
+    echo "Clone it first: git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src" >&2
     exit 1
 fi
 
