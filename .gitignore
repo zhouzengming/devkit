@@ -22,4 +22,5 @@ firmware/staging/
 # Nested git working trees & vendor reference kernels
 kernel/linux/
 kernel/vendor-ref/
+uefi/u-boot/
 rootfs/common/userspace-src/fastrpc-public/

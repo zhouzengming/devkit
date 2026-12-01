@@ -83,8 +83,8 @@ PBL (Boot ROM)
 
 ### 4.1 编译并先从内存验证开源 U-Boot
 
-1. 按 [`../modules/bootloader.md`](../modules/bootloader.md) 运行 `uefi/scripts/build_fv04_uboot.sh`，产出 `u-boot-fv04-chainload.img` 与 `u-boot-fv04-uefi.mbn`；
-2. 在板端根分区 `/dev/sda4` 放置 `/boot/extlinux/extlinux.conf`（模板见 [`../../uefi/esp-grub/fv04/extlinux.conf`](../../uefi/esp-grub/fv04/extlinux.conf)）、主线内核 `/boot/vmlinuz-7.3.1-fv04`（同时保留一份 `/boot/vmlinuz-7.3.1-fv04.bak` 备用内核）与 `/boot/qcs8550-fv04.dtb`；
+1. 按 [`../modules/bootloader.md`](../modules/bootloader.md) 检出 `uefi/u-boot` 并运行 `bash uefi/scripts/build_uboot.sh --board fv04`，产出 `u-boot-fv04-chainload.img` 与 `u-boot-fv04-uefi.mbn`；
+2. 在板端根分区 `/dev/sda4` 放置 `/boot/extlinux/extlinux.conf`（模板见 [`../../uefi/extlinux/fv04.conf`](../../uefi/extlinux/fv04.conf)）、主线内核 `/boot/vmlinuz-7.3.1-fv04`（同时保留一份 `/boot/vmlinuz-7.3.1-fv04.bak` 备用内核）与 `/boot/qcs8550-fv04.dtb`；
 3. 先通过内存链式引导验证 U-Boot 能否正常读取 UFS 启动主线系统：
    ```powershell
    fastboot boot scratch/fv04/images/u-boot-fv04-chainload.img

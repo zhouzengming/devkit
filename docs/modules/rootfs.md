@@ -36,7 +36,7 @@ sudo STAGE_BASE=/var/tmp/devkit-work/fv04-staging \
 
 在开发板原生 `aarch64` 环境（或配置了 `qemu-user-static` 的 ARM64 `chroot` 主机）中：
 
-1. 将官方 Ubuntu 26.04 ARM64 `ubuntu-base` 解压至挂载的目标 `ext4` 分区（如 `/mnt/fv04-ubuntu2604`）。若直接在完整检出的仓库目录中运行构建脚本，脚本会自动定位 `rootfs/common/overlay-base/`、`rootfs/common/userspace-src/`、`rootfs/board-packages/<board>/` 与 `uefi/esp-grub/<board>/extlinux.conf`；若通过独立暂存目录 `STAGE_DIR` 运行，按子目录放入 `overlay-base/`、`fv01/`（或 `fv04/`）、`userspace-src/` 与提取好的 `firmware/` 即可；
+1. 将官方 Ubuntu 26.04 ARM64 `ubuntu-base` 解压至挂载的目标 `ext4` 分区（如 `/mnt/fv04-ubuntu2604`）。若直接在完整检出的仓库目录中运行构建脚本，脚本会自动定位 `rootfs/common/overlay-base/`、`rootfs/common/userspace-src/`、`rootfs/board-packages/<board>/` 与 `uefi/extlinux/<board>.conf`；若通过独立暂存目录 `STAGE_DIR` 运行，按子目录放入 `overlay-base/`、`fv01/`（或 `fv04/`）、`userspace-src/` 与提取好的 `firmware/` 即可；
 2. 执行对应板型的自动化构建脚本：
    ```bash
    # FV04 (QCS8550)

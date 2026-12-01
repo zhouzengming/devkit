@@ -198,9 +198,9 @@ fi
 if [ -f "$STAGE_DIR/extlinux/extlinux.conf" ]; then
     install -d "$TARGET_ROOT/boot/extlinux"
     install -m 0644 "$STAGE_DIR/extlinux/extlinux.conf" "$TARGET_ROOT/boot/extlinux/extlinux.conf"
-elif [ -f "$REPO_ROOT/uefi/esp-grub/fv04/extlinux.conf" ]; then
+elif [ -f "$REPO_ROOT/uefi/extlinux/fv04.conf" ]; then
     install -d "$TARGET_ROOT/boot/extlinux"
-    install -m 0644 "$REPO_ROOT/uefi/esp-grub/fv04/extlinux.conf" "$TARGET_ROOT/boot/extlinux/extlinux.conf"
+    install -m 0644 "$REPO_ROOT/uefi/extlinux/fv04.conf" "$TARGET_ROOT/boot/extlinux/extlinux.conf"
 fi
 
 for fw_item in /lib/firmware/*; do

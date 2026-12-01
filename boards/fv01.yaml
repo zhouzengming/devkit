@@ -47,9 +47,12 @@ kernel:
   defconfig: qcom_fv_defconfig
   fragment: fv01.config
 bootloader:
-  uboot_port_dir: uefi/u-boot/fv01
-  extlinux_template: uefi/esp-grub/fv01/extlinux.conf
-  project_mu_pkg: Fv01Pkg                      # Offline draft under uefi/Platforms/AidLux/Fv01Pkg (unverified on hardware)
+  repo: https://github.com/zhouzengming/u-boot
+  branch: qcom-fv/2026.10
+  defconfig: qcom_fv_defconfig
+  fragment: fv01.config
+  extlinux_template: uefi/extlinux/fv01.conf
+  project_mu_pkg: Fv01Pkg                      # Offline draft under uefi/project-mu/Platforms/AidLux/Fv01Pkg (unverified on hardware)
   splash_framebuffer_base: 0xE1000000
   splash_framebuffer_size: 0x02400000
   splash_framebuffer_mode: 1920x1080x32

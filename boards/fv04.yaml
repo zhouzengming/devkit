@@ -47,8 +47,11 @@ kernel:
   defconfig: qcom_fv_defconfig
   fragment: fv04.config
 bootloader:
-  uboot_port_dir: uefi/u-boot/fv04
-  extlinux_template: uefi/esp-grub/fv04/extlinux.conf
+  repo: https://github.com/zhouzengming/u-boot
+  branch: qcom-fv/2026.10
+  defconfig: qcom_fv_defconfig
+  fragment: fv04.config
+  extlinux_template: uefi/extlinux/fv04.conf
   project_mu_pkg: ""                           # Not used on FV04 (uses upstream U-Boot 2026.10)
   splash_framebuffer_base: 0xB8000000
   splash_framebuffer_size: 0x02B00000

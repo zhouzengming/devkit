@@ -2,7 +2,7 @@
 
 > **当前状态：待实现（尚未在 FV01 实机开发验证）**
 >
-> 本指南对应的 [`../../uefi/Platforms/AidLux/Fv01Pkg/`](../../uefi/Platforms/AidLux/Fv01Pkg/) 平台包、ACPI 表与 GRUB2 启动盘菜单模板（[`../../uefi/esp-grub/fv01/grub.cfg`](../../uefi/esp-grub/fv01/grub.cfg)）目前**仅完成了基于原厂固件解包的离线静态准备，尚未在 FV01 实体开发板上开展实机联调与启动验证**。
+> 本指南对应的 [`../../uefi/project-mu/Platforms/AidLux/Fv01Pkg/`](../../uefi/project-mu/Platforms/AidLux/Fv01Pkg/) 平台包、ACPI 表与 GRUB2 启动盘菜单模板（[`../../uefi/project-mu/grub.cfg`](../../uefi/project-mu/grub.cfg)）目前**仅完成了基于原厂固件解包的离线静态准备，尚未在 FV01 实体开发板上开展实机联调与启动验证**。
 >
 > FV01 日常主线 Linux 与 Ubuntu 26.04 LTS 引导请直接使用已完成实机验证的 **开源 `TF-A + OP-TEE + U-Boot 2026.10`（原生 EL2 `/dev/kvm`）路线**（详见 [`usage-guide.md`](usage-guide.md)）；本文档保留作为后续推进标准 EDK2 UEFI + ACPI 6.4 桌面引导时的设计参考与联调步骤草案。
 
@@ -32,7 +32,7 @@
 ## 2. 离线构建步骤（Linux / WSL2）
 
 1. 在隔离的 Linux / WSL2 目录中拉取 [`Mu-Silicium`](https://github.com/Project-Silicium/Mu-Silicium) 仓库并配置 `aarch64` Clang/GCC 交叉工具链与 Python 虚拟环境；
-2. 将 [`../../uefi/Platforms/AidLux/Fv01Pkg/`](../../uefi/Platforms/AidLux/Fv01Pkg/) 软链接或复制到 `Mu-Silicium/Platforms/AidLux/Fv01Pkg/`（若构建 `-m 1` / `-m 2` 模式，需从本机 `xbl_a` 提取并按上节规则筛选 `.efi` 模块放入 `Binaries/fv01/`）；
+2. 将 [`../../uefi/project-mu/Platforms/AidLux/Fv01Pkg/`](../../uefi/project-mu/Platforms/AidLux/Fv01Pkg/) 软链接或复制到 `Mu-Silicium/Platforms/AidLux/Fv01Pkg/`（若构建 `-m 1` / `-m 2` 模式，需从本机 `xbl_a` 提取并按上节规则筛选 `.efi` 模块放入 `Binaries/fv01/`）；
 3. 构建三种模式并通过 [`../../tools/bootimg/pack_legacy_boot.py`](../../tools/bootimg/pack_legacy_boot.py)（传入 `--base-boot resources/fv01/recovery/device-backup/boot_a.bin --preserve-base-dtbs --preserve-header-id`）封装为 Legacy `v0` 候选镜像输出至 `scratch/fv01/images/`：
    - `uefi-fv01-minimal.img`（`-m 0`）：纯开源最小镜像（不含原厂闭源 DXE），用于实机首轮验证串口、HDMI 帧缓冲与内置 UEFI Shell；
    - `uefi-fv01-full.img`（`-m 1`）：加入 UFS / USB / microSD 驱动，默认传递设备树（DTB）；
@@ -46,7 +46,7 @@
 
 ### 3.1 FAT32 外部 ESP 启动盘目录结构
 
-将 U 盘或 microSD/TF 卡格式化为 **GPT 分区表 + FAT32 文件系统** 后，按以下结构放置引导器与开启 `uefi.config` 编译的 `EFI_STUB` 测试内核（菜单模板见 [`../../uefi/esp-grub/fv01/grub.cfg`](../../uefi/esp-grub/fv01/grub.cfg)）：
+将 U 盘或 microSD/TF 卡格式化为 **GPT 分区表 + FAT32 文件系统** 后，按以下结构放置引导器与开启 `uefi.config` 编译的 `EFI_STUB` 测试内核（菜单模板见 [`../../uefi/project-mu/grub.cfg`](../../uefi/project-mu/grub.cfg)）：
 
 ```text
 <FAT32 分区根目录>/
