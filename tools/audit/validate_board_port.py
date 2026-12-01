@@ -427,9 +427,8 @@ def resolve_default_dtb(board: str, boot_cfg: dict[str, Any]) -> Path | None:
     cands = [
         REPO_ROOT / "kernel" / "linux" / "out" / board / "arch" / "arm64" / "boot" / "dts" / canon,
         REPO_ROOT / "scratch" / board / "images" / dtb_name,
-        REPO_ROOT / "release" / board / dtb_name,
+        REPO_ROOT / "release" / board / "kernel" / dtb_name,
     ]
-    cands.extend(sorted((REPO_ROOT / "release" / board).rglob(dtb_name), reverse=True))
     return next((c for c in cands if c.is_file()), None)
 
 

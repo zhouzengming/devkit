@@ -16,8 +16,8 @@
 | `firmware/` | 入口 `README.md`；`manifests/`（固件 SHA-256 清单与原厂 DTBO 符号隔离表）；提取产物输出至 `staging/<board>/` | 宿主机提取脚本（应放 `tools/firmware/`）；未经清单记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪 `README.md` 与清单，忽略 `staging/` |
 | `uefi/` | 入口 `README.md`；`u-boot/<board>/` 开源 U-Boot 补丁与配置；`Platforms/AidLux/Fv01Pkg` Project Mu UEFI 离线草案源码（待实机实现验证）；`esp-grub/` 菜单模板；`scripts/` 构建脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制、成品 `.img` | 追踪 `README.md`、源码与配置 |
 | `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用策略、Ubuntu ARM64 镜像构建流、开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、脚本、补丁与配置 |
-| `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 封装器、`firmware/` 固件提取与拓扑合成、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
-| `release/` | 入口 `README.md`；`<board>/` 本地归档已验证的黄金二进制镜像（`boot.img`、`*.mbn`、`*.deb`）及校验清单（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 仅追踪 `README.md`，其余忽略 |
+| `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 封装器、`firmware/` 固件提取与拓扑合成、`release/` 定型产物归档、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
+| `release/` | 入口 `README.md`；由 `tools/release/` 生成的 `<board>/{kernel,bootloader,packages}/` 固定目录结构，本地归档已验证黄金镜像与 `SHA256SUMS.txt`（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、手工随机命名的版本子目录、源码补丁副本或二级散落文档 | 仅追踪 `README.md`，其余忽略 |
 | `resources/` | 入口 `README.md`；`shared/` 公共资料；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 仅追踪 `README.md`，其余忽略 |
 | `scratch/` | 入口 `README.md`；**一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告） | 不可再生的唯一正式源码或救砖备份（定型后须提炼合入主工程域与 `docs/`） | 仅追踪 `README.md`，其余忽略 |
 
@@ -25,7 +25,7 @@
 1. **仓库文档定位**：根目录保留入口 `README.md` 与本 `AGENTS.md`，**每个一级目录下均保留一份入口 `README.md`（说明本目录内容与快速用法）**，详细手册统一维护在 `docs/` 下（二级及更深源码子目录不再散落 `.md` 文档），一律采用**平实清晰的「使用指南 / 参考手册」形式**；过程性的阶段状态汇报与测试验收报告一律放入 `scratch/reports/`，不进入版本库。
 2. **排障期**：所有临时代码、实时串口流日志、二分试错镜像与测试报告一律写入 `scratch/`。
 3. **收敛期**：验证通过后，立即将驱动/DTS/配置合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`，通用脚本脱敏后晋升至 `tools/`，并将新增功能的操作用法同步更新至 `docs/` 对应指南。
-4. **清理期**：黄金镜像拷入 `release/<board>/` 并更新 `SHA256SUMS.txt` 后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
+4. **清理期**：通过 `tools/release/stage_board_release.py` 将黄金镜像归入 `release/<board>/` 固定目录并自动生成 `SHA256SUMS.txt` 后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
 
 ---
 

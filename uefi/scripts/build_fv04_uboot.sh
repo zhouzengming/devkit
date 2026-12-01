@@ -71,10 +71,27 @@ struct.pack_into("<QQQ", data, 8, 0x0, max(isz, 0x400000), 0xA)
 Path(sys.argv[2]).write_bytes(data)
 PY
 
+DTB_PATH="${DTB_PATH:-}"
+if [[ -z "${DTB_PATH}" ]]; then
+    for cand in \
+        "${DEVKIT_ROOT}/kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb" \
+        "${DEVKIT_ROOT}/scratch/fv04/images/qcs8550-fv04.dtb" \
+        "${DEVKIT_ROOT}/release/fv04/kernel/qcs8550-fv04.dtb"; do
+        if [[ -f "${cand}" ]]; then
+            DTB_PATH="${cand}"
+            break
+        fi
+    done
+fi
+if [[ -z "${DTB_PATH}" || ! -f "${DTB_PATH}" ]]; then
+    echo "ERROR: qcs8550-fv04.dtb not found; set DTB_PATH=<path>" >&2
+    exit 1
+fi
+
 python3 "${DEVKIT_ROOT}/tools/bootimg/pack_android_boot_v2.py" \
     --board fv04 \
     --kernel "${OUT_DIR}/u-boot-fv04.bin" \
-    --dtb "${DEVKIT_ROOT}/release/fv04/qcs8550-fv04.dtb" \
+    --dtb "${DTB_PATH}" \
     --output "${OUT_DIR}/u-boot-fv04-chainload.img"
 
 cp "${UBOOT_SRC}/out-uefi/u-boot.mbn" "${OUT_DIR}/u-boot-fv04-uefi.mbn"

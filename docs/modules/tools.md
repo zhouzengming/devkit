@@ -1,6 +1,6 @@
 # 宿主机打包审计与板端调试工具指南 (`tools/`)
 
-仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、分区备份与静态校验工具（`audit/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
+仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、定型产物归档工具（`release/`）、分区备份与静态校验工具（`audit/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
 
 宿主机侧 Python 脚本统一使用仓库根目录虚拟环境执行：
 
@@ -25,6 +25,8 @@ python -m venv .venv
 - `tools/firmware/`（详细说明见 [`firmware.md`](firmware.md)）：
   - `stage_board_firmware.py`：双板统一（`--board {fv01,fv04}`）全量私有固件只读提取、PIL 合并与 `board-2.bin` 合成工具，支持 `--host` 在线流式提取与 `--from-backup` 离线重建；
   - `build_audioreach_tplg.py`：Qualcomm AudioReach 音频拓扑构建工具（扩展注入 `SECONDARY_MI2S_RX` HDMI 音频后端）。
+- `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
+  - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`。
 - `tools/target/`：
   - `serial_capture.py` / `serial_control.py` / `serial_upload.py`：单进程独占串口日志捕获与原子队列命令注入、SysRq 触发及小文件 Base64 校验传输套件；
   - `verify_debug_stress.py`：双板通用（`--board {fv01,fv04}`）全外设功能验收与 Docker 并发烤机压力测试脚本；
@@ -119,6 +121,21 @@ python -m venv .venv
 
 # 静态解析任意 boot.img / vendor_boot.img 的头部参数与内嵌 FDT 列表
 .\.venv\Scripts\python.exe tools\bootimg\audit_boot_payloads.py scratch/fv04/images/boot-fv04-ufs.img
+```
+
+### 3.4 定型产物归档与哈希清单生成（`tools/release/stage_board_release.py`）
+
+候选镜像完成实机验收后，统一使用 `stage_board_release.py` 归入 `release/<board>/{kernel,bootloader,packages}/` 固定目录树并自动生成 `SHA256SUMS.txt`：
+
+```powershell
+# 自动收集 kernel/linux/out/<board> 与 scratch/<board>/images 下的最新构建产物并校验归档
+.\.venv\Scripts\python.exe tools\release\stage_board_release.py --board fv04 --from-build
+
+# 或显式指定待归档产物（归档新 DTB 时默认自动运行 validate_board_port.py 静态检查）
+.\.venv\Scripts\python.exe tools\release\stage_board_release.py `
+  --board fv04 `
+  --kernel scratch/fv04/images/boot-fv04-7.3.1-ufs.img kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
+  --bootloader scratch/fv04/images/u-boot-fv04-uefi.mbn
 ```
 
 ---

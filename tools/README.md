@@ -20,6 +20,8 @@ tools/
 ├── firmware/
 │   ├── stage_board_firmware.py      # 双板统一全量私有固件提取与合成工具 (--board {fv01,fv04}，输出至 firmware/staging/)
 │   └── build_audioreach_tplg.py     # Qualcomm AudioReach 音频拓扑构建工具（扩展合成 SECONDARY_MI2S_RX HDMI 音频后端）
+├── release/
+│   └── stage_board_release.py       # 双板通用定型产物归档工具（强制 release/<board>/{kernel,bootloader,packages} 固定结构并生成 SHA256SUMS.txt）
 └── target/
     ├── serial_capture.py            # 独占串口日志流捕获守护进程（写入 scratch/<board>/logs/，可选开启原子发送队列）
     ├── serial_control.py            # 通过原子队列向已捕获串口安全注入登录、Shell 命令、SysRq 或重启至 Fastboot
@@ -47,7 +49,10 @@ tools/
 .\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py --board fv01 --kernel <Image> --dtb <qcs6490-fv01.dtb> --output scratch/fv01/images/boot.img
 .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py --board fv04 --kernel <Image> --dtb <qcs8550-fv04.dtb> --no-abl-quarantine --gzip-kernel --output scratch/fv04/images/boot.img
 
-# 4. 后台捕获串口日志并通过队列执行受控命令
+# 4. 验证通过后归档定型产物至 release/<board>/ 固定目录并自动生成 SHA256SUMS.txt
+.\.venv\Scripts\python.exe tools\release\stage_board_release.py --board fv04 --from-build
+
+# 5. 后台捕获串口日志并通过队列执行受控命令
 .\.venv\Scripts\python.exe tools\target\serial_capture.py scratch/fv04/logs/uart.binlog 0 --board fv04 --port COM6 --allow-tx
 .\.venv\Scripts\python.exe tools\target\serial_control.py --log scratch/fv04/logs/uart.binlog --board fv04 command "uname -a" --login
 ```
