@@ -16,7 +16,7 @@ python -m venv .venv
 - `tools/audit/`：
   - `backup_board.py`：从运行中的开发板流式只读备份关键引导分区与全盘主备 GPT，自动做前后二次读取 SHA-256 校验；
   - `prepare_firehose_recovery.py`：从原厂刷机包提取 Firehose programmer（`prog_firehose_*.elf` / `xbl_s_devprg_*.melf`）并核对 `rawprogram*.xml` 与实机 GPT 扇区几何一致性；
-  - `validate_fv04_port.py`：离线校验 FV04 设备树 `no-map` 保留内存全覆盖、外设绑定、固件完备性及原厂 `dtbo_a` `fdtoverlay` 零侵入叠加。
+  - `validate_board_port.py`：双板通用（`--board {fv01,fv04}`）离线校验设备树保留内存覆盖、外设绑定、固件完备性及原厂 `dtbo_a` `fdtoverlay` 符号隔离叠加。
 - `tools/bootimg/`：
   - `pack_legacy_boot.py`：Android Legacy `v0` 启动镜像封装器（支持主线 `--dtb` 自动隔离原厂 DTBO 符号，以及 `--preserve-base-dtbs` 保留原厂尾部 DTB 封装二级引导器）；
   - `pack_android_boot_v2.py`：Android Boot `v2` 启动镜像封装器（支持未压缩或 `--gzip-kernel` 内核及原厂 ABL DTBO 符号隔离）；
@@ -29,7 +29,7 @@ python -m venv .venv
 
 ---
 
-## 2. 原厂分区备份与恢复包审计（`tools/audit/`）
+## 2. 原厂分区备份、恢复包审计与移植静态校验（`tools/audit/`）
 
 在对开发板执行首次底层持久化变更前，通过 SSH 从运行中的开发板流式只读备份关键引导分区与全盘 GPT（不对目标块设备做任何写操作）：
 
@@ -47,6 +47,20 @@ python -m venv .venv
 .\.venv\Scripts\python.exe tools\audit\prepare_firehose_recovery.py `
   --board fv01 `
   --backup-dir resources/fv01/recovery/device-backup
+```
+
+在打包或 `fastboot boot` 实机测试前，离线校验编译生成的设备树、保留内存 XPU 安全覆盖、`firmware/staging/<board>/` 固件完备性及原厂 `dtbo_a` `fdtoverlay` 符号隔离效果：
+
+```powershell
+.\.venv\Scripts\python.exe tools\audit\validate_board_port.py `
+  --board fv01 `
+  --dtb scratch/fv01/images/qcs6490-fv01.dtb `
+  --run-fdtoverlay
+
+.\.venv\Scripts\python.exe tools\audit\validate_board_port.py `
+  --board fv04 `
+  --dtb scratch/fv04/images/qcs8550-fv04.dtb `
+  --run-fdtoverlay
 ```
 
 ---

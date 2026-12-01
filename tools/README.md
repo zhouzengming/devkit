@@ -11,7 +11,7 @@ tools/
 ├── audit/
 │   ├── backup_board.py              # 通过 SSH 流式只读备份关键引导分区与全盘主备 GPT（含二次读取 SHA-256 校验）
 │   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
-│   └── validate_fv04_port.py        # 离线校验 FV04 设备树保留内存、外设绑定、固件完备性及原厂 DTBO 隔离效果
+│   └── validate_board_port.py       # 双板通用离线校验设备树保留内存、外设绑定、固件完备性及原厂 DTBO 隔离效果
 ├── bootimg/
 │   ├── pack_legacy_boot.py          # 封装 Android Legacy Boot v0 镜像（支持 FV01 主线 --dtb 与二级引导 --preserve-base-dtbs）
 │   ├── pack_android_boot_v2.py      # 封装 Android Boot v2 镜像（支持 FV04 原厂 ABL 符号隔离模式与开源 U-Boot 模式）
@@ -35,11 +35,15 @@ tools/
 # 1. 只读备份开发板引导分区与 GPT
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
 
-# 2. 封装启动镜像以供 `fastboot boot` 零刷写内存引导测试
+# 2. 离线校验编译生成的设备树、固件暂存区与原厂 DTBO 叠加安全性
+.\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv01 --dtb scratch/fv01/images/qcs6490-fv01.dtb --run-fdtoverlay
+.\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv04 --dtb scratch/fv04/images/qcs8550-fv04.dtb --run-fdtoverlay
+
+# 3. 封装启动镜像以供 `fastboot boot` 零刷写内存引导测试
 .\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py --board fv01 --kernel <Image> --dtb <qcs6490-fv01.dtb> --output scratch/fv01/images/boot.img
 .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py --board fv04 --kernel <Image> --dtb <qcs8550-fv04.dtb> --no-abl-quarantine --gzip-kernel --output scratch/fv04/images/boot.img
 
-# 3. 后台捕获串口日志并通过队列执行受控命令
+# 4. 后台捕获串口日志并通过队列执行受控命令
 .\.venv\Scripts\python.exe tools\target\serial_capture.py scratch/fv04/logs/uart.binlog 0 --board fv04 --port COM6 --allow-tx
 .\.venv\Scripts\python.exe tools\target\serial_control.py --log scratch/fv04/logs/uart.binlog --board fv04 command "uname -a" --login
 ```
