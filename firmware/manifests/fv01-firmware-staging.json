@@ -1,0 +1,684 @@
+{
+  "board": "fv01",
+  "soc": "QCS6490",
+  "pil_squash_verified": true,
+  "ath11k_board2_added_fv01_entries": 163,
+  "staging_dir": "firmware/staging/fv01",
+  "extraction_mode": "backup",
+  "file_count": 112,
+  "total_bytes": 67414943,
+  "files": [
+    {
+      "staged": "adsp.mdt",
+      "source": "pil-squash:/firmware/image/adsp.mdt+.bXX (single-file qcom_mdt_load compatible)",
+      "bytes": 17256448,
+      "sha256": "34cdb3749639b42fae46948cb8b0005be83f00038a05d268e4facc92f567a37c"
+    },
+    {
+      "staged": "ath11k/WCN6855/hw2.1/amss.bin",
+      "source": "/firmware/image/amss20.bin",
+      "bytes": 5177344,
+      "sha256": "b89d6787f7b3c0da0cbad4630611ad59cc9ebc21610c617a343f356c2c05c068"
+    },
+    {
+      "staged": "ath11k/WCN6855/hw2.1/board-2.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0/board-2.bin + 163 FV01 bdwlan.e* entries",
+      "bytes": 17254312,
+      "sha256": "0645e7b81995ed213a717464297702288c846f820f0669133fbfdc6ff2c52f33"
+    },
+    {
+      "staged": "ath11k/WCN6855/hw2.1/m3.bin",
+      "source": "/firmware/image/m3.bin",
+      "bytes": 266684,
+      "sha256": "ad0695237371978d20712e1e1e80d439fb47d4ffc4191233018496eed7944761"
+    },
+    {
+      "staged": "ath11k/WCN6855/hw2.1/regdb.bin",
+      "source": "/firmware/image/regdb.bin",
+      "bytes": 24278,
+      "sha256": "6866f9a2706cb0a770ac38a1bf32009816b90d756572e85b59f2d3fe4db05db2"
+    },
+    {
+      "staged": "cdsp.mdt",
+      "source": "pil-squash:/firmware/image/cdsp.mdt+.bXX (single-file qcom_mdt_load compatible)",
+      "bytes": 3604480,
+      "sha256": "e4f34b2fa7870581acc3c2270b7ff2b117ce5de8d095d68dcf5a5eaf305f03f6"
+    },
+    {
+      "staged": "qca/hpbtfw21.tlv",
+      "source": "/bt_firmware/image/hpbtfw21.tlv",
+      "bytes": 150520,
+      "sha256": "b96dd4568298e5d52c277423cdae754b96e06391da2edb47bb147d70fb7c900c"
+    },
+    {
+      "staged": "qca/hpnv21.301",
+      "source": "/bt_firmware/image/hpnv21.301",
+      "bytes": 6852,
+      "sha256": "fced8256a5dd6d7038ea3c0654a4498a95b7425b3073733bb5cc897dd7f0eb75"
+    },
+    {
+      "staged": "qca/hpnv21.302",
+      "source": "/bt_firmware/image/hpnv21.302",
+      "bytes": 6852,
+      "sha256": "fced8256a5dd6d7038ea3c0654a4498a95b7425b3073733bb5cc897dd7f0eb75"
+    },
+    {
+      "staged": "qca/hpnv21.b10c",
+      "source": "/bt_firmware/image/hpnv21.b10c",
+      "bytes": 6610,
+      "sha256": "81892091bfab5c037061f569ca352a9c76485d0675b79d92df70d3aaf2d9b590"
+    },
+    {
+      "staged": "qca/hpnv21.b111",
+      "source": "/bt_firmware/image/hpnv21.b111",
+      "bytes": 6610,
+      "sha256": "81892091bfab5c037061f569ca352a9c76485d0675b79d92df70d3aaf2d9b590"
+    },
+    {
+      "staged": "qca/hpnv21.b5a",
+      "source": "/bt_firmware/image/hpnv21.b5a",
+      "bytes": 6610,
+      "sha256": "1ff34c8884d2d14032bb6bdec6527d1aea2e64c6519c5a30340d3a1ede80df5d"
+    },
+    {
+      "staged": "qca/hpnv21.b8b",
+      "source": "/bt_firmware/image/hpnv21.b8b",
+      "bytes": 6602,
+      "sha256": "6e3e71d4f587571f0853e39bd61357d5d700029af2c4a6eaccfe37169ddb5a02"
+    },
+    {
+      "staged": "qca/hpnv21.b8c",
+      "source": "/bt_firmware/image/hpnv21.b8c",
+      "bytes": 6602,
+      "sha256": "6e3e71d4f587571f0853e39bd61357d5d700029af2c4a6eaccfe37169ddb5a02"
+    },
+    {
+      "staged": "qca/hpnv21.b8d",
+      "source": "/bt_firmware/image/hpnv21.b8d",
+      "bytes": 6602,
+      "sha256": "6e3e71d4f587571f0853e39bd61357d5d700029af2c4a6eaccfe37169ddb5a02"
+    },
+    {
+      "staged": "qca/hpnv21.b98",
+      "source": "/bt_firmware/image/hpnv21.b98",
+      "bytes": 6610,
+      "sha256": "3b5d73002b93838a535ed5c599cf3a678fb7f5bd1c023eb7b6239657e3066687"
+    },
+    {
+      "staged": "qca/hpnv21.b9a",
+      "source": "/bt_firmware/image/hpnv21.b9a",
+      "bytes": 6602,
+      "sha256": "f2a2afab565da16bbaf52755c522c78174fdc53134f561e3ed71fc9e4f9a1088"
+    },
+    {
+      "staged": "qca/hpnv21.b9b",
+      "source": "/bt_firmware/image/hpnv21.b9b",
+      "bytes": 6602,
+      "sha256": "39e01144f1bd86b176cd5dd2677800074dc18022c5835887a9eba40aede96ae3"
+    },
+    {
+      "staged": "qca/hpnv21.b9e",
+      "source": "/bt_firmware/image/hpnv21.b9e",
+      "bytes": 6602,
+      "sha256": "f2a2afab565da16bbaf52755c522c78174fdc53134f561e3ed71fc9e4f9a1088"
+    },
+    {
+      "staged": "qca/hpnv21.b9f",
+      "source": "/bt_firmware/image/hpnv21.b9f",
+      "bytes": 6602,
+      "sha256": "39e01144f1bd86b176cd5dd2677800074dc18022c5835887a9eba40aede96ae3"
+    },
+    {
+      "staged": "qca/hpnv21.ba0",
+      "source": "/bt_firmware/image/hpnv21.ba0",
+      "bytes": 6602,
+      "sha256": "39e01144f1bd86b176cd5dd2677800074dc18022c5835887a9eba40aede96ae3"
+    },
+    {
+      "staged": "qca/hpnv21.ba1",
+      "source": "/bt_firmware/image/hpnv21.ba1",
+      "bytes": 6602,
+      "sha256": "a35df55004d4275c10360b119be3f1053c8e292bf4ecd0363ae6b330c851d325"
+    },
+    {
+      "staged": "qca/hpnv21.ba2",
+      "source": "/bt_firmware/image/hpnv21.ba2",
+      "bytes": 6602,
+      "sha256": "a35df55004d4275c10360b119be3f1053c8e292bf4ecd0363ae6b330c851d325"
+    },
+    {
+      "staged": "qca/hpnv21.ba3",
+      "source": "/bt_firmware/image/hpnv21.ba3",
+      "bytes": 6610,
+      "sha256": "b837bc88904d3b448419ba81e3e623b9e85adba46ee7be9483d47fdb4cb6bc4a"
+    },
+    {
+      "staged": "qca/hpnv21.ba4",
+      "source": "/bt_firmware/image/hpnv21.ba4",
+      "bytes": 6610,
+      "sha256": "b837bc88904d3b448419ba81e3e623b9e85adba46ee7be9483d47fdb4cb6bc4a"
+    },
+    {
+      "staged": "qca/hpnv21.ba6",
+      "source": "/bt_firmware/image/hpnv21.ba6",
+      "bytes": 6602,
+      "sha256": "f2a2afab565da16bbaf52755c522c78174fdc53134f561e3ed71fc9e4f9a1088"
+    },
+    {
+      "staged": "qca/hpnv21.ba7",
+      "source": "/bt_firmware/image/hpnv21.ba7",
+      "bytes": 6610,
+      "sha256": "1ff34c8884d2d14032bb6bdec6527d1aea2e64c6519c5a30340d3a1ede80df5d"
+    },
+    {
+      "staged": "qca/hpnv21.ba8",
+      "source": "/bt_firmware/image/hpnv21.ba8",
+      "bytes": 6602,
+      "sha256": "732b79f494799dc479481a31d14d41c71667c7345262b21f0da30701e5fbd4b1"
+    },
+    {
+      "staged": "qca/hpnv21.ba9",
+      "source": "/bt_firmware/image/hpnv21.ba9",
+      "bytes": 6602,
+      "sha256": "f2a2afab565da16bbaf52755c522c78174fdc53134f561e3ed71fc9e4f9a1088"
+    },
+    {
+      "staged": "qca/hpnv21.baa",
+      "source": "/bt_firmware/image/hpnv21.baa",
+      "bytes": 6610,
+      "sha256": "164404b6e423cd5d1cfbfb354ec1aec421704633245cea80f5526b544064a2d2"
+    },
+    {
+      "staged": "qca/hpnv21.bab",
+      "source": "/bt_firmware/image/hpnv21.bab",
+      "bytes": 6610,
+      "sha256": "c297285e42d41b7b7e676fdc4b4bf0071c367735ca399d08ff4cd503b21b6b46"
+    },
+    {
+      "staged": "qca/hpnv21.bac",
+      "source": "/bt_firmware/image/hpnv21.bac",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bad",
+      "source": "/bt_firmware/image/hpnv21.bad",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bb0",
+      "source": "/bt_firmware/image/hpnv21.bb0",
+      "bytes": 6610,
+      "sha256": "3b5d73002b93838a535ed5c599cf3a678fb7f5bd1c023eb7b6239657e3066687"
+    },
+    {
+      "staged": "qca/hpnv21.bb1",
+      "source": "/bt_firmware/image/hpnv21.bb1",
+      "bytes": 6610,
+      "sha256": "1ff34c8884d2d14032bb6bdec6527d1aea2e64c6519c5a30340d3a1ede80df5d"
+    },
+    {
+      "staged": "qca/hpnv21.bb2",
+      "source": "/bt_firmware/image/hpnv21.bb2",
+      "bytes": 6610,
+      "sha256": "7775a32dacbba9d20a9bfe9c40108ab278aa691b4f96a204fda5a9817e480630"
+    },
+    {
+      "staged": "qca/hpnv21.bb3",
+      "source": "/bt_firmware/image/hpnv21.bb3",
+      "bytes": 6610,
+      "sha256": "338b42dd2b490cc7f215072df594dffe12ba01c1f8f103e8d09e0488b2536e52"
+    },
+    {
+      "staged": "qca/hpnv21.bb5",
+      "source": "/bt_firmware/image/hpnv21.bb5",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bb6",
+      "source": "/bt_firmware/image/hpnv21.bb6",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bb7",
+      "source": "/bt_firmware/image/hpnv21.bb7",
+      "bytes": 6638,
+      "sha256": "90319034f3fec6ff77599f3fdd8c0e3d8a92aad982a8c32dffe22bbc828c5b1c"
+    },
+    {
+      "staged": "qca/hpnv21.bb8",
+      "source": "/bt_firmware/image/hpnv21.bb8",
+      "bytes": 6602,
+      "sha256": "f82293291927f25b8a48d9a49a305e765f809bce4337fc963615838c43879ab8"
+    },
+    {
+      "staged": "qca/hpnv21.bb9",
+      "source": "/bt_firmware/image/hpnv21.bb9",
+      "bytes": 6602,
+      "sha256": "75d20d104cca60f150ede0f193bbefce2b7a0d11d8213bb5ff72b7d7bd1d710d"
+    },
+    {
+      "staged": "qca/hpnv21.bba",
+      "source": "/bt_firmware/image/hpnv21.bba",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bbb",
+      "source": "/bt_firmware/image/hpnv21.bbb",
+      "bytes": 6678,
+      "sha256": "451cd8c8390f36a7733e97e0ef041715814d659405bf053a8cb41b9b79106471"
+    },
+    {
+      "staged": "qca/hpnv21.bbc",
+      "source": "/bt_firmware/image/hpnv21.bbc",
+      "bytes": 6670,
+      "sha256": "42c4249fbfe8f7b3ac9dea7e7046f7fa1db3c9173d35df2e63c7b893086f1f2e"
+    },
+    {
+      "staged": "qca/hpnv21.bbd",
+      "source": "/bt_firmware/image/hpnv21.bbd",
+      "bytes": 6670,
+      "sha256": "42c4249fbfe8f7b3ac9dea7e7046f7fa1db3c9173d35df2e63c7b893086f1f2e"
+    },
+    {
+      "staged": "qca/hpnv21.bbe",
+      "source": "/bt_firmware/image/hpnv21.bbe",
+      "bytes": 6602,
+      "sha256": "196b6a1ab53b943c012e9deb288825806e5378d0b23ed0c40f29173b1679b0be"
+    },
+    {
+      "staged": "qca/hpnv21.bc0",
+      "source": "/bt_firmware/image/hpnv21.bc0",
+      "bytes": 6602,
+      "sha256": "f2a2afab565da16bbaf52755c522c78174fdc53134f561e3ed71fc9e4f9a1088"
+    },
+    {
+      "staged": "qca/hpnv21.bc1",
+      "source": "/bt_firmware/image/hpnv21.bc1",
+      "bytes": 6602,
+      "sha256": "39e01144f1bd86b176cd5dd2677800074dc18022c5835887a9eba40aede96ae3"
+    },
+    {
+      "staged": "qca/hpnv21.bc2",
+      "source": "/bt_firmware/image/hpnv21.bc2",
+      "bytes": 6610,
+      "sha256": "3b5d73002b93838a535ed5c599cf3a678fb7f5bd1c023eb7b6239657e3066687"
+    },
+    {
+      "staged": "qca/hpnv21.bc3",
+      "source": "/bt_firmware/image/hpnv21.bc3",
+      "bytes": 6678,
+      "sha256": "451cd8c8390f36a7733e97e0ef041715814d659405bf053a8cb41b9b79106471"
+    },
+    {
+      "staged": "qca/hpnv21.bin",
+      "source": "/bt_firmware/image/hpnv21.bin",
+      "bytes": 6602,
+      "sha256": "39e01144f1bd86b176cd5dd2677800074dc18022c5835887a9eba40aede96ae3"
+    },
+    {
+      "staged": "qca/hpnv21_sony.302",
+      "source": "/bt_firmware/image/hpnv21_sony.302",
+      "bytes": 6852,
+      "sha256": "bf9ab0da853c470e6b4567afc534108ff7cdb8034a9bbdfab37096a24f37055b"
+    },
+    {
+      "staged": "qca/hpnv21g.301",
+      "source": "/bt_firmware/image/hpnv21g.301",
+      "bytes": 6692,
+      "sha256": "b9e260c2c22cdc635a5b1f565554951a8e8a9b86c47a6c4a5bf0eb7322b5ff02"
+    },
+    {
+      "staged": "qca/hpnv21g.302",
+      "source": "/bt_firmware/image/hpnv21g.302",
+      "bytes": 6692,
+      "sha256": "b9e260c2c22cdc635a5b1f565554951a8e8a9b86c47a6c4a5bf0eb7322b5ff02"
+    },
+    {
+      "staged": "qca/hpnv21g.b10c",
+      "source": "/bt_firmware/image/hpnv21g.b10c",
+      "bytes": 6450,
+      "sha256": "13cc217ec865b9d66eb3cbb7fdabd4eded0593062ec8f4b18ac19459c1de329a"
+    },
+    {
+      "staged": "qca/hpnv21g.b111",
+      "source": "/bt_firmware/image/hpnv21g.b111",
+      "bytes": 6450,
+      "sha256": "13cc217ec865b9d66eb3cbb7fdabd4eded0593062ec8f4b18ac19459c1de329a"
+    },
+    {
+      "staged": "qca/hpnv21g.b5a",
+      "source": "/bt_firmware/image/hpnv21g.b5a",
+      "bytes": 6450,
+      "sha256": "f1bf3ce5b4ea43991f6e51adc69493f40af2dc75d4a6639d0f97561cc51d71cd"
+    },
+    {
+      "staged": "qca/hpnv21g.b8b",
+      "source": "/bt_firmware/image/hpnv21g.b8b",
+      "bytes": 6442,
+      "sha256": "902df3d2106a4e309d76003125db1fdf27d5d41218470733ce5d0c4089cbe94b"
+    },
+    {
+      "staged": "qca/hpnv21g.b8c",
+      "source": "/bt_firmware/image/hpnv21g.b8c",
+      "bytes": 6442,
+      "sha256": "902df3d2106a4e309d76003125db1fdf27d5d41218470733ce5d0c4089cbe94b"
+    },
+    {
+      "staged": "qca/hpnv21g.b8d",
+      "source": "/bt_firmware/image/hpnv21g.b8d",
+      "bytes": 6442,
+      "sha256": "902df3d2106a4e309d76003125db1fdf27d5d41218470733ce5d0c4089cbe94b"
+    },
+    {
+      "staged": "qca/hpnv21g.b98",
+      "source": "/bt_firmware/image/hpnv21g.b98",
+      "bytes": 6450,
+      "sha256": "826ae0232233a2e06c0c6b5e7a59586fa14319ed00412b06e98a3f31296407e5"
+    },
+    {
+      "staged": "qca/hpnv21g.b9a",
+      "source": "/bt_firmware/image/hpnv21g.b9a",
+      "bytes": 6442,
+      "sha256": "acb02f072be57e28c23ee0ce2f430f60f25778d49ea87ce94ac9f8180bcb2e8f"
+    },
+    {
+      "staged": "qca/hpnv21g.b9b",
+      "source": "/bt_firmware/image/hpnv21g.b9b",
+      "bytes": 6442,
+      "sha256": "1984cce9a84517f20bf83acc3bd9a44313d239a767ad2729be22d6c93a44336d"
+    },
+    {
+      "staged": "qca/hpnv21g.b9e",
+      "source": "/bt_firmware/image/hpnv21g.b9e",
+      "bytes": 6442,
+      "sha256": "acb02f072be57e28c23ee0ce2f430f60f25778d49ea87ce94ac9f8180bcb2e8f"
+    },
+    {
+      "staged": "qca/hpnv21g.b9f",
+      "source": "/bt_firmware/image/hpnv21g.b9f",
+      "bytes": 6442,
+      "sha256": "1984cce9a84517f20bf83acc3bd9a44313d239a767ad2729be22d6c93a44336d"
+    },
+    {
+      "staged": "qca/hpnv21g.ba0",
+      "source": "/bt_firmware/image/hpnv21g.ba0",
+      "bytes": 6442,
+      "sha256": "1984cce9a84517f20bf83acc3bd9a44313d239a767ad2729be22d6c93a44336d"
+    },
+    {
+      "staged": "qca/hpnv21g.ba1",
+      "source": "/bt_firmware/image/hpnv21g.ba1",
+      "bytes": 6442,
+      "sha256": "84cd609c5f6c50d38286fbb83cbd7e4d915096cd21206d2c800f6f5b6ad58682"
+    },
+    {
+      "staged": "qca/hpnv21g.ba2",
+      "source": "/bt_firmware/image/hpnv21g.ba2",
+      "bytes": 6442,
+      "sha256": "84cd609c5f6c50d38286fbb83cbd7e4d915096cd21206d2c800f6f5b6ad58682"
+    },
+    {
+      "staged": "qca/hpnv21g.ba3",
+      "source": "/bt_firmware/image/hpnv21g.ba3",
+      "bytes": 6450,
+      "sha256": "646cbf88e6970246d843e5e1f1ed3c5144c1aca0c90735825e6fdb00d0293955"
+    },
+    {
+      "staged": "qca/hpnv21g.ba4",
+      "source": "/bt_firmware/image/hpnv21g.ba4",
+      "bytes": 6450,
+      "sha256": "646cbf88e6970246d843e5e1f1ed3c5144c1aca0c90735825e6fdb00d0293955"
+    },
+    {
+      "staged": "qca/hpnv21g.ba6",
+      "source": "/bt_firmware/image/hpnv21g.ba6",
+      "bytes": 6442,
+      "sha256": "acb02f072be57e28c23ee0ce2f430f60f25778d49ea87ce94ac9f8180bcb2e8f"
+    },
+    {
+      "staged": "qca/hpnv21g.ba7",
+      "source": "/bt_firmware/image/hpnv21g.ba7",
+      "bytes": 6450,
+      "sha256": "f1bf3ce5b4ea43991f6e51adc69493f40af2dc75d4a6639d0f97561cc51d71cd"
+    },
+    {
+      "staged": "qca/hpnv21g.ba8",
+      "source": "/bt_firmware/image/hpnv21g.ba8",
+      "bytes": 6442,
+      "sha256": "e53720ac28b8b939ee3b9f0c7dabcc6e36c659e91f2dcfd5a692230a3a17c187"
+    },
+    {
+      "staged": "qca/hpnv21g.ba9",
+      "source": "/bt_firmware/image/hpnv21g.ba9",
+      "bytes": 6442,
+      "sha256": "acb02f072be57e28c23ee0ce2f430f60f25778d49ea87ce94ac9f8180bcb2e8f"
+    },
+    {
+      "staged": "qca/hpnv21g.baa",
+      "source": "/bt_firmware/image/hpnv21g.baa",
+      "bytes": 6450,
+      "sha256": "672e1fdebeb5b4599a15c848f4624e112b79fef49a8a64eac2f967f1acfb14b4"
+    },
+    {
+      "staged": "qca/hpnv21g.bab",
+      "source": "/bt_firmware/image/hpnv21g.bab",
+      "bytes": 6450,
+      "sha256": "2df744787b766dd5669f753ad636c66e329f91f5896511ebf63e23c970eb4f3a"
+    },
+    {
+      "staged": "qca/hpnv21g.bac",
+      "source": "/bt_firmware/image/hpnv21g.bac",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bad",
+      "source": "/bt_firmware/image/hpnv21g.bad",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bb0",
+      "source": "/bt_firmware/image/hpnv21g.bb0",
+      "bytes": 6450,
+      "sha256": "826ae0232233a2e06c0c6b5e7a59586fa14319ed00412b06e98a3f31296407e5"
+    },
+    {
+      "staged": "qca/hpnv21g.bb1",
+      "source": "/bt_firmware/image/hpnv21g.bb1",
+      "bytes": 6450,
+      "sha256": "f1bf3ce5b4ea43991f6e51adc69493f40af2dc75d4a6639d0f97561cc51d71cd"
+    },
+    {
+      "staged": "qca/hpnv21g.bb2",
+      "source": "/bt_firmware/image/hpnv21g.bb2",
+      "bytes": 6450,
+      "sha256": "5cbc76992845cd75582c8aeb5c64616fef9c101395510c1eb612ce9ebb62a7d1"
+    },
+    {
+      "staged": "qca/hpnv21g.bb3",
+      "source": "/bt_firmware/image/hpnv21g.bb3",
+      "bytes": 6526,
+      "sha256": "22f30bf1fc3d38d5d48c2921048563595e29af9a06c0720ef0e8ad1d8e3dddd6"
+    },
+    {
+      "staged": "qca/hpnv21g.bb5",
+      "source": "/bt_firmware/image/hpnv21g.bb5",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bb6",
+      "source": "/bt_firmware/image/hpnv21g.bb6",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bb7",
+      "source": "/bt_firmware/image/hpnv21g.bb7",
+      "bytes": 6478,
+      "sha256": "08da06604ce6261ccca5d10d6953a6004038188aeb960ed5de148ef62888d5bc"
+    },
+    {
+      "staged": "qca/hpnv21g.bb8",
+      "source": "/bt_firmware/image/hpnv21g.bb8",
+      "bytes": 6442,
+      "sha256": "5a1503e9244070d3f912a72191423e780a466fac4d896807723b09a5011e0f6e"
+    },
+    {
+      "staged": "qca/hpnv21g.bb9",
+      "source": "/bt_firmware/image/hpnv21g.bb9",
+      "bytes": 6442,
+      "sha256": "e103a71fc7643e80b432291dd511753b98971bfd8335f2a832b8b198f56d9497"
+    },
+    {
+      "staged": "qca/hpnv21g.bba",
+      "source": "/bt_firmware/image/hpnv21g.bba",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bbb",
+      "source": "/bt_firmware/image/hpnv21g.bbb",
+      "bytes": 6518,
+      "sha256": "e5787f4a0ebbdaa624f7c62d0a60c7c691372c39fddba9ed696128a4b9ec19de"
+    },
+    {
+      "staged": "qca/hpnv21g.bbc",
+      "source": "/bt_firmware/image/hpnv21g.bbc",
+      "bytes": 6510,
+      "sha256": "f87a1d33f2da86654612dbdd8257af6c30a5f1e30498474952322462235ee421"
+    },
+    {
+      "staged": "qca/hpnv21g.bbd",
+      "source": "/bt_firmware/image/hpnv21g.bbd",
+      "bytes": 6510,
+      "sha256": "f87a1d33f2da86654612dbdd8257af6c30a5f1e30498474952322462235ee421"
+    },
+    {
+      "staged": "qca/hpnv21g.bbe",
+      "source": "/bt_firmware/image/hpnv21g.bbe",
+      "bytes": 6442,
+      "sha256": "7552377003f4d1ba2f2bdf32efa76b538a3061f038fcb81bcf511cc0a59c1e7c"
+    },
+    {
+      "staged": "qca/hpnv21g.bc0",
+      "source": "/bt_firmware/image/hpnv21g.bc0",
+      "bytes": 6442,
+      "sha256": "acb02f072be57e28c23ee0ce2f430f60f25778d49ea87ce94ac9f8180bcb2e8f"
+    },
+    {
+      "staged": "qca/hpnv21g.bc1",
+      "source": "/bt_firmware/image/hpnv21g.bc1",
+      "bytes": 6442,
+      "sha256": "1984cce9a84517f20bf83acc3bd9a44313d239a767ad2729be22d6c93a44336d"
+    },
+    {
+      "staged": "qca/hpnv21g.bc2",
+      "source": "/bt_firmware/image/hpnv21g.bc2",
+      "bytes": 6450,
+      "sha256": "826ae0232233a2e06c0c6b5e7a59586fa14319ed00412b06e98a3f31296407e5"
+    },
+    {
+      "staged": "qca/hpnv21g.bc3",
+      "source": "/bt_firmware/image/hpnv21g.bc3",
+      "bytes": 6518,
+      "sha256": "e5787f4a0ebbdaa624f7c62d0a60c7c691372c39fddba9ed696128a4b9ec19de"
+    },
+    {
+      "staged": "qca/hpnv21g.bin",
+      "source": "/bt_firmware/image/hpnv21g.bin",
+      "bytes": 6450,
+      "sha256": "826ae0232233a2e06c0c6b5e7a59586fa14319ed00412b06e98a3f31296407e5"
+    },
+    {
+      "staged": "qca/hpnv21g_sony.302",
+      "source": "/bt_firmware/image/hpnv21g_sony.302",
+      "bytes": 6692,
+      "sha256": "a11d01b2cbf16e3c63f53d8834feef38266098353c1ca4b4b9a4e45ed0e56504"
+    },
+    {
+      "staged": "qcom/a660_gmu.bin",
+      "source": "/lib/firmware/a660_gmu.bin",
+      "bytes": 55252,
+      "sha256": "8acab7b417d9ebde89a1de9ae1e2c261d352fcab122e31ecd580cec9fe2ae5e7"
+    },
+    {
+      "staged": "qcom/a660_sqe.fw",
+      "source": "/lib/firmware/a660_sqe.fw",
+      "bytes": 43292,
+      "sha256": "d222f3fe290ef0516ee0ec43082596bad2df0fcbc2e0bbb26987623cef90cf76"
+    },
+    {
+      "staged": "qcom/fv01/a660_zap.elf",
+      "source": "/lib/firmware/a660_zap.elf",
+      "bytes": 14264,
+      "sha256": "ec831b62fe9f62e5abbe7375670f53940ef5a2152e031c9bae771894f58eea7c"
+    },
+    {
+      "staged": "qcom/qcs6490/adsp.mbn",
+      "source": "pil-squash:/firmware/image/adsp.mdt+.bXX",
+      "bytes": 17256448,
+      "sha256": "34cdb3749639b42fae46948cb8b0005be83f00038a05d268e4facc92f567a37c"
+    },
+    {
+      "staged": "qcom/qcs6490/adspr.jsn",
+      "source": "/firmware/image/adspr.jsn",
+      "bytes": 513,
+      "sha256": "66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81"
+    },
+    {
+      "staged": "qcom/qcs6490/adsps.jsn",
+      "source": "/firmware/image/adsps.jsn",
+      "bytes": 515,
+      "sha256": "12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f"
+    },
+    {
+      "staged": "qcom/qcs6490/adspua.jsn",
+      "source": "/firmware/image/adspua.jsn",
+      "bytes": 703,
+      "sha256": "982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b"
+    },
+    {
+      "staged": "qcom/qcs6490/battmgr.jsn",
+      "source": "/firmware/image/battmgr.jsn",
+      "bytes": 516,
+      "sha256": "be8c6fba330908e4683fb6282761cb08485a302d6a66e09721e102e342f27236"
+    },
+    {
+      "staged": "qcom/qcs6490/cdsp.mbn",
+      "source": "pil-squash:/firmware/image/cdsp.mdt+.bXX",
+      "bytes": 3604480,
+      "sha256": "e4f34b2fa7870581acc3c2270b7ff2b117ce5de8d095d68dcf5a5eaf305f03f6"
+    },
+    {
+      "staged": "qcom/qcs6490/cdspr.jsn",
+      "source": "/firmware/image/cdspr.jsn",
+      "bytes": 513,
+      "sha256": "6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465"
+    },
+    {
+      "staged": "qcom/qcs6490/qupv3fw.elf",
+      "source": "qupfw_a[:elf_end]",
+      "bytes": 57269,
+      "sha256": "9cc5df3d926701936001c3c108b091f0a77ddca1385e0e7da372c8191d8f815c"
+    },
+    {
+      "staged": "qcom/vpu-2.0/venus.mbn",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/vpu-2.0/venus.mbn",
+      "bytes": 2031620,
+      "sha256": "4b48c6f93f6678dbb4de56419a930497afd37f459ee1c1827f24b1979070854e"
+    },
+    {
+      "staged": "renesas_usb_fw.mem",
+      "source": "/lib/firmware/K2026090.mem",
+      "bytes": 13012,
+      "sha256": "177560c224c73d040836b17082348036430ecf59e8a32d7736ce2b80b2634f97"
+    }
+  ]
+}

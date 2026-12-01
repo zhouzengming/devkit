@@ -21,6 +21,11 @@ REPO_ROOT="$(cd "$REPO_ROOTFS/.." && pwd)"
 
 TARGET_ROOT="${TARGET_ROOT:-/mnt/fv04-ubuntu2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv04-rootfs-stage}"
+if [ -d "$STAGE_DIR/firmware" ]; then
+    FIRMWARE_STAGE_DIR="${FIRMWARE_STAGE_DIR:-$STAGE_DIR/firmware}"
+else
+    FIRMWARE_STAGE_DIR="${FIRMWARE_STAGE_DIR:-$REPO_ROOT/firmware/staging/fv04}"
+fi
 if [ -d "$STAGE_DIR/overlay-base" ]; then
     OVERLAY_DIR="${OVERLAY_DIR:-$STAGE_DIR/overlay-base}"
 else
@@ -215,8 +220,8 @@ for fw_item in /lib/firmware/*; do
 done
 
 # Overlay deterministic DevKit FV04 staged firmwares (including SECONDARY_MI2S_RX AudioReach tplg)
-if [ -d "$STAGE_DIR/firmware" ]; then
-    cp -af "$STAGE_DIR/firmware/." "$TARGET_ROOT/lib/firmware/"
+if [ -d "$FIRMWARE_STAGE_DIR" ]; then
+    cp -af "$FIRMWARE_STAGE_DIR/." "$TARGET_ROOT/lib/firmware/"
 fi
 
 echo "[6/8] Building Qualcomm public FastRPC (adsprpcd, cdsprpcd, libcdsprpc) & Gunyah VMM..."

@@ -39,11 +39,8 @@ PBL (Boot ROM)
   --user <ssh-user> `
   --out-dir resources/fv04/recovery/device-backup
 
-# 2. 只读提取并合并板载闭源固件（输出至 firmware/staging/fv04/）
-.\.venv\Scripts\python.exe firmware\scripts\stage_fv04_firmware.py --host <fv04-ip> --user <ssh-user>
-
-# 3. 生成包含 LT9611 HDMI 音频后端的 AudioReach 拓扑文件 QCS8550-FV04-tplg.bin
-.\.venv\Scripts\python.exe firmware\scripts\build_fv04_audioreach_tplg.py
+# 2. 只读提取并合并板载闭源固件及 HDMI AudioReach 音频拓扑（输出至 firmware/staging/fv04/）
+.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
 ```
 
 ---

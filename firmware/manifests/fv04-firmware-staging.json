@@ -1,204 +1,36 @@
 {
   "board": "fv04",
-  "installed_on_live_rootfs": false,
+  "soc": "QCS8550",
+  "pil_squash_verified": true,
+  "ath12k_board2_added_fv04_entries": 112,
   "staging_dir": "firmware/staging/fv04",
-  "squash_self_test_a740_zap_passed": true,
-  "fv04_phy_ucode20_matches_upstream_m3": false,
-  "ath12k_board2_upstream_entries": 27,
-  "ath12k_board2_added_fv04_kiwi_entries": 112,
-  "dtbo_quarantine": {
-    "entry_count": 40,
-    "kalamap_symbols": 197,
-    "factory_boot_dtb_symbols": 1616,
-    "union_symbols": 1616
-  },
-  "file_count": 104,
+  "extraction_mode": "backup",
+  "file_count": 96,
+  "total_bytes": 60629394,
   "files": [
     {
-      "staged": "qcom/qcs8550/adsp.mbn",
-      "source": "pil-squash:/firmware/image/adsp.mdt+.bXX",
-      "bytes": 28215640,
-      "sha256": "0e1e94f2da3be7a5b159530b2af295896b510b1cc8d53a461a3a1a01dd9de132"
+      "staged": "ath12k/WCN7850/hw2.0/amss.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/amss.bin",
+      "bytes": 6090816,
+      "sha256": "43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68"
     },
     {
-      "staged": "qcom/sm8550/adsp.mbn",
-      "source": "pil-squash:/firmware/image/adsp.mdt+.bXX",
-      "bytes": 28215640,
-      "sha256": "0e1e94f2da3be7a5b159530b2af295896b510b1cc8d53a461a3a1a01dd9de132"
+      "staged": "ath12k/WCN7850/hw2.0/board-2.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 112 FV04 kiwi bdwlan/FEM entries",
+      "bytes": 12905164,
+      "sha256": "163d2fb4af686f81a3d0f05a5e57bb4b3b7ab30aca5f8fc6892300d3679e7db9"
     },
     {
-      "staged": "qcom/qcs8550/adsp_dtb.mbn",
-      "source": "pil-squash:/firmware/image/adsp_dtb.mdt+.bXX",
-      "bytes": 16184,
-      "sha256": "84782a11aed13e0d56c2fd0da3b71ba9cf94dd7b2623b19645b4a19e0c759d34"
+      "staged": "ath12k/WCN7850/hw2.0/m3.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/m3.bin",
+      "bytes": 299660,
+      "sha256": "0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055"
     },
     {
-      "staged": "qcom/sm8550/adsp_dtb.mbn",
-      "source": "pil-squash:/firmware/image/adsp_dtb.mdt+.bXX",
-      "bytes": 16184,
-      "sha256": "84782a11aed13e0d56c2fd0da3b71ba9cf94dd7b2623b19645b4a19e0c759d34"
-    },
-    {
-      "staged": "qcom/qcs8550/cdsp.mbn",
-      "source": "pil-squash:/firmware/image/cdsp.mdt+.bXX",
-      "bytes": 7086504,
-      "sha256": "c20cb5d69208df8dd499d8a6a58335767a7144f6ad8e16eed7b16d36ac435590"
-    },
-    {
-      "staged": "qcom/sm8550/cdsp.mbn",
-      "source": "pil-squash:/firmware/image/cdsp.mdt+.bXX",
-      "bytes": 7086504,
-      "sha256": "c20cb5d69208df8dd499d8a6a58335767a7144f6ad8e16eed7b16d36ac435590"
-    },
-    {
-      "staged": "qcom/qcs8550/cdsp_dtb.mbn",
-      "source": "pil-squash:/firmware/image/cdsp_dtb.mdt+.bXX",
-      "bytes": 7992,
-      "sha256": "3961392039fa8a23850533fb9c2020420c78eedfda3045a593ec1c38ca567eab"
-    },
-    {
-      "staged": "qcom/sm8550/cdsp_dtb.mbn",
-      "source": "pil-squash:/firmware/image/cdsp_dtb.mdt+.bXX",
-      "bytes": 7992,
-      "sha256": "3961392039fa8a23850533fb9c2020420c78eedfda3045a593ec1c38ca567eab"
-    },
-    {
-      "staged": "qcom/qcs8550/ipa_fws.mbn",
-      "source": "pil-squash:/firmware/image/ipa_fws.mdt+.bXX",
-      "bytes": 36760,
-      "sha256": "a2a16180b09f98604ae4625d72c1bfe4f749b788305ac96b367fabc0c8215c61"
-    },
-    {
-      "staged": "qcom/sm8550/ipa_fws.mbn",
-      "source": "pil-squash:/firmware/image/ipa_fws.mdt+.bXX",
-      "bytes": 36760,
-      "sha256": "a2a16180b09f98604ae4625d72c1bfe4f749b788305ac96b367fabc0c8215c61"
-    },
-    {
-      "staged": "qcom/qcs8550/adspr.jsn",
-      "source": "/firmware/image/adspr.jsn",
-      "bytes": 513,
-      "sha256": "66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81"
-    },
-    {
-      "staged": "qcom/sm8550/adspr.jsn",
-      "source": "/firmware/image/adspr.jsn",
-      "bytes": 513,
-      "sha256": "66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81"
-    },
-    {
-      "staged": "qcom/qcs8550/adsps.jsn",
-      "source": "/firmware/image/adsps.jsn",
-      "bytes": 515,
-      "sha256": "12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f"
-    },
-    {
-      "staged": "qcom/sm8550/adsps.jsn",
-      "source": "/firmware/image/adsps.jsn",
-      "bytes": 515,
-      "sha256": "12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f"
-    },
-    {
-      "staged": "qcom/qcs8550/adspua.jsn",
-      "source": "/firmware/image/adspua.jsn",
-      "bytes": 703,
-      "sha256": "982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b"
-    },
-    {
-      "staged": "qcom/sm8550/adspua.jsn",
-      "source": "/firmware/image/adspua.jsn",
-      "bytes": 703,
-      "sha256": "982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b"
-    },
-    {
-      "staged": "qcom/qcs8550/battmgr.jsn",
-      "source": "/firmware/image/battmgr.jsn",
-      "bytes": 516,
-      "sha256": "be8c6fba330908e4683fb6282761cb08485a302d6a66e09721e102e342f27236"
-    },
-    {
-      "staged": "qcom/sm8550/battmgr.jsn",
-      "source": "/firmware/image/battmgr.jsn",
-      "bytes": 516,
-      "sha256": "be8c6fba330908e4683fb6282761cb08485a302d6a66e09721e102e342f27236"
-    },
-    {
-      "staged": "qcom/qcs8550/cdspr.jsn",
-      "source": "/firmware/image/cdspr.jsn",
-      "bytes": 513,
-      "sha256": "6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465"
-    },
-    {
-      "staged": "qcom/sm8550/cdspr.jsn",
-      "source": "/firmware/image/cdspr.jsn",
-      "bytes": 513,
-      "sha256": "6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465"
-    },
-    {
-      "staged": "qcom/a740_sqe.fw",
-      "source": "/lib/firmware/a740_sqe.fw",
-      "bytes": 76404,
-      "sha256": "df50f0fd84c80b3dd450a32f0a33c9445e269ba587ec9044fc5bdac05448bf0f"
-    },
-    {
-      "staged": "qcom/gmu_gen70200.bin",
-      "source": "/lib/firmware/gmu_gen70200.bin",
-      "bytes": 67240,
-      "sha256": "69fd8d141604de723d08f245d8b4778cd5c1025ed2f75df0c24bc7cd535a4113"
-    },
-    {
-      "staged": "qcom/qcs8550/a740_zap.mbn",
-      "source": "/lib/firmware/a740_zap.mbn",
-      "bytes": 12088,
-      "sha256": "16e0d3a485aff1541765f22cc916099c97f8ac5d1d46057315332e6861883105"
-    },
-    {
-      "staged": "qcom/sm8550/a740_zap.mbn",
-      "source": "/lib/firmware/a740_zap.mbn",
-      "bytes": 12088,
-      "sha256": "16e0d3a485aff1541765f22cc916099c97f8ac5d1d46057315332e6861883105"
-    },
-    {
-      "staged": "qcom/qcs8550/vpu30_4v.mbn",
-      "source": "/lib/firmware/vpu30_4v.mbn",
-      "bytes": 2314856,
-      "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
-    },
-    {
-      "staged": "qcom/vpu/vpu30_p4.mbn",
-      "source": "/lib/firmware/vpu30_4v.mbn",
-      "bytes": 2314856,
-      "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
-    },
-    {
-      "staged": "qcom/sm8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + firmware/scripts/build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
-      "bytes": 41504,
-      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
-    },
-    {
-      "staged": "qcom/qcs8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + firmware/scripts/build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
-      "bytes": 41504,
-      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
-    },
-    {
-      "staged": "renesas_usb_fw.mem",
-      "source": "/lib/firmware/renesas_usb_fw.mem",
-      "bytes": 13012,
-      "sha256": "177560c224c73d040836b17082348036430ecf59e8a32d7736ce2b80b2634f97"
-    },
-    {
-      "staged": "qcom/qcs8550/qupv3fw.elf",
-      "source": "qupfw_a.bin[:elf_end]",
-      "bytes": 53520,
-      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
-    },
-    {
-      "staged": "qcom/sm8550/qupv3fw.elf",
-      "source": "qupfw_a.bin[:elf_end]",
-      "bytes": 53520,
-      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
+      "staged": "ath12k/WCN7850/hw2.0/regdb.bin",
+      "source": "/firmware/image/kiwi/regdb.bin",
+      "bytes": 24278,
+      "sha256": "22eb68409f555310d41ba098740424bc2a142ead610780bb2f427f88d1cd667a"
     },
     {
       "staged": "qca/hmtbtfw10.tlv",
@@ -603,40 +435,154 @@
       "sha256": "be07eb1318fabc118ba04e497d4a7f3afda8af1143b72f513be20664e3a0f424"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/amss.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/amss.bin",
-      "bytes": 6090816,
-      "sha256": "43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68"
+      "staged": "qcom/a740_sqe.fw",
+      "source": "/lib/firmware/a740_sqe.fw",
+      "bytes": 76404,
+      "sha256": "df50f0fd84c80b3dd450a32f0a33c9445e269ba587ec9044fc5bdac05448bf0f"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/m3.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/m3.bin",
-      "bytes": 299660,
-      "sha256": "0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055"
+      "staged": "qcom/gmu_gen70200.bin",
+      "source": "/lib/firmware/gmu_gen70200.bin",
+      "bytes": 67240,
+      "sha256": "69fd8d141604de723d08f245d8b4778cd5c1025ed2f75df0c24bc7cd535a4113"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/board-2.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 112 FV04 /firmware/image/kiwi/bdwlan.e* entries (preserving REGDB IE)",
-      "bytes": 12282480,
-      "sha256": "145281634f05077b5171b931c803a134dc4a1f3e1804de1aa93e58e285ee28dd"
+      "staged": "qcom/qcs8550/QCS8550-FV04-tplg.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "bytes": 41504,
+      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/regdb.bin",
-      "source": "/firmware/image/kiwi/regdb.bin",
-      "bytes": 24278,
-      "sha256": "22eb68409f555310d41ba098740424bc2a142ead610780bb2f427f88d1cd667a"
+      "staged": "qcom/qcs8550/a740_zap.mbn",
+      "source": "/lib/firmware/a740_zap.mbn",
+      "bytes": 12088,
+      "sha256": "16e0d3a485aff1541765f22cc916099c97f8ac5d1d46057315332e6861883105"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/amss-fv04-kiwi.bin",
-      "source": "/firmware/image/kiwi/amss20.bin",
-      "bytes": 6033472,
-      "sha256": "3b3beaef4916d3f8ad6e32cc48b7c7ecaf8ae565c1581ba952c3a938c14ac26d"
+      "staged": "qcom/qcs8550/adsp.mbn",
+      "source": "pil-squash:/firmware/image/adsp.mdt+.bXX",
+      "bytes": 28215640,
+      "sha256": "0e1e94f2da3be7a5b159530b2af295896b510b1cc8d53a461a3a1a01dd9de132"
     },
     {
-      "staged": "ath12k/WCN7850/hw2.0/m3-fv04-kiwi.bin",
-      "source": "/firmware/image/kiwi/phy_ucode20.elf",
-      "bytes": 299660,
-      "sha256": "c8935dbf7c725a5010c56f562ae40edd94281220b1a78c4be083607be0c87822"
+      "staged": "qcom/qcs8550/adsp_dtb.mbn",
+      "source": "pil-squash:/firmware/image/adsp_dtb.mdt+.bXX",
+      "bytes": 16184,
+      "sha256": "84782a11aed13e0d56c2fd0da3b71ba9cf94dd7b2623b19645b4a19e0c759d34"
+    },
+    {
+      "staged": "qcom/qcs8550/adspr.jsn",
+      "source": "/firmware/image/adspr.jsn",
+      "bytes": 513,
+      "sha256": "66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81"
+    },
+    {
+      "staged": "qcom/qcs8550/adsps.jsn",
+      "source": "/firmware/image/adsps.jsn",
+      "bytes": 515,
+      "sha256": "12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f"
+    },
+    {
+      "staged": "qcom/qcs8550/adspua.jsn",
+      "source": "/firmware/image/adspua.jsn",
+      "bytes": 703,
+      "sha256": "982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b"
+    },
+    {
+      "staged": "qcom/qcs8550/battmgr.jsn",
+      "source": "/firmware/image/battmgr.jsn",
+      "bytes": 516,
+      "sha256": "be8c6fba330908e4683fb6282761cb08485a302d6a66e09721e102e342f27236"
+    },
+    {
+      "staged": "qcom/qcs8550/cdsp.mbn",
+      "source": "pil-squash:/firmware/image/cdsp.mdt+.bXX",
+      "bytes": 7086504,
+      "sha256": "c20cb5d69208df8dd499d8a6a58335767a7144f6ad8e16eed7b16d36ac435590"
+    },
+    {
+      "staged": "qcom/qcs8550/cdsp_dtb.mbn",
+      "source": "pil-squash:/firmware/image/cdsp_dtb.mdt+.bXX",
+      "bytes": 7992,
+      "sha256": "3961392039fa8a23850533fb9c2020420c78eedfda3045a593ec1c38ca567eab"
+    },
+    {
+      "staged": "qcom/qcs8550/cdspr.jsn",
+      "source": "/firmware/image/cdspr.jsn",
+      "bytes": 513,
+      "sha256": "6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465"
+    },
+    {
+      "staged": "qcom/qcs8550/ipa_fws.mbn",
+      "source": "pil-squash:/firmware/image/ipa_fws.mdt+.bXX",
+      "bytes": 36760,
+      "sha256": "a2a16180b09f98604ae4625d72c1bfe4f749b788305ac96b367fabc0c8215c61"
+    },
+    {
+      "staged": "qcom/qcs8550/qupv3fw.elf",
+      "source": "qupfw_a[:elf_end]",
+      "bytes": 53520,
+      "sha256": "297f120917bd635990816ff4636f1af6a72323cf985fc8af0a14823c76a98a2d"
+    },
+    {
+      "staged": "qcom/qcs8550/vpu30_4v.mbn",
+      "source": "/lib/firmware/vpu30_4v.mbn",
+      "bytes": 2314856,
+      "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
+    },
+    {
+      "staged": "qcom/sm8550/QCS8550-FV04-tplg.bin",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "bytes": 41504,
+      "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
+    },
+    {
+      "staged": "qcom/sm8550/adspr.jsn",
+      "source": "/firmware/image/adspr.jsn",
+      "bytes": 513,
+      "sha256": "66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81"
+    },
+    {
+      "staged": "qcom/sm8550/adsps.jsn",
+      "source": "/firmware/image/adsps.jsn",
+      "bytes": 515,
+      "sha256": "12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f"
+    },
+    {
+      "staged": "qcom/sm8550/adspua.jsn",
+      "source": "/firmware/image/adspua.jsn",
+      "bytes": 703,
+      "sha256": "982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b"
+    },
+    {
+      "staged": "qcom/sm8550/battmgr.jsn",
+      "source": "/firmware/image/battmgr.jsn",
+      "bytes": 516,
+      "sha256": "be8c6fba330908e4683fb6282761cb08485a302d6a66e09721e102e342f27236"
+    },
+    {
+      "staged": "qcom/sm8550/cdspr.jsn",
+      "source": "/firmware/image/cdspr.jsn",
+      "bytes": 513,
+      "sha256": "6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465"
+    },
+    {
+      "staged": "qcom/sm8550/ipa_fws.mbn",
+      "source": "pil-squash:/firmware/image/ipa_fws.mdt+.bXX",
+      "bytes": 36760,
+      "sha256": "a2a16180b09f98604ae4625d72c1bfe4f749b788305ac96b367fabc0c8215c61"
+    },
+    {
+      "staged": "qcom/vpu/vpu30_p4.mbn",
+      "source": "/lib/firmware/vpu30_4v.mbn",
+      "bytes": 2314856,
+      "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
+    },
+    {
+      "staged": "renesas_usb_fw.mem",
+      "source": "/lib/firmware/renesas_usb_fw.mem",
+      "bytes": 13012,
+      "sha256": "177560c224c73d040836b17082348036430ecf59e8a32d7736ce2b80b2634f97"
     }
   ]
 }

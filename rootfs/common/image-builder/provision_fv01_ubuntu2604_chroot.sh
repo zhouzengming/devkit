@@ -8,9 +8,15 @@ umask 0022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOTFS="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$REPO_ROOTFS/.." && pwd)"
 
 TARGET_ROOT="${TARGET_ROOT:-/mnt/nvme2604}"
 STAGE_DIR="${STAGE_DIR:-/tmp/fv01-rootfs-stage}"
+if [ -d "$STAGE_DIR/firmware" ]; then
+    FIRMWARE_STAGE_DIR="${FIRMWARE_STAGE_DIR:-$STAGE_DIR/firmware}"
+else
+    FIRMWARE_STAGE_DIR="${FIRMWARE_STAGE_DIR:-$REPO_ROOT/firmware/staging/fv01}"
+fi
 if [ -d "$STAGE_DIR/overlay-base" ]; then
     OVERLAY_DIR="${OVERLAY_DIR:-$STAGE_DIR/overlay-base}"
 else
@@ -192,8 +198,8 @@ for fw_item in /lib/firmware/*; do
         cp -a "$fw_item" "$TARGET_ROOT/lib/firmware/$base"
     fi
 done
-if [ -d "$STAGE_DIR/firmware" ]; then
-    cp -af "$STAGE_DIR/firmware/." "$TARGET_ROOT/lib/firmware/"
+if [ -d "$FIRMWARE_STAGE_DIR" ]; then
+    cp -af "$FIRMWARE_STAGE_DIR/." "$TARGET_ROOT/lib/firmware/"
 fi
 for gfw in a660_sqe.fw a660_gmu.bin a660_zap.mdt a660_zap.b00 a660_zap.b01 a660_zap.b02 a660_zap.elf; do
     if [ -e "$TARGET_ROOT/lib/firmware/$gfw" ] && [ ! -e "$TARGET_ROOT/lib/firmware/qcom/$gfw" ]; then

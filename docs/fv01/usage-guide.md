@@ -24,14 +24,19 @@
 在对开发板执行任何配置修改前，先在运行原厂系统的开发板上通过 SSH 完成全盘 GPT 与关键固件分区的只读备份：
 
 ```powershell
+# 1. 只读备份关键引导分区与全盘 GPT
 .\.venv\Scripts\python.exe tools\audit\backup_board.py `
   --board fv01 `
   --host <fv01-ip> `
   --user <ssh-user> `
   --out-dir resources/fv01/recovery/device-backup
-```
 
-随后按 [`../modules/firmware.md`](../modules/firmware.md) 提取板载 GPU、ADSP、CDSP、Venus 视频编解码、WCN6855 与 Renesas USB 3.0 固件，备好待安装至目标根分区 `/lib/firmware/`。
+# 2. 提取并合并板载闭源固件至标准化目录 firmware/staging/fv01/（详见 ../modules/firmware.md）
+.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py `
+  --board fv01 `
+  --host <fv01-ip> `
+  --user <ssh-user>
+```
 
 ---
 

@@ -135,10 +135,13 @@ def parse_live_memory_and_nomap(live_dts: Path) -> tuple[list[tuple[int, int]], 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dtb", type=Path, required=True, help="Compiled qcs8550-fv04.dtb path")
+    default_live_dts = REPO_ROOT / "resources" / "fv04" / "baseline-dumps" / "baseline" / "factory-live-fdt.dts"
+    if not default_live_dts.is_file():
+        default_live_dts = REPO_ROOT / "resources" / "fv04" / "baseline-dumps" / "factory-live-fdt.dts"
     ap.add_argument(
         "--live-dts",
         type=Path,
-        default=REPO_ROOT / "resources" / "fv04" / "baseline-dumps" / "factory-live-fdt.dts",
+        default=default_live_dts,
     )
     ap.add_argument(
         "--symbol-map",
@@ -158,7 +161,7 @@ def main() -> int:
         help="Backed-up live dtbo_a.bin partition image containing Entry 19 & Entry 20",
     )
     ap.add_argument("--ssh-host", default="", help="Optional SSH host with fdtoverlay")
-    ap.add_argument("--adb-serial", default="fv04-dev", help="Optional ADB serial with fdtoverlay")
+    ap.add_argument("--adb-serial", default="", help="Optional ADB serial with fdtoverlay")
     ap.add_argument("--report-out", type=Path, help="Optional JSON validation output path")
     args = ap.parse_args()
 
@@ -196,7 +199,9 @@ def main() -> int:
             for i in range(0, len(vals), 4):
                 b = (vals[i] << 32) | vals[i + 1]
                 s = (vals[i + 2] << 32) | vals[i + 3]
-                if "no-map" in n.props:
+                if "no-map" in n.props or (
+                    "reusable" in n.props and "shared-dma-pool" in decode_str_list(n.props.get("compatible", b""))
+                ):
                     compiled_nomap_iv.append((b, b + s))
                 if "ramoops" in decode_str_list(n.props.get("compatible", b"")):
                     ramoops_iv = (b, b + s)
