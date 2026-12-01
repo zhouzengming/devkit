@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build FV04 AudioReach topology (`QCS8550-FV04-tplg.bin`) from `SM8550-HDK-tplg.bin`.
+"""Build board-specific Qualcomm AudioReach topology files (`*-tplg.bin`).
 
-Upstream `SM8550-HDK-tplg.bin` (`linux-firmware` `qcom/sm8550/SM8550-HDK-tplg.bin`,
-38,540 bytes) includes backend subgraphs for:
+On QCS8550 (`--board fv04`), upstream `SM8550-HDK-tplg.bin` (`linux-firmware`
+`qcom/sm8550/SM8550-HDK-tplg.bin`, 38,540 bytes) includes backend subgraphs for:
   - `PRIMARY_MI2S_RX`    (DAI 16, SG 0x4006, modules 0x6060/0x6061, intf_type=0)
   - `DISPLAY_PORT_RX_0`  (DAI 104, SG 0x4010)
   - `WSA_CODEC_DMA_RX_0` (DAI 105, SG 0x4005)
@@ -21,6 +21,9 @@ bug on AudioReach text dumps, this builder operates directly on the packed UAPI
 cloning `PRIMARY_MI2S_RX` (DAI 16) into an additional `SECONDARY_MI2S_RX` (DAI 18)
 backend subgraph (`SG 0x4012`, container `0x4012`, modules `0x60c0` + `0x60c1`)
 while keeping `PRIMARY_MI2S_RX` and all existing DAI backends 100% intact.
+
+On QCS6490 (`--board fv01`), `snd-soc-sc7280` uses direct LPASS hardware routing
+without an AudioReach topology file, so `--board fv01` reports a clean no-op.
 """
 
 from __future__ import annotations
@@ -28,9 +31,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from pathlib import Path
 import struct
 import urllib.request
-from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM_HDK_TPLG_SHA256 = "66e01a76c413928c4e0934a6e3d993c948c4594db693b8dc0c490882e847b81b"
@@ -90,7 +93,7 @@ def _pack_graph_elem(sink: str, control: str, source: str) -> bytes:
     return _pack_cstr(sink, 44) + _pack_cstr(control, 44) + _pack_cstr(source, 44)
 
 
-def build_fv04_audioreach_tplg(base_tplg: bytes) -> bytes:
+def build_audioreach_secondary_mi2s_tplg(base_tplg: bytes) -> bytes:
     """Add `SECONDARY_MI2S_RX` (DAI 18) backend graph to `SM8550-HDK-tplg.bin`."""
     blocks: list[tuple[tuple[bytes, int, int, int, int, int, int, int, int], bytes]] = []
     pos = 0
@@ -105,11 +108,9 @@ def build_fv04_audioreach_tplg(base_tplg: bytes) -> bytes:
         blocks.append((hdr, payload))
         pos += 36 + psize
 
-    # Check idempotence: reject if index=18 widget block already exists
     if any(h[3] == SND_SOC_TPLG_DAPM_WIDGET and h[7] == SECONDARY_MI2S_RX_ID for h, _ in blocks):
         raise ValueError("input topology already contains SECONDARY_MI2S_RX (index=18)")
 
-    # Locate template widgets from Block (type=5, index=1) and Block (type=5, index=16)
     dev16_logger_raw: bytes | None = None
     dev16_i2s_raw: bytes | None = None
     pri_mixer_hdr: tuple[bytes, int, int, int, int, int, int, int, int] | None = None
@@ -192,7 +193,6 @@ def build_fv04_audioreach_tplg(base_tplg: bytes) -> bytes:
         },
     )
     sec_mixer_payload.extend(sec_mixer_priv)
-    # Append the 3 FE mixer kcontrols (MultiMedia5, MultiMedia2, MultiMedia1) unchanged
     sec_mixer_payload.extend(pri_mixer_payload[wsize_mix + priv_sz_mix :])
     sec_mixer_hdr = (
         pri_mixer_hdr[0],
@@ -218,13 +218,13 @@ def build_fv04_audioreach_tplg(base_tplg: bytes) -> bytes:
         + _pack_graph_elem("SECONDARY_MI2S_RX Audio Mixer", "MultiMedia1", "stream0.logger1")
     )
 
-    # 5. Reassemble blocks in order, updating Manifest + index=1 blocks + inserting index=18 blocks
+    # 5. Reassemble blocks in order
     out = bytearray()
     for hdr, payload in blocks:
-        magic, abi, ver, btype, hsize, vtype, psize, index, count = hdr
+        magic, abi, ver, btype, hsize, vtype, _psize, index, count = hdr
         if btype == SND_SOC_TPLG_MANIFEST and index == 0:
             mp = bytearray(payload)
-            msz, c_el, w_el, g_el = struct.unpack_from("<4I", mp, 0)
+            msz, _c_el, w_el, g_el = struct.unpack_from("<4I", mp, 0)
             if msz < 16:
                 raise ValueError(f"unexpected manifest size {msz}")
             struct.pack_into("<2I", mp, 8, w_el + 3, g_el + 6)
@@ -257,24 +257,41 @@ def build_fv04_audioreach_tplg(base_tplg: bytes) -> bytes:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--board", required=True, choices=("fv01", "fv04"), help="Target board ID")
     ap.add_argument(
         "--base-tplg",
         type=Path,
-        help="Optional local SM8550-HDK-tplg.bin input (fetched from kernel.org if needed)",
+        help="Optional local SM8550-HDK-tplg.bin input (fetched from kernel.org if omitted)",
     )
     ap.add_argument(
         "--stage-root",
         type=Path,
-        default=REPO_ROOT / "firmware" / "staging" / "fv04",
+        help="Target staging directory (default: firmware/staging/<board>)",
     )
     ap.add_argument(
         "--manifest",
         type=Path,
-        default=REPO_ROOT / "firmware" / "manifests" / "fv04-firmware-staging.json",
+        help="Target staging JSON manifest (default: firmware/manifests/<board>-firmware-staging.json)",
     )
     args = ap.parse_args()
 
-    existing_staged = args.stage_root / "qcom" / "sm8550" / "QCS8550-FV04-tplg.bin"
+    if args.board == "fv01":
+        print(
+            json.dumps(
+                {
+                    "board": "fv01",
+                    "status": "skipped",
+                    "reason": "QCS6490 uses snd-soc-sc7280 direct LPASS DAI routing without an AudioReach topology file",
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    stage_root = args.stage_root or (REPO_ROOT / "firmware" / "staging" / args.board)
+    manifest_path = args.manifest or (REPO_ROOT / "firmware" / "manifests" / f"{args.board}-firmware-staging.json")
+
+    existing_staged = stage_root / "qcom" / "sm8550" / "QCS8550-FV04-tplg.bin"
     if args.base_tplg and args.base_tplg.is_file():
         base_bytes = args.base_tplg.read_bytes()
     elif existing_staged.is_file() and hashlib.sha256(existing_staged.read_bytes()).hexdigest() == UPSTREAM_HDK_TPLG_SHA256:
@@ -288,7 +305,7 @@ def main() -> int:
     if base_sha != UPSTREAM_HDK_TPLG_SHA256:
         raise RuntimeError(f"unexpected base SM8550-HDK-tplg.bin SHA-256: {base_sha}")
 
-    out_bytes = build_fv04_audioreach_tplg(base_bytes)
+    out_bytes = build_audioreach_secondary_mi2s_tplg(base_bytes)
     out_sha = hashlib.sha256(out_bytes).hexdigest()
 
     rel_targets = (
@@ -296,25 +313,26 @@ def main() -> int:
         "qcom/qcs8550/QCS8550-FV04-tplg.bin",
     )
     for rel in rel_targets:
-        dst = args.stage_root / rel
+        dst = stage_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(out_bytes)
 
-    if args.manifest.is_file():
-        doc = json.loads(args.manifest.read_text(encoding="utf-8"))
+    if manifest_path.is_file():
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
         for entry in doc.get("files", []):
             if entry.get("staged") in rel_targets:
                 entry["source"] = (
-                    f"{UPSTREAM_HDK_TPLG_URL} + firmware/scripts/build_fv04_audioreach_tplg.py "
+                    f"{UPSTREAM_HDK_TPLG_URL} + tools/firmware/build_audioreach_tplg.py "
                     "(+SECONDARY_MI2S_RX DAI 18)"
                 )
                 entry["bytes"] = len(out_bytes)
                 entry["sha256"] = out_sha
-        args.manifest.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
+        manifest_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     print(
         json.dumps(
             {
+                "board": args.board,
                 "base_bytes": len(base_bytes),
                 "base_sha256": base_sha,
                 "fv04_tplg_bytes": len(out_bytes),

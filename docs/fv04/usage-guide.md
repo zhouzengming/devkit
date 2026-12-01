@@ -40,7 +40,7 @@ PBL (Boot ROM)
   --out-dir resources/fv04/recovery/device-backup
 
 # 2. 只读提取并合并板载闭源固件及 HDMI AudioReach 音频拓扑（输出至 firmware/staging/fv04/）
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
 ```
 
 ---

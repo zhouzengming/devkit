@@ -32,7 +32,7 @@
   --out-dir resources/fv01/recovery/device-backup
 
 # 2. 提取并合并板载闭源固件至标准化目录 firmware/staging/fv01/（详见 ../modules/firmware.md）
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py `
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py `
   --board fv01 `
   --host <fv01-ip> `
   --user <ssh-user>

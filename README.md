@@ -64,7 +64,7 @@ git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https:/
 
 ```powershell
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv04 --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <board-ip> --user <ssh-user>
 ```
 
 ### 第 3 步：编译主线内核并在内存中零刷写试跑

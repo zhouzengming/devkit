@@ -448,7 +448,7 @@
     },
     {
       "staged": "qcom/qcs8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + tools/firmware/build_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
       "bytes": 41504,
       "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
     },
@@ -532,7 +532,7 @@
     },
     {
       "staged": "qcom/sm8550/QCS8550-FV04-tplg.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sm8550/SM8550-HDK-tplg.bin + tools/firmware/build_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)",
       "bytes": 41504,
       "sha256": "9710231f97190d211d178a2bbf8f1fc72f331b610da45a6d61a60e9bc185c86f"
     },

@@ -26,11 +26,15 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 from typing import Any
 import urllib.request
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
 FDT_MAGIC = 0xD00DFEED
 FDT_BEGIN_NODE = 1
@@ -612,7 +616,7 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
 
 
 def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    from build_fv04_audioreach_tplg import UPSTREAM_HDK_TPLG_SHA256, build_fv04_audioreach_tplg
+    from build_audioreach_tplg import UPSTREAM_HDK_TPLG_SHA256, build_audioreach_secondary_mi2s_tplg
 
     records: dict[str, dict[str, Any]] = {}
 
@@ -675,8 +679,8 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
     base_tplg, _ = fetch_upstream_or_cached("qcom/sm8550/SM8550-HDK-tplg.bin", [])
     if sha256_bytes(base_tplg) != UPSTREAM_HDK_TPLG_SHA256:
         raise RuntimeError("Upstream SM8550-HDK-tplg.bin SHA-256 mismatch")
-    tplg_bytes = build_fv04_audioreach_tplg(base_tplg)
-    tplg_src = f"{LINUX_FIRMWARE_PLAIN}/qcom/sm8550/SM8550-HDK-tplg.bin + build_fv04_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)"
+    tplg_bytes = build_audioreach_secondary_mi2s_tplg(base_tplg)
+    tplg_src = f"{LINUX_FIRMWARE_PLAIN}/qcom/sm8550/SM8550-HDK-tplg.bin + tools/firmware/build_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)"
     put("qcom/sm8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_src)
     put("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_src)
 

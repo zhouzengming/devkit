@@ -1,20 +1,20 @@
 # 板载闭源固件提取与音频拓扑生成指南 (`firmware/`)
 
-仓库 [`../../firmware/`](../../firmware/) 目录提供 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) **对称统一的板卡私有固件只读提取、PIL 分段合并、Wi-Fi 射频校准合成与 AudioReach 音频拓扑生成流水线**，使 `kernel/linux` 主线源码仓完全不包含任何专有二进制文件。
+仓库 [`../../firmware/`](../../firmware/) 目录存放 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) **对称统一的暂存固件清单、原厂 DTBO 符号隔离表及生成的 `/lib/firmware/` 标准目录树**；配套的宿主机固件提取与音频拓扑构建工具位于 [`../../tools/firmware/`](../../tools/firmware/)，使 `kernel/linux` 主线源码仓完全不包含任何专有二进制文件。
 
 > **合规说明**：本仓库不存储也不分发高通或板卡厂商的闭源固件二进制；`firmware/staging/` 已在 `.gitignore` 中忽略，由使用者从合法持有的原厂开发板或本地备份分区中运行脚本确定性生成。
 
 ---
 
-## 1. 目录结构
+## 1. 目录与工具结构
 
-- `firmware/scripts/`：
-  - [`stage_board_firmware.py`](../../firmware/scripts/stage_board_firmware.py)：双板统一全量固件提取与合成脚本（`--board {fv01,fv04}`，支持 `--host` 在线 SSH 流式提取与 `--from-backup` 从 `resources/<board>/recovery/` 离线重建）；
-  - [`build_fv04_audioreach_tplg.py`](../../firmware/scripts/build_fv04_audioreach_tplg.py)：QCS8550 AudioReach 架构专属 HDMI 音频拓扑构建模块（由 `stage_board_firmware.py --board fv04` 自动调用，也可独立运行）。
 - `firmware/manifests/`：
   - `fv01-firmware-staging.json` / `fv04-firmware-staging.json`：对称结构的全量暂存固件 SHA-256 清单；
   - `fv01-abl-dtbo-symbol-map.json` / `fv04-abl-dtbo-symbol-map.json`：原厂 ABL 引导模式下的下游 DTBO 冲突符号隔离映射表。
 - `firmware/staging/{fv01,fv04}/`：（`.gitignore` 忽略）生成的纯净 `/lib/firmware/` 覆盖目录树。
+- 配套宿主机工具（[`../../tools/firmware/`](../../tools/firmware/)）：
+  - [`stage_board_firmware.py`](../../tools/firmware/stage_board_firmware.py)：双板统一全量固件提取与合成工具（`--board {fv01,fv04}`，支持 `--host` 在线 SSH 流式提取与 `--from-backup` 从 `resources/<board>/recovery/` 离线重建）；
+  - [`build_audioreach_tplg.py`](../../tools/firmware/build_audioreach_tplg.py)：Qualcomm AudioReach 音频拓扑构建工具（由 `stage_board_firmware.py --board fv04` 自动调用，也可通过 `--board fv04` 独立运行）。
 
 ---
 
@@ -26,10 +26,10 @@
 
 ```powershell
 # FV01 (QCS6490) -> 输出至 firmware/staging/fv01/
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv01 --host <fv01-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --host <fv01-ip> --user <ssh-user>
 
 # FV04 (QCS8550) -> 输出至 firmware/staging/fv04/（自动合并 board-2.bin 并生成 HDMI AudioReach 拓扑）
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
 ```
 
 ### 2.2 从本地备份分区纯离线重建（`--from-backup`）
@@ -37,8 +37,8 @@
 若已按 [`tools.md`](tools.md) 执行过 `backup_board.py` 保存原始分区至 `resources/<board>/recovery/`，无需连接开发板即可纯离线解析 FAT16 `modem_a.bin`、`bluetooth_a.bin`、`qupfw_a.bin` 与基线归档生成完整固件树：
 
 ```powershell
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv01 --from-backup
-.\.venv\Scripts\python.exe firmware\scripts\stage_board_firmware.py --board fv04 --from-backup
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --from-backup
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --from-backup
 ```
 
 ---

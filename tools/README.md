@@ -17,6 +17,9 @@ tools/
 │   ├── pack_android_boot_v2.py      # 封装 Android Boot v2 镜像（支持 FV04 原厂 ABL 符号隔离模式与开源 U-Boot 模式）
 │   ├── pack_mbn_v7.py               # 封装高通 MBNv7 (Hash Table Segment v7) 64 位 ELF 镜像
 │   └── audit_boot_payloads.py       # 静态解析任意 boot.img (v0..v4)、vendor_boot.img 与内嵌 FDT 结构
+├── firmware/
+│   ├── stage_board_firmware.py      # 双板统一全量私有固件提取与合成工具 (--board {fv01,fv04}，输出至 firmware/staging/)
+│   └── build_audioreach_tplg.py     # Qualcomm AudioReach 音频拓扑构建工具（扩展合成 SECONDARY_MI2S_RX HDMI 音频后端）
 └── target/
     ├── serial_capture.py            # 独占串口日志流捕获守护进程（写入 scratch/<board>/logs/，可选开启原子发送队列）
     ├── serial_control.py            # 通过原子队列向已捕获串口安全注入登录、Shell 命令、SysRq 或重启至 Fastboot
@@ -32,8 +35,9 @@ tools/
 宿主机侧先初始化根目录 `.venv`（`python -m venv .venv && .\.venv\Scripts\python.exe -m pip install -r requirements.txt`），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
-# 1. 只读备份开发板引导分区与 GPT
+# 1. 只读备份开发板引导分区与提取全量板载固件
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <board-ip> --user <ssh-user>
 
 # 2. 离线校验编译生成的设备树、固件暂存区与原厂 DTBO 叠加安全性
 .\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv01 --dtb scratch/fv01/images/qcs6490-fv01.dtb --run-fdtoverlay
