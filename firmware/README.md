@@ -38,7 +38,7 @@ firmware/
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --from-backup
 ```
 
-生成的 `firmware/staging/<board>/` 目录树可直接覆盖至目标系统 `/lib/firmware/`，或由 [`../rootfs/`](../rootfs/) 下的安装脚本自动部署。
+生成的 `firmware/staging/<board>/` 目录树可直接覆盖至目标系统 `/lib/firmware/`，或由 [`../tools/rootfs/`](../tools/rootfs/) 下的装机与安装脚本自动部署。
 
 ---
 

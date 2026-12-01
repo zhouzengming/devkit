@@ -1,6 +1,6 @@
 # 宿主机打包审计与板端调试工具目录 (`tools/`)
 
-本目录存放跨模块、跨板复用的**启动镜像封装器、只读分区备份与静态校验工具、串口守护控制套件及实机硬件压力验收脚本**，统一通过 `--board {fv01,fv04}` 读取 [`../boards/`](../boards/) 下的 YAML 配置解耦板型差异。
+本目录存放跨模块、跨板复用的**只读分区备份与静态校验工具（`audit/`）、引导器构建与启动镜像封装器（`bootimg/`）、板载固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及串口守护控制与实机压力验收脚本（`target/`）**，统一通过 `--board {fv01,fv04}` 读取 [`../boards/`](../boards/) 下的 YAML 配置解耦板型差异。
 
 ---
 
@@ -50,14 +50,19 @@ tools/
 .\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv01 --dtb scratch/fv01/images/qcs6490-fv01.dtb --run-fdtoverlay
 .\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv04 --dtb scratch/fv04/images/qcs8550-fv04.dtb --run-fdtoverlay
 
-# 3. 封装启动镜像以供 `fastboot boot` 零刷写内存引导测试
+# 3. 构建开源 U-Boot 或封装启动镜像以供 `fastboot boot` 零刷写内存引导测试
+wsl -e bash tools/bootimg/build_uboot.sh --board fv04
 .\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py --board fv01 --kernel <Image> --dtb <qcs6490-fv01.dtb> --output scratch/fv01/images/boot.img
 .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py --board fv04 --kernel <Image> --dtb <qcs8550-fv04.dtb> --no-abl-quarantine --gzip-kernel --output scratch/fv04/images/boot.img
 
-# 4. 验证通过后归档定型产物至 release/<board>/ 固定目录并自动生成 SHA256SUMS.txt
+# 4. 在 ARM64 环境自动化构建 Ubuntu 26.04 LTS 根分区并在分发前执行脱敏清理
+# (Linux/ARM64): sudo TARGET_ROOT=/mnt/fv04-ubuntu2604 ROOT_UUID=<uuid> bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04
+# (Linux/ARM64): python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board fv04
+
+# 5. 验证通过后归档定型产物至 release/<board>/ 固定目录并自动生成 SHA256SUMS.txt
 .\.venv\Scripts\python.exe tools\release\stage_board_release.py --board fv04 --from-build
 
-# 5. 后台捕获串口日志并通过队列执行受控命令
+# 6. 后台捕获串口日志并通过队列执行受控命令
 .\.venv\Scripts\python.exe tools\target\serial_capture.py scratch/fv04/logs/uart.binlog 0 --board fv04 --port COM6 --allow-tx
 .\.venv\Scripts\python.exe tools\target\serial_control.py --log scratch/fv04/logs/uart.binlog --board fv04 command "uname -a" --login
 ```

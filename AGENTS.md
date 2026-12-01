@@ -18,7 +18,7 @@
 | `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用运行策略、`userspace-src/` 板端开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行配置与守护脚本） | 宿主机构建与安装工具（应放 `tools/rootfs/`）；大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、板端脚本、补丁与配置 |
 | `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 引导器构建与镜像封装、`firmware/` 固件提取与拓扑合成、`rootfs/` 根文件系统装机与脱敏安装、`release/` 定型产物归档、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
 | `release/` | 入口 `README.md`；由 `tools/release/` 生成的 `<board>/{kernel,bootloader,packages}/` 固定目录结构，本地归档已验证黄金镜像与 `SHA256SUMS.txt`（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、手工随机命名的版本子目录、源码补丁副本或二级散落文档 | 仅追踪 `README.md`，其余忽略 |
-| `resources/` | 入口 `README.md`；`shared/` 公共资料；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 仅追踪 `README.md`，其余忽略 |
+| `resources/` | 入口 `README.md`；`shared/` 公共资料；`<board>/{baseline-dumps,docs,roms,recovery}/` 只读原厂运行态基线快照、离线手册、刷机包、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 仅追踪 `README.md`，其余忽略 |
 | `scratch/` | 入口 `README.md`；**一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告） | 不可再生的唯一正式源码或救砖备份（定型后须提炼合入主工程域与 `docs/`） | 仅追踪 `README.md`，其余忽略 |
 
 ### 文档编写与文件流转四步闭环
@@ -34,8 +34,8 @@
 1. **主线内核维护准则（`kernel/linux/`）**：
    - 严格遵循主线 Linux `arch/arm64` Multiplatform 单仓多板规范：`fv01`（`kodiak.dtsi`）与 `fv04`（`sm8550.dtsi`）共处同一主线分支，共享底板修复提交。
    - **设备树**：必须使用基于主线 `.dtsi` 的符号化 `#include` 与 `&label` 引用（同源底板共性节点抽入 `qcom-fv-common.dtsi`），禁止新增 `dtc` 反编译的裸十六进制 `phandle` 扁平大文件。
-   - **配置与构建**：使用 `arch/arm64/configs/` 下的 Kbuild 配置片段（`fv_common.config` + `fv01.config` / `fv04.config` / `uefi.config`），所有树外驱动转正入树配齐 `Kconfig`/`Makefile`；严禁在内核仓库中提交闭源固件或硬编码本地 `CONFIG_EXTRA_FIRMWARE_DIR` 绝对路径。
-   - **Windows 文件系统防呆**：若在 Windows NTFS 下直接检出完整 Linux 内核工作树，克隆/解压前必须先对空目录开启大小写敏感（`fsutil.exe file setCaseSensitiveInfo <dir> enable`）并设置 `core.symlinks=true`。
+   - **配置与构建**：使用 `arch/arm64/configs/` 下的 `qcom_fv_defconfig` 基线与配置片段（`fv01.config` / `fv04.config` / `debug.config` / `uefi.config`），所有树外驱动转正入树配齐 `Kconfig`/`Makefile`；严禁在内核仓库中提交闭源固件或硬编码本地 `CONFIG_EXTRA_FIRMWARE_DIR` 绝对路径。
+   - **Windows 文件系统防呆**：若在 Windows NTFS 下直接检出完整 Linux 内核或 U-Boot 工作树，克隆/解压前必须先对空目录开启大小写敏感（`fsutil.exe file setCaseSensitiveInfo <dir> enable`），并附加 `-c core.autocrlf=false -c core.symlinks=false` 检出（WSL2 构建时在隔离临时目录内展开符号链接）。
 2. **机制与策略分离（Kernel vs Rootfs）**：
    - 内核只暴露标准硬件机制（LED sysfs、PWM cooling device、NVMe/Swap、USB ConfigFS）；诸如开机绿灯默认亮度、自定义温控阈值、Swap 优先级/`sysctl`、ADB/USB 守护等板级运行策略，一律放入 `rootfs/board-packages/<board>/`。
 

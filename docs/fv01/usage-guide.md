@@ -116,17 +116,31 @@ sudo systemctl reboot bootloader
 sudo systemctl --reboot-argument=edl reboot
 ```
 
-### 6.2 启用 40-Pin 排针扩展功能（DTBO 叠加层）
+### 6.2 启用 40-Pin 排针扩展功能（`fv01-dtoverlay` 与 `FDTOVERLAYS`）
 
-主线内核编译会同步产出扩展排针 `.dtbo` 叠加包（如 SPI、CAN、UART、I2S 等），将其放入板端 `/boot/overlays/` 后，在 `/boot/extlinux/extlinux.conf` 对应启动项中增加 `FDTOVERLAYS` 行即可在下次启动生效：
+主线内核编译会同步产出扩展排针、DSI 与 CSI 的 `.dtbo` 叠加包并存放于板端 `/boot/overlays/`，可通过板端预装的 `/usr/local/bin/fv01-dtoverlay` 动态管理：
+- **运行时免重启热加载 / 卸载（基于 `of_configfs`）**：
+  ```bash
+  # 查看可用叠加包、引脚分配与当前激活状态
+  fv01-dtoverlay list
+  fv01-dtoverlay pins
 
-```text
-FDTOVERLAYS /boot/overlays/fv01-can-mcp2517fd.dtbo
-```
+  # 立即热加载并在 /etc/fv01-dtoverlay.conf 中持久化（开机自动加载，运行期仍可随时 unload）
+  sudo fv01-dtoverlay enable fv01-rpi-i2c0 --now
+  sudo fv01-dtoverlay disable fv01-rpi-i2c0 --now
+  ```
+- **启动早期静态叠加（适用于 DSI 屏幕、CSI 相机等 `boot-enable` 设备）**：
+  ```bash
+  # 自动写入 /boot/extlinux/extlinux.conf 的 FDTOVERLAYS 行，下次重启生效
+  sudo fv01-dtoverlay boot-enable fv01-can-mcp2517fd
+  ```
 
 ### 6.3 散热风扇与状态指示灯控制
 
-- **风扇控制**：内核 `fv01-fan` 驱动已绑定 `cpu-thermal` 自动温控；如需手动查看或调整挡位，可通过 `/sys/bus/platform/drivers/fv01-fan/` 下的 `hwmon` 接口读写。
+- **风扇温控与物理双键切换**：内核 `fv01-fan` 冷却设备已绑定 `cpu1-thermal` 自动温控（供电开关节点为 `/sys/devices/platform/faiot-fan/fan/fan_power`）；同时按下板载 **音量加 + 音量减** 按键，可在「关闭风扇供电（`off`）」与「恢复自动温控（`auto`）」之间切换，也可通过命令行控制：
+  ```bash
+  sudo /usr/local/sbin/fv01-fan-key-toggle status   # 支持 status | off | auto | toggle
+  ```
 - **RGB 状态灯**：位于 `/sys/class/leds/` 下（由 PM8350C LPG 驱动），板级服务默认在系统启动完成后点亮低亮度绿色常亮指示灯，关机时自动熄灭。
 
 ### 6.4 常见问题排查
@@ -134,6 +148,6 @@ FDTOVERLAYS /boot/overlays/fv01-can-mcp2517fd.dtbo
 1. **执行 `fastboot` 时设备管理器出现 `05C6:9501` 而非 `18D1:D00D`**：
    - 说明原厂 Bootloader 的 DWC3 USB 端点 0 因非有序热复位停留在异常状态；切勿反复写入 `soft_connect=disconnect`，直接对开发板执行一次**完整断电重上电**即可恢复正常枚举。
 2. **拔掉 HDMI 显示器后希望确认桌面内存占用**：
-   - `fv01-display-ondemand` `udev` 规则会在检测到无显示输出连接时保持 `multi-user.target`（不启动 `gdm3`），插入 HDMI 显示器后自动拉起图形登录界面。
+   - 跨板共用的 `qcom-fv-display-ondemand`（`udev` 规则与 `systemd` 服务）会在检测到无显示输出连接时保持 `multi-user.target`（不启动 `gdm3`），插入 HDMI/DP 显示器后自动拉起图形登录界面。
 3. **浏览器硬件视频解码**：
    - 安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）并确认 `/dev/video-dec0` 符号链接存在，浏览器即可调用 `qcom-venus` V4L2 状态机接口硬解 H.264 / HEVC 视频。

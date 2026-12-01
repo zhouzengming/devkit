@@ -58,7 +58,7 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
 
 主要构建产物路径：
 - **FV01**：`out/fv01/arch/arm64/boot/Image`、`out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01.dtb`（及 `fv01-*.dtso` 对应的 `.dtbo`）
-- **FV04**：`out/fv04/arch/arm64/boot/Image`、`out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb`
+- **FV04**：`out/fv04/arch/arm64/boot/Image`、`out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb`（及 `fv04-can-mcp2517fd.dtbo`）
 
 ---
 
@@ -74,15 +74,17 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
 
 - **公共与板级设备树**：
   - `arch/arm64/boot/dts/qcom/qcom-fv-common.dtsi`
-  - `arch/arm64/boot/dts/qcom/qcs6490-fv01.dts`（及 `fv01-*.dtso` 扩展插件）
-  - `arch/arm64/boot/dts/qcom/qcs8550-fv04.dts`
+  - `arch/arm64/boot/dts/qcom/qcs6490-fv01.dts`、`fv01-{memory,regulators}.dtsi` 及 `fv01-*.dtso` 扩展叠加层
+  - `arch/arm64/boot/dts/qcom/qcs8550-fv04.dts`、`fv04-{memory,regulators}.dtsi` 及 `fv04-can-mcp2517fd.dtso` 扩展叠加层
 - **配置基线与片段**：
   - `arch/arm64/configs/qcom_fv_defconfig`
-  - `arch/arm64/configs/{fv01.config, fv04.config, uefi.config}`
-- **入树的板载外设驱动**：
+  - `arch/arm64/configs/{fv01.config, fv04.config, debug.config, uefi.config}`
+- **入树的板载外设与虚拟化驱动**：
   - `drivers/net/ethernet/toshiba/tc956x/`（`CONFIG_TC956X_NET`）
   - `drivers/hwmon/fv01-fan.c`（`CONFIG_FV01_FAN`）
   - `drivers/pci/pwrctrl/fv01_m2_pwr.c`（`CONFIG_PCI_PWRCTRL_FV01_M2`）
   - `drivers/regulator/fv01_pcie_power.c`（`CONFIG_REGULATOR_FV01_PCIE_POWER`）
   - `drivers/media/i2c/fv01-lt6911c.c`（`CONFIG_VIDEO_FV01_LT6911C`）
   - `drivers/soc/qcom/fv01_hh_wdt.c`（`CONFIG_FV01_HH_WDT`）
+  - `drivers/power/reset/fv01-warm-reset.c`（双板热复位标志、FV04 非运输模式软关机与免短接 USB EDL）
+  - `drivers/virt/gunyah/` 与 `drivers/mailbox/gunyah-msgq.c`（`CONFIG_GUNYAH`，FV04 `/dev/gunyah` 虚拟化栈）

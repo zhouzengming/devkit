@@ -17,7 +17,7 @@ resources/
 └── fv04/
     ├── baseline-dumps/        # 原厂系统运行态设备树 (factory-live-fdt.dts) 与固件基线快照
     ├── docs/                  # FV04 硬件手册与参考文档
-    ├── roms/                  # 原厂 Ubuntu / Android 刷机压缩包
+    ├── roms/                  # 原厂 Ubuntu / Android / Linux 刷机压缩包
     └── recovery/              # backup_board.py 分区备份与 prepare_firehose_recovery.py 提取的 programmer
 ```
 

@@ -33,8 +33,8 @@
 | **分模块构建手册** | [内核构建指南](docs/modules/kernel.md) | 检出 [`zhouzengming/linux`](https://github.com/zhouzengming/linux)（`qcom-fv/7.3.1`）与编译 `Image` / `.dtb` / `.deb` |
 | | [固件提取指南](docs/modules/firmware.md) | 从开发板只读提取并合并闭源 `.mbn` 固件、射频校准 `board-2.bin` 与 AudioReach 音频拓扑 |
 | | [引导器构建指南](docs/modules/bootloader.md) | 编译开源 U-Boot `2026.10`、封装 MBN v7 镜像（及待实机验证的 Project Mu UEFI 草案） |
-| | [根文件系统指南](docs/modules/rootfs.md) | 安装板级支持包、从零构建 Ubuntu 26.04 LTS 镜像、编译 FastRPC 与 Chromium 硬解包 |
-| | [宿主机与板端工具](docs/modules/tools.md) | 分区备份、`boot.img`（`v0` / `v2`）打包、串口控制、外设自检、并发烤机与 Gunyah VMM |
+| | [根文件系统指南](docs/modules/rootfs.md) | 安装板级支持包、从零构建 Ubuntu 26.04 LTS 镜像、编译 FastRPC / Chromium 硬解包 / Gunyah VMM |
+| | [宿主机与板端工具](docs/modules/tools.md) | 分区备份、固件提取、U-Boot 构建与 `boot.img` 封装、根文件系统装机、定型归档、串口控制与并发烤机 |
 
 ---
 
