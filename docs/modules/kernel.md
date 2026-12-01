@@ -15,7 +15,7 @@
 
 由于 Linux 内核源码中存在大小写同名头文件（如 `xt_MARK.h` 与 `xt_mark.h`），不同宿主系统按以下方式检出 `kernel/linux`：
 
-### 在 Linux / WSL2 或开发板原生环境检出（推荐）
+### 在 Linux / WSL2 或开发板原生环境检出
 
 ```bash
 git clone -b qcom-fv/7.3.1 https://github.com/zhouzengming/linux.git kernel/linux
@@ -35,7 +35,7 @@ git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https:/
 
 ## 3. 标准构建命令
 
-推荐在 **开发板原生 `aarch64` 环境** 或 **Linux / WSL2 交叉编译环境**（交叉编译时追加 `CROSS_COMPILE=aarch64-linux-gnu-`）中执行：
+在 **开发板原生 `aarch64` 环境** 或 **Linux / WSL2 交叉编译环境**（交叉编译时追加 `CROSS_COMPILE=aarch64-linux-gnu-`）中执行：
 
 ```bash
 cd kernel/linux
@@ -65,7 +65,7 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
 ## 4. 封装启动镜像与部署
 
 编译得到 `Image` 与 `.dtb` 后：
-- 若开发板已切换至开源 U-Boot（读取 `/boot/extlinux/extlinux.conf`），可将 `Image`、`.dtb` 与 `modules_install` 产物部署至根分区 `/boot/` 与 `/lib/modules/<uname -r>/`（建议同时保留 `.bak` 旧内核回退项）；
+- 若开发板已切换至开源 U-Boot（读取 `/boot/extlinux/extlinux.conf`），将 `Image`、`.dtb` 与 `modules_install` 产物部署至根分区 `/boot/` 与 `/lib/modules/<uname -r>/`（FV04 启动菜单已配置 `.bak` 备用内核启动项）；
 - 若需在不改动任何分区的前提下通过 `fastboot boot` 在内存中临时验证新内核，请参见 [`tools.md`](tools.md) 使用 `pack_legacy_boot.py`（FV01）或 `pack_android_boot_v2.py`（FV04）打包 `boot.img`。
 
 ---

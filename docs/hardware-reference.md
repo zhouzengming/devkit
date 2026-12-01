@@ -79,6 +79,6 @@
 
 | 固件包类型 | 软件基线 | 启动镜像格式 | `LUN 0` 根存储布局与特点 |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu 原厂包** (`A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`，**适合作为主线化开发与固件提取基线** |
-| **Linux LE 包** (`A8550BF1_LE_*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | Yocto 系统，底层 17 项固件与 Ubuntu 包同源，但根分区拆分为只读小容量 `system_a/b`（约 `3.45 GiB`）且 `abl` 校验更严，不建议刷入 |
+| **Ubuntu 原厂包** (`A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`，本仓库采用的主线开发与固件提取原厂基线 |
+| **Linux LE 包** (`A8550BF1_LE_*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | Yocto 系统，底层 17 项固件与 Ubuntu 包同源，但根分区拆分为只读小容量 `system_a/b`（约 `3.45 GiB`）且 `abl` 强制验签，不支持免签加载自定义 `boot.img` 或直接承载 Ubuntu 桌面系统 |
 | **Android LA 包** (`T04_LA.*`) | `QCM8550.LA.1.0` | Android GKI `v4 + init_boot + vendor_boot` | Android 动态分区 `super` + `userdata`，分区表与 Linux/Ubuntu 包不通用 |

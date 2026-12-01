@@ -1,12 +1,12 @@
 # 本地定型镜像归档目录 (`release/`)
 
-本目录用于在宿主机本地归档**已完成实机验收的定型二进制镜像与统一校验清单**，目录结构由 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 按固定规范自动生成（除本 `README.md` 外，目录内二进制产物均由 `.gitignore` 忽略，不提交进源码 Git 仓库；对外分发成品镜像请通过 GitHub Releases 发布）。
+本目录用于在宿主机本地归档**已完成实机验收的定型二进制镜像与统一校验清单**，目录结构由 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 按固定规范自动生成（除本 `README.md` 外，目录内二进制产物均由 `.gitignore` 忽略）。
 
 ---
 
 ## 1. 固定目录结构
 
-`fv01` 与 `fv04` 统一采用完全对称的三层固定归档结构：
+`fv01` 与 `fv04` 统一采用对称的三层固定归档结构：
 
 ```text
 release/
@@ -26,7 +26,7 @@ release/
 
 ## 2. 归档生成与校验方法
 
-切勿在 `release/<board>/` 下手动新建带版本号或日期后缀的临时子目录；定型产物一律通过 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 归位并自动更新 `SHA256SUMS.txt`：
+使用 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 收集构建产物并自动计算生成 `SHA256SUMS.txt`：
 
 ```powershell
 # 1. 自动从 kernel/linux/out/<board> 与 scratch/<board>/images 收集已构建产物并校验归档
@@ -45,10 +45,3 @@ release/
 ```bash
 cd release/fv04 && sha256sum -c SHA256SUMS.txt
 ```
-
----
-
-## 3. 维护准则
-
-1. **先验证、后归档**：未验证的候选测试镜像与离线草案一律放在 [`../scratch/`](../scratch/) 并通过 `fastboot boot` 测试；确认全功能与压力测试（[`../tools/target/verify_debug_stress.py`](../tools/target/verify_debug_stress.py)）通过后，再调用 `stage_board_release.py` 归入本目录。
-2. **禁止混放源码与散落文档**：补丁（`.patch`）、设备树源码（`.dts`）与配置片段归口于 `kernel/`、`uefi/`、`rootfs/` 源码目录，`release/` 内不再重复放置源码或二级 `README.md`。

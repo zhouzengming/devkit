@@ -8,8 +8,8 @@
 
 | 文件 | 适用开发板 | 说明 |
 | :--- | :--- | :--- |
-| [`fv01.yaml`](fv01.yaml) | AidLux / FAIOT **FV01** (`QCS6490` / `A6490PF1` / `A6490BF1`) | 定义 `kodiak` SoC 标识、Legacy Boot `v0` 装载地址与 XPU 窗口上限、默认 `cmdline`、U-Boot/Project Mu 路径及调试连接默认值 |
-| [`fv04.yaml`](fv04.yaml) | AidLux / FAIOT **FV04** (`QCS8550` / `A8550PF1` / `A8550BF1`) | 定义 `kalama` SoC 标识、Android Boot `v2` / GKI `v4` 参数、默认 `cmdline`、U-Boot 路径及调试连接默认值 |
+| [`fv01.yaml`](fv01.yaml) | AidLux / FAIOT **FV01** (`QCS6490` / `A6490PF1` / `A6490BF1`) | 定义 `kodiak` SoC 标识、Legacy Boot `v0` 装载地址与 XPU 窗口上限、默认 `cmdline`、内核/U-Boot 子仓配置及连接默认值 |
+| [`fv04.yaml`](fv04.yaml) | AidLux / FAIOT **FV04** (`QCS8550` / `A8550PF1` / `A8550BF1`) | 定义 `kalama` SoC 标识、Android Boot `v2` / GKI `v4` 参数、默认 `cmdline`、内核/U-Boot 子仓配置及连接默认值 |
 
 > 两份 YAML 严格保持 **8 个顶级段落、58 个字段名与键顺序 100% 一致**（仅字段取值随硬件平台变化），方便工具统一解析与新增板型扩展。
 
@@ -19,9 +19,9 @@
 
 1. **`board_id` / `vendor` / `models`**：板型代号、厂商及裸板/整机型号；
 2. **`soc`**：芯片型号、`soc_id`、`msm_id`、CPU/GPU/NPU/VPU/Wi-Fi 硬件拓扑与主线设备树基线（`kodiak.dtsi` / `sm8550.dtsi`）；
-3. **`boot`**：当前推荐引导器、启动镜像格式（`android_legacy_v0` / `android_boot_v2`）、页大小、装载基址、`cmdline` 长度上限、调试串口物理地址与默认根分区；
+3. **`boot`**：当前引导器与系统版本（`active_bootloader` / `active_os`）、启动镜像格式（`android_legacy_v0` / `android_boot_v2`）、页大小、装载基址、`cmdline` 长度上限、调试串口物理地址与默认根分区；
 4. **`kernel`**：主线内核仓库地址、分支（`qcom-fv/7.3.1`）、`defconfig` 与板级配置片段；
-5. **`bootloader`**：U-Boot 移植目录、`extlinux.conf` 模板、Project Mu 离线包名（FV01 待实现）与帧缓冲参数；
+5. **`bootloader`**：U-Boot 仓库地址、分支（`qcom-fv/2026.10`）、`defconfig`、板级配置片段、`extlinux` 菜单模板、Project Mu 离线包名（FV01 待实现）与帧缓冲参数；
 6. **`connection_defaults`**：ADB / Fastboot / EDL USB VID:PID、可选设备序列号、默认串口号与波特率（`115200`）。
 
 ---
@@ -39,6 +39,6 @@
    # 读取板级连接配置执行只读分区与 GPT 备份
    .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
    ```
-2. **多机并存时的本地连接预设**：若宿主机同时连接多台开发板，可在本地填入 `connection_defaults.adb_serial`、`fastboot_serial` 或 `uart_port`（**注意**：提交公开代码前请保持真实设备序列号为空字符串 `""`）。
+2. **多机并存时的本地连接预设**：`connection_defaults` 中的 `adb_serial`、`fastboot_serial` 与 `uart_port` 默认留空字符串 `""`；宿主机同时连接多台设备时可在本地填入对应序列号或串口名。
 
 完整硬件引脚与双板参数对照请参阅 [`../docs/hardware-reference.md`](../docs/hardware-reference.md)。

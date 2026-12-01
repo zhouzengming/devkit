@@ -31,7 +31,7 @@ uefi/u-boot/
 
 ### 第 2 步：编译双板 U-Boot 镜像
 
-推荐直接从仓库根目录调用统一构建脚本（自动输出至 `scratch/<board>/images/`）：
+从仓库根目录调用统一构建脚本（产物输出至 `scratch/<board>/images/`）：
 
 ```bash
 bash uefi/scripts/build_uboot.sh --board fv01

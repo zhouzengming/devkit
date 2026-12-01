@@ -14,7 +14,7 @@
 | **GPU / VPU / NPU** | Adreno 643 / `qcom-venus` / Hexagon HTP `v68` | Adreno 740 / `qcom-iris` / Hexagon HTP `v73` |
 | **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.3） |
 | **载板公共外设** | `PCIe1` 扩展 M.2 NVMe、Renesas USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、全功能 Type-C、`WCD938x` 音频及 40-Pin 排针 | 同左 |
-| **推荐引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS |
+| **目标引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS |
 
 > 详细的双板硬件差异、I2C/UART/SPI 总线地址及 GPIO 引脚速查表请参阅 [docs/hardware-reference.md](docs/hardware-reference.md)。
 
@@ -126,8 +126,6 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 ├── resources/      # 本地只读原厂刷机包、资料与实机分区备份目录（备份内容忽略不入仓）
 └── scratch/        # 本地临时日志、候选测试镜像与过程报告目录（临时内容忽略不入仓）
 ```
-
-> 在本工作区开展协作开发的目录存放规则与硬件调试安全要求请参见 [AGENTS.md](AGENTS.md)。
 
 ---
 
