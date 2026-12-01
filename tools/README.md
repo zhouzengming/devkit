@@ -24,9 +24,12 @@ tools/
 ├── rootfs/
 │   ├── provision_ubuntu2604_chroot.sh # 双板统一 Ubuntu 26.04 LTS GNOME Wayland chroot 自动化装机脚本 (--board {fv01,fv04})
 │   ├── oem_prepare_rootfs.py        # 离线根分区 OEM 分发前置脱敏清理工具 (--root <dir> --board {auto,fv01,fv04})
-│   └── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
+│   ├── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
+│   └── build_loop_trial_initramfs.sh # 双板通用零刷写 Loop 镜像试跑 initramfs 生成脚本 (--board {fv01,fv04})
 ├── release/
-│   └── stage_board_release.py       # 双板通用定型产物归档工具（强制 release/<board>/{kernel,bootloader,packages} 固定结构并生成 SHA256SUMS.txt）
+│   ├── stage_board_release.py       # 双板通用定型产物归档工具（强制 release/<board>/{kernel,bootloader,packages} 固定结构并生成 SHA256SUMS.txt）
+│   ├── assemble_9008_package.py     # 双板通用 9008 刷机包组装与离线安全/GPT 补丁仿真校验工具 (--board {fv01,fv04})
+│   └── flash_9008.py                # 双板通用 9008 (Sahara + Firehose) 命令行烧录与 UFS Provision 工具 (--board {fv01,fv04})
 └── target/
     ├── serial_capture.py            # 独占串口日志流捕获守护进程（写入 scratch/<board>/logs/，可选开启原子发送队列）
     ├── serial_control.py            # 通过原子队列向已捕获串口安全注入登录、Shell 命令、SysRq 或重启至 Fastboot

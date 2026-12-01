@@ -26,8 +26,8 @@
 
 | 类别 | 文档入口 | 适用内容 |
 | :--- | :--- | :--- |
-| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、DTBO 排针叠加层与日常维护 |
-| | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、风扇/音频/硬解/Gunyah VM 使用 |
+| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、9008 刷机、DTBO 排针叠加层与日常维护 |
+| | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、9008 刷机、风扇/音频/硬解/Gunyah VM 使用 |
 | | [FV01 Project Mu UEFI 指南（待实现）](docs/fv01/project-mu-uefi-guide.md) | **待实现（尚未实机验证）**：EDK2 二级 UEFI + ACPI 6.4 桌面引导离线草案与后续联调说明 |
 | | [双板硬件与引脚速查手册](docs/hardware-reference.md) | FV04 vs FV01 全子系统对照、总线地址、GPIO 映射与原厂固件包结构说明 |
 | **分模块构建手册** | [内核构建指南](docs/modules/kernel.md) | 检出 [`zhouzengming/linux`](https://github.com/zhouzengming/linux)（`qcom-fv/7.3.1`）与编译 `Image` / `.dtb` / `.deb` |

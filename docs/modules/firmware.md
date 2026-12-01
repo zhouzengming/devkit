@@ -10,7 +10,8 @@
 
 - `firmware/manifests/`：
   - `fv01-firmware-staging.json` / `fv04-firmware-staging.json`：对称结构的全量暂存固件 SHA-256 清单；
-  - `fv01-abl-dtbo-symbol-map.json` / `fv04-abl-dtbo-symbol-map.json`：原厂 ABL 引导模式下的下游 DTBO 冲突符号隔离映射表。
+  - `fv01-abl-dtbo-symbol-map.json` / `fv04-abl-dtbo-symbol-map.json`：原厂 ABL 引导模式下的下游 DTBO 冲突符号隔离映射表；
+  - `9008/{fv01,fv04}/`：供 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 使用的纯文本 6-LUN GPT 规格（`gpt-layout.json`）、UFS 3.1 `provision_ufs31.xml`、校准分区留空保护的 `rawprogram` 模板及修复版 `patch0..5.xml`（不含任何闭源二进制文件）。
 - `firmware/staging/{fv01,fv04}/`：（`.gitignore` 忽略）生成的纯净 `/lib/firmware/` 覆盖目录树。
 - 配套宿主机工具（[`../../tools/firmware/`](../../tools/firmware/)）：
   - [`stage_board_firmware.py`](../../tools/firmware/stage_board_firmware.py)：双板统一全量固件提取与合成工具（`--board {fv01,fv04}`，支持 `--host` 在线 SSH 流式提取与 `--from-backup` 从 `resources/<board>/recovery/` 离线重建）；

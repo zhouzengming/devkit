@@ -15,11 +15,14 @@
 - `tools/rootfs/`（**根文件系统装机、脱敏与安装工具**）：
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 ARM64 `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统 OEM 分发前置脱敏清理工具；
-  - `install_mainline_support.sh`：FV04 原厂系统主线双内核兼容支持包安装器。
+  - `install_mainline_support.sh`：FV04 原厂系统主线双内核兼容支持包安装器；
+  - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 生成脚本。
 
 ---
 
-## 2. 在原厂 Ubuntu 系统上安装主线双内核兼容支持包
+## 2. 在原厂系统上无损试跑主线内核或新发行版镜像
+
+### 2.1 安装主线双内核兼容支持包
 
 首次在 FV04 原厂系统开发板上通过 `fastboot boot` 测试主线内核时，可将编译好的内核模块、`firmware/staging/fv04/` 固件、`rootfs/common/overlay-base/`、`rootfs/board-packages/fv04/` 及 [`../../tools/rootfs/install_mainline_support.sh`](../../tools/rootfs/install_mainline_support.sh) 上传至板端 `/var/tmp/devkit-work/fv04-staging/`（对应子目录 `rootfs/`、`firmware/`、`overlay-base/`、`board-package/`），执行安装脚本（所有新增 `systemd` 单元均检查内核版本，重启回原厂内核时自动跳过）：
 
@@ -30,6 +33,19 @@ sh /var/tmp/devkit-work/fv04-staging/install_mainline_support.sh --board fv04 --
 # 2. 安装内核模块、主线固件、跨板共用策略与 FV04 板级服务（传入 --uninstall 可卸载恢复）
 sudo STAGE_BASE=/var/tmp/devkit-work/fv04-staging \
      sh /var/tmp/devkit-work/fv04-staging/install_mainline_support.sh --board fv04 --install
+```
+
+### 2.2 通过 Loop 镜像零刷写试跑完整新发行版（`build_loop_trial_initramfs.sh`）
+
+若希望完全不改动原厂 UFS 根分区内容，直接体验完整的 Ubuntu 26.04 LTS 根文件系统镜像（例如将构建好的 `ext4` 镜像放在原厂根分区的 `/var/tmp/devkit-work/<board>-ubuntu2604.img`），可在安装了 `busybox-static` 的 Linux / WSL2 环境中生成最小 `initramfs`，封装入测试 `boot.img` 后通过 `fastboot boot` 启动：
+
+```bash
+# 生成挂载 UFS 宿主分区并自动 switch_root 至 Loop 镜像的 initramfs（支持 /dev/sdX、UUID= 或 PARTUUID=）
+bash tools/rootfs/build_loop_trial_initramfs.sh \
+  --board fv04 \
+  --host-part /dev/sda4 \
+  --loop-img var/tmp/devkit-work/fv04-ubuntu2604.img \
+  --output scratch/fv04/images/initramfs-fv04-loop-trial.cpio.gz
 ```
 
 ---
@@ -87,6 +103,15 @@ git clone https://github.com/zhouzengming/ungoogled-chromium.git
 cd ungoogled-chromium
 sudo apt-get update && sudo apt-get build-dep -y .
 DEB_BUILD_OPTIONS="parallel=6 nocheck terse" dpkg-buildpackage -B -uc -us
+```
+
+在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.1.0-1`），可在 Ubuntu 26.04 ARM64 板端直接编译打包：
+
+```bash
+git clone https://github.com/radxa-pkg/qcom-va-driver.git
+cd qcom-va-driver
+sudo apt-get update && sudo apt-get build-dep -y .
+dpkg-buildpackage -B -uc -us
 ```
 
 ### 4.3 编译与运行 Gunyah 轻量级虚拟机监视器（`gunyah-vmm/`）

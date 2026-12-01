@@ -1,0 +1,950 @@
+{
+  "board": "fv04",
+  "sector_size_bytes": 4096,
+  "programmer": "xbl_s_devprg_ns.melf",
+  "expected_lun4_blocks": 1048576,
+  "system_partition": {
+    "lun": 0,
+    "label": "system",
+    "start_sector": 28168,
+    "num_partition_sectors": 28035571
+  },
+  "protected_empty_partitions": [
+    "ssd",
+    "persist",
+    "factory",
+    "apdp",
+    "apdpb",
+    "ALIGN_TO_128K_1",
+    "cdt",
+    "ddr",
+    "mdtpsecapp_a",
+    "mdtp_a",
+    "vm-bootsys_a",
+    "qmcs",
+    "qweslicstore_a",
+    "rticmpdata_a",
+    "mdtpsecapp_b",
+    "mdtp_b",
+    "vm-bootsys_b",
+    "qweslicstore_b",
+    "rticmpdata_b",
+    "devinfo",
+    "dip",
+    "splash",
+    "limits",
+    "limits-cdsp",
+    "logdump",
+    "uefivarstore",
+    "secdata",
+    "vm-data",
+    "vm-persist",
+    "mdcompress",
+    "connsec",
+    "tzsc",
+    "spunvm",
+    "xbl_sc_test_mode",
+    "xbl_sc_logs",
+    "ALIGN_TO_128K_2",
+    "modemst1",
+    "modemst2",
+    "fsg",
+    "fsc"
+  ],
+  "luns": [
+    {
+      "lun": 0,
+      "revision_hex": "0x00010000",
+      "total_sectors": 28173,
+      "first_usable_lba": 6,
+      "last_usable_lba": 28167,
+      "disk_guid": "0DB1BFA1-2FB0-B53D-15A1-B967262E12DC",
+      "num_entries": 32,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "ssd",
+          "type_guid": "2C86E742-745E-4FDD-BFD8-B6A7AC638772",
+          "unique_guid": "C9BEB8E8-CA8A-30E4-8469-F7C094CCE89E",
+          "first_lba": 6,
+          "last_lba": 7,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "persist",
+          "type_guid": "6C95E238-E343-4BA8-B489-8681ED22AD0B",
+          "unique_guid": "1D8379FB-E36B-AEAF-AA2C-93775AB77FB5",
+          "first_lba": 8,
+          "last_lba": 25607,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "factory",
+          "type_guid": "82ACC91F-357C-4A68-9C8F-689E1B1A23A1",
+          "unique_guid": "466D3512-188C-71B8-AD43-2C142D401330",
+          "first_lba": 25608,
+          "last_lba": 28167,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 4,
+          "name": "system",
+          "type_guid": "1344859D-3A6A-4C14-A316-9E696B3A5400",
+          "unique_guid": "76A11E2A-BF96-AB0A-9BBB-F81AF29CD296",
+          "first_lba": 28168,
+          "last_lba": 28167,
+          "attrs_hex": "0x0000000000000000"
+        }
+      ]
+    },
+    {
+      "lun": 1,
+      "revision_hex": "0x00010000",
+      "total_sectors": 1062,
+      "first_usable_lba": 6,
+      "last_usable_lba": 1056,
+      "disk_guid": "7CFBABDE-615E-E6D4-DB31-C534A0C2DA73",
+      "num_entries": 32,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "xbl_a",
+          "type_guid": "DEA0BA2C-CBDD-4805-B4F9-F428251C3E98",
+          "unique_guid": "EB66F01B-FB60-B380-7AFE-75BA3F56685B",
+          "first_lba": 6,
+          "last_lba": 901,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "xbl_config_a",
+          "type_guid": "5A325AE4-4276-B66D-0ADD-3494DF27706A",
+          "unique_guid": "FE65B23E-FCF0-B63C-3812-0AD1C94C268F",
+          "first_lba": 902,
+          "last_lba": 976,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "multiimgqti_a",
+          "type_guid": "846C6F05-EB46-4C0A-A1A3-3648EF3F9D0E",
+          "unique_guid": "4C326099-939B-864C-4D3E-671AD953D021",
+          "first_lba": 977,
+          "last_lba": 984,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 4,
+          "name": "multiimgoem_a",
+          "type_guid": "E126A436-757E-42D0-8D19-0F362F7A62B8",
+          "unique_guid": "AD9DC284-A89B-3576-CA8D-0D308D8502CE",
+          "first_lba": 985,
+          "last_lba": 992,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 5,
+          "name": "apdp",
+          "type_guid": "E6E98DA2-E22A-4D12-AB33-169E7DEAA507",
+          "unique_guid": "12A22793-BB73-9E7B-A6D0-0D768874BB19",
+          "first_lba": 993,
+          "last_lba": 1056,
+          "attrs_hex": "0x0000000000000000"
+        }
+      ]
+    },
+    {
+      "lun": 2,
+      "revision_hex": "0x00010000",
+      "total_sectors": 1062,
+      "first_usable_lba": 6,
+      "last_usable_lba": 1056,
+      "disk_guid": "8963BC1D-8ADE-7D16-5B54-A1456074A162",
+      "num_entries": 32,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "xbl_b",
+          "type_guid": "DEA0BA2C-CBDD-4805-B4F9-F428251C3E98",
+          "unique_guid": "9845BF08-5765-92FB-CE83-1204157ECE38",
+          "first_lba": 6,
+          "last_lba": 901,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "xbl_config_b",
+          "type_guid": "5A325AE4-4276-B66D-0ADD-3494DF27706A",
+          "unique_guid": "4F993C3D-73FB-FE29-FF01-9490C1ACD8C3",
+          "first_lba": 902,
+          "last_lba": 976,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "multiimgqti_b",
+          "type_guid": "846C6F05-EB46-4C0A-A1A3-3648EF3F9D0E",
+          "unique_guid": "1BDDB357-3DEA-6E3A-CA9C-B1EE05F8D047",
+          "first_lba": 977,
+          "last_lba": 984,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 4,
+          "name": "multiimgoem_b",
+          "type_guid": "E126A436-757E-42D0-8D19-0F362F7A62B8",
+          "unique_guid": "F523C5B5-6204-5C11-4F85-A128F37D56D8",
+          "first_lba": 985,
+          "last_lba": 992,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 5,
+          "name": "apdpb",
+          "type_guid": "E6E98DA2-E22A-4D12-AB33-169E7DEAA507",
+          "unique_guid": "482637FE-FF40-6F2A-B5F4-1536867BDD31",
+          "first_lba": 993,
+          "last_lba": 1056,
+          "attrs_hex": "0x0000000000000000"
+        }
+      ]
+    },
+    {
+      "lun": 3,
+      "revision_hex": "0x00010000",
+      "total_sectors": 325,
+      "first_usable_lba": 6,
+      "last_usable_lba": 319,
+      "disk_guid": "487E60D6-C381-13EF-8117-52FF1C6AA938",
+      "num_entries": 32,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "ALIGN_TO_128K_1",
+          "type_guid": "FDE1604B-D68B-4BD4-973D-962AE7A1ED88",
+          "unique_guid": "870770AD-722C-DA3B-2DEA-329F73F3D97B",
+          "first_lba": 6,
+          "last_lba": 31,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "cdt",
+          "type_guid": "A19F205F-CCD8-4B6D-8F1E-2D9BC24CFFB1",
+          "unique_guid": "D6C03C0E-A6B3-F7DA-6371-84383ADF03F1",
+          "first_lba": 32,
+          "last_lba": 63,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "ddr",
+          "type_guid": "20A0C19C-286A-42FA-9CE7-F64C3226A794",
+          "unique_guid": "0E8364FA-705A-6621-4B0C-910142251968",
+          "first_lba": 64,
+          "last_lba": 319,
+          "attrs_hex": "0x1000000000000000"
+        }
+      ]
+    },
+    {
+      "lun": 4,
+      "revision_hex": "0x00010000",
+      "total_sectors": 770855,
+      "first_usable_lba": 6,
+      "last_usable_lba": 770849,
+      "disk_guid": "113D682F-DE99-56F6-1A1F-3FC96F6B82D7",
+      "num_entries": 96,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "uefi_a",
+          "type_guid": "400FFDCD-22E0-47E7-9A23-F16ED9382388",
+          "unique_guid": "FF563020-FECA-37CA-5988-08068E3E34DF",
+          "first_lba": 6,
+          "last_lba": 1285,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "aop_a",
+          "type_guid": "D69E90A5-4CAB-0071-F6DF-AB977F141A7F",
+          "unique_guid": "E01F6B05-829A-D606-35D3-3F85889F1F71",
+          "first_lba": 1286,
+          "last_lba": 1413,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "aop_config_a",
+          "type_guid": "3D12F234-C882-4B46-A20C-17D52C8FC03D",
+          "unique_guid": "31286816-6B17-4731-2702-202A9776190A",
+          "first_lba": 1414,
+          "last_lba": 1541,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 4,
+          "name": "tz_a",
+          "type_guid": "A053AA7F-40B8-4B1C-BA08-2F68AC71A4F4",
+          "unique_guid": "3ACFEDB6-0B77-B40C-8516-EF9181DD8FD1",
+          "first_lba": 1542,
+          "last_lba": 2565,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 5,
+          "name": "hyp_a",
+          "type_guid": "E1A6A689-0C8D-4CC6-B4E8-55A4320FBD8A",
+          "unique_guid": "7245C439-1B94-23E4-1D48-3B7D2713301C",
+          "first_lba": 2566,
+          "last_lba": 4613,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 6,
+          "name": "modem_a",
+          "type_guid": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+          "unique_guid": "1AEDD226-F80A-FDF8-751A-4C74EFD52130",
+          "first_lba": 4614,
+          "last_lba": 86533,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 7,
+          "name": "bluetooth_a",
+          "type_guid": "6CB747F1-C2EF-4092-ADD0-CA39F79C7AF4",
+          "unique_guid": "0D0A2305-051D-F76C-BFDF-071B40ED1AC8",
+          "first_lba": 86534,
+          "last_lba": 88069,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 8,
+          "name": "mdtpsecapp_a",
+          "type_guid": "EA02D680-8712-4552-A3BE-E6087829C1E6",
+          "unique_guid": "D39F56B7-7A54-B68D-B074-349CAD109FEE",
+          "first_lba": 88070,
+          "last_lba": 89093,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 9,
+          "name": "mdtp_a",
+          "type_guid": "3878408A-E263-4B67-B878-6340B35B11E3",
+          "unique_guid": "4A70B377-1858-DD25-5C5F-FA34DC96E3B6",
+          "first_lba": 89094,
+          "last_lba": 97285,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 10,
+          "name": "abl_a",
+          "type_guid": "BD6928A1-4CE0-A038-4F3A-1495E3EDDFFB",
+          "unique_guid": "AE4DAF36-D0B4-E8B4-F2D5-4B75885C55F8",
+          "first_lba": 97286,
+          "last_lba": 97541,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 11,
+          "name": "dsp_a",
+          "type_guid": "7EFE5010-2A1A-4A1A-B8BC-990257813512",
+          "unique_guid": "A0E8B4DB-C82E-0981-0678-DF76B2508FA2",
+          "first_lba": 97542,
+          "last_lba": 113925,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 12,
+          "name": "keymaster_a",
+          "type_guid": "A11D2A7C-D82A-4C2F-8A01-1805240E6626",
+          "unique_guid": "4E8EEFBE-F41B-8633-28C5-5DD9E64746BA",
+          "first_lba": 113926,
+          "last_lba": 114053,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 13,
+          "name": "boot_a",
+          "type_guid": "20117F86-E985-4357-B9EE-374BC1D8487D",
+          "unique_guid": "0A8BE7E4-7A13-E07A-DF64-4008F0E65675",
+          "first_lba": 114054,
+          "last_lba": 138629,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 14,
+          "name": "devcfg_a",
+          "type_guid": "F65D4B16-343D-4E25-AAFC-BE99B6556A6D",
+          "unique_guid": "1101EACA-750D-0DB3-671E-D29286560632",
+          "first_lba": 138630,
+          "last_lba": 138661,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 15,
+          "name": "qupfw_a",
+          "type_guid": "21D1219F-2ED1-4AB4-930A-41A16AE75F7F",
+          "unique_guid": "46C6F6E3-B44B-98D9-9E3C-F34D9586505F",
+          "first_lba": 138662,
+          "last_lba": 138681,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 16,
+          "name": "dtbo_a",
+          "type_guid": "24D0D418-D31D-4D8D-AC2C-4D4305188450",
+          "unique_guid": "C8ADB366-1753-F5D0-117D-F140395589E5",
+          "first_lba": 138682,
+          "last_lba": 144825,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 17,
+          "name": "uefisecapp_a",
+          "type_guid": "BE8A7E08-1B7A-4CAE-993A-D5B7FB55B3C2",
+          "unique_guid": "485701F2-BC50-CD2E-7DDB-38484F684567",
+          "first_lba": 144826,
+          "last_lba": 145337,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 18,
+          "name": "imagefv_a",
+          "type_guid": "17911177-C9E6-4372-933C-804B678E666F",
+          "unique_guid": "FB22A4B1-5F5A-F54B-A50F-E6CF3FCB9E65",
+          "first_lba": 145338,
+          "last_lba": 145849,
+          "attrs_hex": "0x0000000000000001"
+        },
+        {
+          "index": 19,
+          "name": "shrm_a",
+          "type_guid": "CB74CA22-2F0D-4B82-A1D6-C4213F348D73",
+          "unique_guid": "80643437-75F2-A4C6-8550-F3ABFF245519",
+          "first_lba": 145850,
+          "last_lba": 145881,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 20,
+          "name": "vm-bootsys_a",
+          "type_guid": "7B034C58-8AFC-4974-9444-B03FBEE85236",
+          "unique_guid": "7FC9F707-2D5A-89D6-3475-1B75C6CA7460",
+          "first_lba": 145882,
+          "last_lba": 283381,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 21,
+          "name": "cpucp_a",
+          "type_guid": "1E8615BD-6D8C-41AD-B3EA-50E8BF40E43F",
+          "unique_guid": "DDF72E64-1558-BD00-DD5D-9C706A3379F9",
+          "first_lba": 283382,
+          "last_lba": 283637,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 22,
+          "name": "featenabler_a",
+          "type_guid": "741813D2-8C87-4465-8C69-032C771CCCE7",
+          "unique_guid": "0059CF3E-8651-D222-4ECF-7B16A677685E",
+          "first_lba": 283638,
+          "last_lba": 283669,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 23,
+          "name": "qmcs",
+          "type_guid": "358740B1-34BD-4E4C-9656-3454F0A8FDD9",
+          "unique_guid": "63B4F4B3-E881-0635-C125-6B31850AB457",
+          "first_lba": 283670,
+          "last_lba": 291349,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 24,
+          "name": "qweslicstore_a",
+          "type_guid": "7BAB3C93-5F73-4D02-B8CB-5B9F899D29A8",
+          "unique_guid": "F995E587-2E9C-DE89-BAA0-6DC965B72898",
+          "first_lba": 291350,
+          "last_lba": 291413,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 25,
+          "name": "xbl_ramdump_a",
+          "type_guid": "0382F197-E41F-4E84-B18B-0B564AEAD875",
+          "unique_guid": "2EB8FAD9-7F69-EA75-138B-6D5D0A1FBBCD",
+          "first_lba": 291414,
+          "last_lba": 291925,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 26,
+          "name": "rticmpdata_a",
+          "type_guid": "5EF416CA-4198-4FF9-82A5-793972673406",
+          "unique_guid": "388041D7-1541-657A-EE6E-C713C335B405",
+          "first_lba": 291926,
+          "last_lba": 291938,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 27,
+          "name": "uefi_b",
+          "type_guid": "9F234B5B-0EFB-4313-8E4C-0AF1F605536B",
+          "unique_guid": "A1FE7B45-11A5-3398-69A7-C1B64AC66381",
+          "first_lba": 291939,
+          "last_lba": 293218,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 28,
+          "name": "aop_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "9BCCDE0D-286B-A108-2D80-FDA936860AA2",
+          "first_lba": 293219,
+          "last_lba": 293346,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 29,
+          "name": "aop_config_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "A5305AED-66FE-50A0-0072-35EBE9CA8C54",
+          "first_lba": 293347,
+          "last_lba": 293474,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 30,
+          "name": "tz_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "FD13A701-C660-8021-8F4A-B30C2DE12F3B",
+          "first_lba": 293475,
+          "last_lba": 294498,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 31,
+          "name": "hyp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "985D3C1D-3BA2-6F4B-FC9B-276FB317D541",
+          "first_lba": 294499,
+          "last_lba": 296546,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 32,
+          "name": "modem_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "5F7F021D-594C-8F91-A2AF-90ECA99FFB84",
+          "first_lba": 296547,
+          "last_lba": 378466,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 33,
+          "name": "bluetooth_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "A1A858F0-1120-4EE1-6BE6-F50FF037B425",
+          "first_lba": 378467,
+          "last_lba": 380002,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 34,
+          "name": "mdtpsecapp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "4AE20B93-1054-F08E-41C5-11DB9ACB18F1",
+          "first_lba": 380003,
+          "last_lba": 381026,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 35,
+          "name": "mdtp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "EDAFE4FF-FE75-8E5B-8697-DE40A30056DF",
+          "first_lba": 381027,
+          "last_lba": 389218,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 36,
+          "name": "abl_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "36BD3CAE-8241-9EC7-7AF9-1FBB4C4316FE",
+          "first_lba": 389219,
+          "last_lba": 389474,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 37,
+          "name": "dsp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "1F3AAB7A-F63C-B199-4750-8E95B37335E2",
+          "first_lba": 389475,
+          "last_lba": 405858,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 38,
+          "name": "keymaster_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "678E89B9-9689-3E55-7630-3C7517A8D3A5",
+          "first_lba": 405859,
+          "last_lba": 405986,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 39,
+          "name": "boot_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "612E621D-A9BF-87C2-8B11-0D5231441075",
+          "first_lba": 405987,
+          "last_lba": 430562,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 40,
+          "name": "devcfg_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "809EF08A-EDDB-27FD-C1B0-3A3B58B6E85E",
+          "first_lba": 430563,
+          "last_lba": 430594,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 41,
+          "name": "qupfw_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "4765E74C-BC68-90EB-1551-B98F4A40D555",
+          "first_lba": 430595,
+          "last_lba": 430614,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 42,
+          "name": "dtbo_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "233A3951-F19C-F94A-2EDE-82AE84946197",
+          "first_lba": 430615,
+          "last_lba": 436758,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 43,
+          "name": "uefisecapp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "CAC05156-FFBE-601D-29FB-662EBEA60A31",
+          "first_lba": 436759,
+          "last_lba": 437270,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 44,
+          "name": "imagefv_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "1D1D8328-65DC-0D2D-5E2E-4B3D49906FD1",
+          "first_lba": 437271,
+          "last_lba": 437782,
+          "attrs_hex": "0x0000000000000001"
+        },
+        {
+          "index": 45,
+          "name": "shrm_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "3343E716-4DD3-FB43-0BA6-201B8A3FC568",
+          "first_lba": 437783,
+          "last_lba": 437814,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 46,
+          "name": "vm-bootsys_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "3B53BCDA-C90E-95CB-BBBE-1E65CAA2C417",
+          "first_lba": 437815,
+          "last_lba": 575314,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 47,
+          "name": "cpucp_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "8473C538-DA2E-56C5-3DEB-252DC7C169E9",
+          "first_lba": 575315,
+          "last_lba": 575570,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 48,
+          "name": "featenabler_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "12C2B427-8177-38AA-32EA-1B2B29D9CDE8",
+          "first_lba": 575571,
+          "last_lba": 575602,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 49,
+          "name": "qweslicstore_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "89D79274-B93B-B556-5716-331AC043E7BF",
+          "first_lba": 575603,
+          "last_lba": 575666,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 50,
+          "name": "xbl_ramdump_b",
+          "type_guid": "C3E58B09-ABCB-42EA-9F0C-3FA453FA892E",
+          "unique_guid": "DBEB7E96-C13D-D9F8-2BDF-B7BAC6D52320",
+          "first_lba": 575667,
+          "last_lba": 576178,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 51,
+          "name": "rticmpdata_b",
+          "type_guid": "77036CD4-03D5-42BB-8ED1-37E5A88BAA34",
+          "unique_guid": "DB760B5A-D169-3578-5DB1-F16505265D01",
+          "first_lba": 576179,
+          "last_lba": 576191,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 52,
+          "name": "devinfo",
+          "type_guid": "65ADDCF4-0C5C-4D9A-AC2D-D90B5CBFCD03",
+          "unique_guid": "C1CA6544-C547-42AE-21EA-69213A8F64BF",
+          "first_lba": 576192,
+          "last_lba": 576192,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 53,
+          "name": "dip",
+          "type_guid": "4114B077-005D-4E12-AC8C-B493BDA684FB",
+          "unique_guid": "9C4F0FE1-1EFC-8753-1598-3DE94383BCE0",
+          "first_lba": 576193,
+          "last_lba": 576448,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 54,
+          "name": "splash",
+          "type_guid": "AD99F201-DC71-4E30-9630-E19EEF553D1B",
+          "unique_guid": "658672F7-C649-51DD-0907-A3BC280EB7C5",
+          "first_lba": 576449,
+          "last_lba": 584804,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 55,
+          "name": "limits",
+          "type_guid": "10A0C19C-516A-5444-5CE3-664C3226A794",
+          "unique_guid": "364FE00A-A201-4293-9419-DDE09624F18B",
+          "first_lba": 584805,
+          "last_lba": 584805,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 56,
+          "name": "limits-cdsp",
+          "type_guid": "545D3707-8329-40E8-8B5E-3E554CBDC786",
+          "unique_guid": "437472B6-9E7F-903E-4692-2E49E650B5FE",
+          "first_lba": 584806,
+          "last_lba": 584806,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 57,
+          "name": "toolsfv",
+          "type_guid": "97745ABA-135A-44C3-9ADC-05616173C24C",
+          "unique_guid": "CE7710C9-0483-B7EE-0600-6440462572D0",
+          "first_lba": 584807,
+          "last_lba": 585062,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 58,
+          "name": "logfs",
+          "type_guid": "BC0330EB-3410-4951-A617-03898DBE3372",
+          "unique_guid": "EE0EB5B4-F2E4-F7BC-7F53-BC21FE4B494C",
+          "first_lba": 585063,
+          "last_lba": 587110,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 59,
+          "name": "logdump",
+          "type_guid": "5AF80809-AABB-4943-9168-CDFC38742598",
+          "unique_guid": "4631B1B4-082C-0172-57DE-4E33DC481998",
+          "first_lba": 587111,
+          "last_lba": 718182,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 60,
+          "name": "storsec",
+          "type_guid": "02DB45FE-AD1B-4CB6-AECC-0042C637DEFA",
+          "unique_guid": "1278D649-C0E1-1E0A-ECC1-407046379D42",
+          "first_lba": 718183,
+          "last_lba": 718214,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 61,
+          "name": "uefivarstore",
+          "type_guid": "165BD6BC-9250-4AC8-95A7-A93F4A440066",
+          "unique_guid": "CA3662A3-4649-2A0F-A949-2F42FB484781",
+          "first_lba": 718215,
+          "last_lba": 718342,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 62,
+          "name": "secdata",
+          "type_guid": "76CFC7EF-039D-4E2C-B81E-4DD8C2CB2A93",
+          "unique_guid": "638DA7EA-E5CD-C5AA-86DF-A019AF7C7592",
+          "first_lba": 718343,
+          "last_lba": 718349,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 63,
+          "name": "vm-data",
+          "type_guid": "21ADB864-C9E7-4C76-BE68-568E20C58439",
+          "unique_guid": "A3D1798E-8E1D-3CEC-5D71-E5F44A3F3989",
+          "first_lba": 718350,
+          "last_lba": 726705,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 64,
+          "name": "vm-persist",
+          "type_guid": "15F54A44-CB65-4CC5-92DE-38B13485BFDF",
+          "unique_guid": "778D3E0E-E293-5634-D823-90C7093A1C29",
+          "first_lba": 726706,
+          "last_lba": 757425,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 65,
+          "name": "mdcompress",
+          "type_guid": "C6A5A9F5-86CD-4BEA-A2CA-6C58644B0DA8",
+          "unique_guid": "95CFA007-1870-B1B0-1F4C-1AA1E9BA720A",
+          "first_lba": 757426,
+          "last_lba": 762545,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 66,
+          "name": "connsec",
+          "type_guid": "6A716F7C-B68A-4977-9AFE-452BE73594A6",
+          "unique_guid": "CD708D04-5CAF-B7AF-0A30-32F0525488B8",
+          "first_lba": 762546,
+          "last_lba": 762577,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 67,
+          "name": "tzsc",
+          "type_guid": "478DEA49-ABE9-4391-85DF-BF4BC2EB08F6",
+          "unique_guid": "B926B99A-90C1-3478-7A7B-AFF0A2E08D0D",
+          "first_lba": 762578,
+          "last_lba": 762609,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 68,
+          "name": "spunvm",
+          "type_guid": "E42E2B4C-33B0-429B-B1EF-D341C547022C",
+          "unique_guid": "60C79975-F24C-9C9C-498A-A1083772BC9F",
+          "first_lba": 762610,
+          "last_lba": 770801,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 69,
+          "name": "xbl_sc_test_mode",
+          "type_guid": "91FDD2B9-8ED3-4176-BC42-260F2E34D04A",
+          "unique_guid": "243678D1-93E4-37CD-848B-1F7BB58561B0",
+          "first_lba": 770802,
+          "last_lba": 770817,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 70,
+          "name": "xbl_sc_logs",
+          "type_guid": "F7EECB66-781A-439A-8955-70E12ED4A7A0",
+          "unique_guid": "7F2BCD82-A907-AF53-565B-D399AE7E1F01",
+          "first_lba": 770818,
+          "last_lba": 770849,
+          "attrs_hex": "0x0000000000000000"
+        }
+      ]
+    },
+    {
+      "lun": 5,
+      "revision_hex": "0x00010000",
+      "total_sectors": 2373,
+      "first_usable_lba": 6,
+      "last_usable_lba": 2367,
+      "disk_guid": "C2C16837-C385-E7DE-40B7-BFEA8327B8E9",
+      "num_entries": 32,
+      "partitions": [
+        {
+          "index": 1,
+          "name": "ALIGN_TO_128K_2",
+          "type_guid": "6891A3B7-0CCC-4705-BB53-2673CAC193BD",
+          "unique_guid": "B705C015-F522-99B1-C5A7-814F25E4A3DA",
+          "first_lba": 6,
+          "last_lba": 31,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 2,
+          "name": "modemst1",
+          "type_guid": "EBBEADAF-22C9-E33B-8F5D-0E81686A68CB",
+          "unique_guid": "211D5440-61C2-BA12-E7BE-ED97AFD5F823",
+          "first_lba": 32,
+          "last_lba": 799,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 3,
+          "name": "modemst2",
+          "type_guid": "0A288B1F-22C9-E33B-8F5D-0E81686A68CB",
+          "unique_guid": "50DC6FB7-7CF9-1135-F969-94AE5359D783",
+          "first_lba": 800,
+          "last_lba": 1567,
+          "attrs_hex": "0x0000000000000000"
+        },
+        {
+          "index": 4,
+          "name": "fsg",
+          "type_guid": "638FF8E2-22C9-E33B-8F5D-0E81686A68CB",
+          "unique_guid": "B015731A-6A5E-BC20-F3AD-F8523B791FD2",
+          "first_lba": 1568,
+          "last_lba": 2335,
+          "attrs_hex": "0x1000000000000000"
+        },
+        {
+          "index": 5,
+          "name": "fsc",
+          "type_guid": "57B90A16-22C9-E33B-8F5D-0E81686A68CB",
+          "unique_guid": "2030F3FA-758A-AB3B-0E78-6E20B9DCB4FB",
+          "first_lba": 2336,
+          "last_lba": 2367,
+          "attrs_hex": "0x0000000000000000"
+        }
+      ]
+    }
+  ]
+}

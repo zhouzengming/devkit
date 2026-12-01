@@ -29,9 +29,12 @@ python -m venv .venv
 - `tools/rootfs/`（详细说明见 [`rootfs.md`](rootfs.md)）：
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 LTS GNOME Wayland `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统机器标识、无线凭据与缓存脱敏清理工具（`--root <dir> --board {auto,fv01,fv04}`）；
-  - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）。
+  - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
+  - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
-  - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`。
+  - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
+  - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
+  - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发）。
 - `tools/target/`：
   - `serial_capture.py` / `serial_control.py` / `serial_upload.py`：单进程独占串口日志捕获与原子队列命令注入、SysRq 触发及小文件 Base64 校验传输套件；
   - `verify_debug_stress.py`：双板通用（`--board {fv01,fv04}`）全外设功能验收与 Docker 并发烤机压力测试脚本；
@@ -141,6 +144,34 @@ python -m venv .venv
   --board fv04 `
   --kernel scratch/fv04/images/boot-fv04-7.3.1-ufs.img kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
   --bootloader scratch/fv04/images/u-boot-fv04-uefi.mbn
+```
+
+### 3.5 9008 刷机包组装校验与命令行烧录（`assemble_9008_package.py` / `flash_9008.py`）
+
+结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单，可将脱敏后的 Ubuntu `ext4` 根分区镜像、`release/<board>/` 开源引导器以及本地原厂基线底层固件组装为完整的 6-LUN Firehose 9008 刷机包（所有校准/身份分区自动强制 `filename=""`，并模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32）：
+
+```powershell
+# 1. 从脱敏 ext4 根分区镜像组装完整 9008 刷机包（自动附带独立可运行的 flash_9008.py 与 SHA256SUMS.txt）
+.\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
+  --board fv04 `
+  --rootfs-img scratch/fv04/images/fv04-ubuntu2604.ext4 `
+  --firmware-source resources/fv04/roms/ubuntu/<vendor-or-baseline-dir> `
+  --out-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
+
+# 2. 对任意已有 9008 刷机包单独运行离线安全、边界与 GPT 补丁仿真审计
+.\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
+  --board fv04 `
+  --verify-only scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
+
+# 3. 烧录前先执行 dry-run 核验，确认设备与备份无误后再执行 9008 烧录（支持 --auto-edl / --provision / --system-only）
+.\.venv\Scripts\python.exe tools\release\flash_9008.py `
+  --board fv04 `
+  --pkg-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008 `
+  --dry-run
+
+.\.venv\Scripts\python.exe tools\release\flash_9008.py `
+  --board fv04 `
+  --pkg-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 ```
 
 ---

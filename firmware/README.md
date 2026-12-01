@@ -8,11 +8,12 @@
 
 ```text
 firmware/
-├── manifests/                         # (Git 追踪) 对称清单与原厂 DTBO 符号隔离表
+├── manifests/                         # (Git 追踪) 对称清单、原厂 DTBO 符号隔离表与纯文本 9008 分区模板
 │   ├── fv01-firmware-staging.json     # FV01 暂存固件树 SHA-256 清单 (112 项)
 │   ├── fv04-firmware-staging.json     # FV04 暂存固件树 SHA-256 清单 (96 项)
 │   ├── fv01-abl-dtbo-symbol-map.json  # FV01 原厂 ABL 模式下游 DTBO 冲突符号隔离映射表
-│   └── fv04-abl-dtbo-symbol-map.json  # FV04 原厂 ABL 模式下游 DTBO 冲突符号隔离映射表
+│   ├── fv04-abl-dtbo-symbol-map.json  # FV04 原厂 ABL 模式下游 DTBO 冲突符号隔离映射表
+│   └── 9008/{fv01,fv04}/              # 双板 6-LUN GPT 布局 JSON、provision_ufs31.xml、rawprogram 与修复版 patch0..5.xml
 └── staging/                           # (.gitignore 忽略) 1:1 对应目标根分区 /lib/firmware/ 的纯净目录树
     ├── fv01/                          # Adreno 643、Venus 2.0、ADSP/CDSP (.mbn/.mdt)、QUPv3、WCN6855 Wi-Fi/BT、Renesas USB3
     └── fv04/                          # Adreno 740、Iris 3.0、ADSP/CDSP/IPA (.mbn)、AudioReach tplg、QUPv3、WCN7850 Wi-Fi 7/BT、Renesas USB3

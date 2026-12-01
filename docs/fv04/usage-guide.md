@@ -91,11 +91,29 @@ PBL (Boot ROM)
    ```
 4. 验证无误后，可将 `u-boot-fv04-uefi.mbn`（零填充对齐至 `5 MiB` 分区大小）写入 `LUN 4` `uefi_a`（`/dev/sde1`），并用 `dd iflag=direct` 回读校验 SHA-256（同时保持 `uefi_b` 原厂镜像不动作为双槽备份）。
 
-### 4.2 构建或刷入 Ubuntu 26.04 LTS 系统
+### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码），离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存。
-- **使用 9008 刷机包时的冷启动注意事项**：
-  QCS8550 的 Firehose 编程器（`xbl_s_devprg_ns.melf`）要求芯片处于**冷复位（Cold Boot）**状态（若从已加载过 `SHRM` 的运行态系统热复位进 `9008`，编程器初始化 DDR 时会自动硬复位退出）。因此需要手工进入 `9008` 刷机时，请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口后执行烧录脚本。
+- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **进入 9008 模式的冷启动要求**：
+  QCS8550 的原厂签名 Firehose 编程器（`xbl_s_devprg_ns.melf`）要求芯片处于**冷复位（Cold Boot）**状态（若从已加载过 `SHRM` 的运行态系统热复位进 `9008`，编程器初始化 DDR 时会自动触发硬复位退出）。手工进入 `9008` 刷机时，请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
+- **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
+  FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
+  ```powershell
+  # 先做离线包完整性与工具检查（不触碰硬件）
+  .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --dry-run
+
+  # 已进入冷态 9008 模式后，自动校验 LUN4 容量并全量刷入 LUN 0..5
+  .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir>
+
+  # 保留底层双槽固件，仅快速重置 LUN 0 Ubuntu 根分区
+  .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --system-only
+
+  # 首次初始化空白/异构 UFS：一键完成 UFS 3.1 Provision + 冷态 9008 自动重进 + 全量刷入
+  .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --provision
+  ```
+- **QFIL 图形界面刷写要点**：
+  - `Configuration -> FireHose Configuration`：`Device Type` 选 **`ufs`**，勾选 **`Reset After Download`**（取消勾选 `Provision`）；
+  - 主界面选 **`Flat Build`**，`Select Programmer` 时将文件过滤器切换为 **`All Files (*.*)`** 选择 **`xbl_s_devprg_ns.melf`**，`Load XML...` 全选 `rawprogram_unsparse0.xml` + `rawprogram1..5.xml` 与 `patch0..5.xml` 后点击 `Download`。
 
 ---
 

@@ -87,10 +87,38 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 ### 4.2 根分区预置与无损分区表调整要点
 
 1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-fv01`（及备用 `/boot/Image-7.3.1-fv01.bak`）、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-fv01/` 已安装完毕。
-2. **原地调整末尾空闲分区（不搬移已有数据分区）**：
-   - 在 `LUN 1`（`/dev/sdb`）将 `xbl_config_a` 向后利用空闲的 `last_parti` 扩容至 `512 KiB`，以容纳支持 EL2/KVM 的 `xbl_config_kvm.elf`；
-   - 在 `LUN 4`（`/dev/sde`）保持前 68 个分区扇区不变，仅从末尾空闲 `last_parti` 切分出 `uefi_a`（`5 MiB`，存放合成签名的 `fip.elf`）、`xbl_ramdump_a`（`2 MiB`）与备用 `uefi_b`（`5 MiB`）；
-   - 全程不触碰 `LUN 0`（根分区）、`LUN 2`（原厂 `xbl_b` 备份槽）、`LUN 3`（`cdt`/`ddr`）与 `LUN 5`（射频校准分区）。
+2. **原地调整末尾空闲分区（不搬移任何已有分区）**：
+   保持 `LUN 0`（`/dev/sda`）数据区、`LUN 2`（`/dev/sdc` 原厂 `xbl_b` 备份槽）、`LUN 3`（`/dev/sdd` `cdt`/`ddr`）、`LUN 5`（`/dev/sdf` 射频校准）以及 `LUN 4`（`/dev/sde`）前 68 个分区（`sde1..sde68`，LBA `6..435289`）起止扇区完全不动，仅利用末尾未分配扇区执行以下调整（均为 `4096 B/sector`）：
+
+   | 所在 LUN | 分区号与名称 | 调整后 LBA 范围（容量） | Partition Type GUID | 属性标志 / 用途 |
+   | :--- | :--- | :--- | :--- | :--- |
+   | `LUN 0` (`/dev/sda`) | `#9 system` | `3154568..30441466`（位置不变） | `97D7B011-54DA-4835-B3C4-917AD6E73D74` | 置位 `legacy_bios_bootable`（`bit 2`），供 U-Boot `bootstd` 自动扫描 `/boot/extlinux/extlinux.conf` |
+   | `LUN 1` (`/dev/sdb`) | `#2 xbl_config_a` | `907..1034`（`512 KiB`，原为 `907..964`） | `5A325AE4-4276-B66D-0ADD-3494DF27706A` | `0x0004000000000000`；原地向后扩容以容纳 `xbl_config_kvm.elf` |
+   | `LUN 4` (`/dev/sde`) | `#69 uefi_a` | `435290..436569`（`5 MiB`） | `400FFDCD-22E0-47E7-9A23-F16ED9382388` | `0x1004000000000000`；刷入合成签名的 `fip.elf`（`TF-A BL31 + OP-TEE + U-Boot`） |
+   | `LUN 4` (`/dev/sde`) | `#70 xbl_ramdump_a` | `436570..437081`（`2 MiB`） | `0382F197-E41F-4E84-B18B-0B564AEAD875` | `0x0004000000000000`；刷入 `XblRamdump.elf` |
+   | `LUN 4` (`/dev/sde`) | `#71 uefi_b` | `437082..438361`（`5 MiB`） | `9F234B5B-0EFB-4313-8E4C-0AF1F605536B` | `0x1000000000000000`；预留 B 槽位引导分区 |
+
+   在运行 Linux 的开发板上完成第 2 节全量备份后，对应的 `sgdisk` 命令如下：
+   ```bash
+   # 1. 为 LUN 0 根分区标记 legacy_bios_bootable (bit 2)
+   sudo sgdisk -A 9:set:2 /dev/sda
+
+   # 2. 在 LUN 1 原地扩容 #2 xbl_config_a 至 907..1034 (512 KiB)
+   sudo sgdisk -d 2 \
+     -n 2:907:1034 -t 2:5A325AE4-4276-B66D-0ADD-3494DF27706A -c 2:xbl_config_a -A 2:=:0x0004000000000000 \
+     /dev/sdb
+
+   # 3. 在 LUN 4 末尾未分配区间新增 #69 uefi_a、#70 xbl_ramdump_a、#71 uefi_b
+   sudo sgdisk \
+     -n 69:435290:436569 -t 69:400FFDCD-22E0-47E7-9A23-F16ED9382388 -c 69:uefi_a -A 69:=:0x1004000000000000 \
+     -n 70:436570:437081 -t 70:0382F197-E41F-4E84-B18B-0B564AEAD875 -c 70:xbl_ramdump_a -A 70:=:0x0004000000000000 \
+     -n 71:437082:438361 -t 71:9F234B5B-0EFB-4313-8E4C-0AF1F605536B -c 71:uefi_b -A 71:=:0x1000000000000000 \
+     /dev/sde
+
+   # 4. 校验主备 GPT CRC 一致性并通知内核刷新分区表
+   sudo sgdisk -v /dev/sda && sudo sgdisk -v /dev/sdb && sudo sgdisk -v /dev/sde
+   sudo partprobe /dev/sdb /dev/sde
+   ```
 3. **写入与回读校验**：将 `QCS6490` 开源引导配套底层加载器、`bl2.mbn`（写入 `tz_a`）及 `fip.elf`（写入 `uefi_a`）刷入 `_a` 槽位后，务必对每个分区执行 `dd iflag=direct` SHA-256 回读比对，全部一致后再执行重启。
 4. **回退方法**：若需回退至原厂引导链，可通过 Fastboot 或 9008 模式将步骤 2 备份的 `LUN 1` 与 `LUN 4` 原始 `_a` 分区镜像写回即可恢复。
 
@@ -98,9 +126,34 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ---
 
-## 5. 部署 Ubuntu 26.04 LTS 根文件系统
+## 5. 部署 Ubuntu 26.04 LTS 根文件系统与 9008 整包刷写
 
-可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。
+### 5.1 从零构建根文件系统
+
+可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。离线分发前执行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv01` 脱敏清理后，可使用 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv01/`](../../firmware/manifests/9008/fv01/) 组装不覆盖单板校准分区（`persist`/`factory`/`cdt`/`ddr`/`modemst*` 均保持 `filename=""`）的 6-LUN 9008 初始刷机包（详见 [`../modules/tools.md`](../modules/tools.md)）。
+
+### 5.2 使用 9008 刷机包全量初始化或恢复系统
+
+1. **判断是否需要执行 UFS 3.1 `Provision`**：
+   - **原厂 Ubuntu 系统**（`FV01_V01.x` / `FV01_V02.x`）或已刷过开源固件包的机器：`LUN 4 = 3 GiB`（`786,432` 个 4K 扇区），**无需执行 `Provision`**，可直接刷写。
+   - **原厂 Android 融合系统**（`T01_LA`）或 `T01_LE` 机器：`LUN 4 = 6 GiB` 并启用了 `LUN 6/7`，**首次切换时需先执行一次 `Provision`**（使用包内 `provision_ufs31.xml`）。
+2. **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
+   ```powershell
+   # 先做离线包完整性与工具检查（不触碰硬件）
+   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv01 --pkg-dir <9008-pkg-dir> --dry-run
+
+   # 原厂 Ubuntu 机器：自动切入 9008、校验 LUN4 容量并全量刷入 LUN 0..5
+   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv01 --pkg-dir <9008-pkg-dir> --auto-edl
+
+   # 原厂 Android / LE 机器首次切换：附带 --provision 自动完成 UFS 重划 + 复位重进 9008 + 全量刷入
+   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv01 --pkg-dir <9008-pkg-dir> --auto-edl --provision
+
+   # 保留底层固件，仅快速重置 LUN 0 Ubuntu 根分区
+   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv01 --pkg-dir <9008-pkg-dir> --auto-edl --system-only
+   ```
+3. **QFIL 图形界面刷写要点**：
+   - `Configuration -> FireHose Configuration`：`Device Type` 选 **`ufs`**，勾选 **`Reset After Download`**（常规刷机取消勾选 `Provision`）；
+   - 主界面选 **`Flat Build`**，编程器选 **`prog_firehose_ddr.elf`**，`Load XML...` 依次全选 `rawprogram_unsparse0.xml` + `rawprogram1..5.xml` 与 `patch0..5.xml` 后点击 `Download`（若仅重置 Ubuntu 系统盘，只加载 `rawprogram_unsparse0.xml` 与 `patch0.xml` 即可）。
 
 ---
 
