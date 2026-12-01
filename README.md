@@ -1,4 +1,4 @@
-# Qualcomm DevKit (`FV01` & `FV04`) 使用指南
+# FV01 & FV04 开源固件与主线 Linux 移植
 
 本仓库提供 **FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)** 两款同源载板边缘计算开发板的完整系统构建与配置工具链，包含主线 Linux 内核构建指引、板载闭源固件提取脚本、开源引导加载器（U-Boot / TF-A，以及待实机开发验证的 Project Mu UEFI 草案）及 Ubuntu 26.04 LTS ARM64 根文件系统配置包。
 
