@@ -1,0 +1,57 @@
+# 宿主机打包审计与板端调试工具目录 (`tools/`)
+
+本目录存放跨模块、跨板复用的**启动镜像封装器、只读分区备份与静态校验工具、串口守护控制套件及实机硬件压力验收脚本**，统一通过 `--board {fv01,fv04}` 读取 [`../boards/`](../boards/) 下的 YAML 配置解耦板型差异。
+
+---
+
+## 1. 目录内容
+
+```text
+tools/
+├── audit/
+│   ├── backup_board.py              # 通过 SSH 流式只读备份关键引导分区与全盘主备 GPT（含二次读取 SHA-256 校验）
+│   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
+│   └── validate_fv04_port.py        # 离线校验 FV04 设备树保留内存、外设绑定、固件完备性及原厂 DTBO 隔离效果
+├── bootimg/
+│   ├── pack_legacy_boot.py          # 封装 Android Legacy Boot v0 镜像（支持 FV01 主线 --dtb 与二级引导 --preserve-base-dtbs）
+│   ├── pack_android_boot_v2.py      # 封装 Android Boot v2 镜像（支持 FV04 原厂 ABL 符号隔离模式与开源 U-Boot 模式）
+│   ├── pack_mbn_v7.py               # 封装高通 MBNv7 (Hash Table Segment v7) 64 位 ELF 镜像
+│   └── audit_boot_payloads.py       # 静态解析任意 boot.img (v0..v4)、vendor_boot.img 与内嵌 FDT 结构
+└── target/
+    ├── serial_capture.py            # 独占串口日志流捕获守护进程（写入 scratch/<board>/logs/，可选开启原子发送队列）
+    ├── serial_control.py            # 通过原子队列向已捕获串口安全注入登录、Shell 命令、SysRq 或重启至 Fastboot
+    ├── serial_upload.py             # 无网络/USB 时通过串口 Base64 分块上传小文件并自动校验远端 SHA-256
+    ├── verify_debug_stress.py       # 双板通用 (--board {fv01,fv04}) 全外设功能自检与 Docker 并发压力烤机脚本
+    └── hw-checks/                   # GPU (GLES / Vulkan / OpenCL) 与 Hexagon HTP 最小算子检测源码及 ADB 执行包装器
+```
+
+---
+
+## 2. 快速使用方法
+
+宿主机侧先初始化根目录 `.venv`（`python -m venv .venv && .\.venv\Scripts\python.exe -m pip install -r requirements.txt`），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
+
+```powershell
+# 1. 只读备份开发板引导分区与 GPT
+.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
+
+# 2. 封装启动镜像以供 `fastboot boot` 零刷写内存引导测试
+.\.venv\Scripts\python.exe tools\bootimg\pack_legacy_boot.py --board fv01 --kernel <Image> --dtb <qcs6490-fv01.dtb> --output scratch/fv01/images/boot.img
+.\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py --board fv04 --kernel <Image> --dtb <qcs8550-fv04.dtb> --no-abl-quarantine --gzip-kernel --output scratch/fv04/images/boot.img
+
+# 3. 后台捕获串口日志并通过队列执行受控命令
+.\.venv\Scripts\python.exe tools\target\serial_capture.py scratch/fv04/logs/uart.binlog 0 --board fv04 --port COM6 --allow-tx
+.\.venv\Scripts\python.exe tools\target\serial_control.py --log scratch/fv04/logs/uart.binlog --board fv04 command "uname -a" --login
+```
+
+在运行主线系统的开发板上执行全板验收压测：
+
+```bash
+sudo python3 tools/target/verify_debug_stress.py --board fv04 --duration 300 --allow-production-kernel
+```
+
+---
+
+## 3. 详细说明
+
+各工具的完整命令行参数示例与注意事项请参阅 [`../docs/modules/tools.md`](../docs/modules/tools.md)。

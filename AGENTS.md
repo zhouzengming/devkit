@@ -10,19 +10,19 @@
 
 | 目录 | 准入内容（放什么） | 禁入红线（严禁放什么） | Git 策略 |
 | :--- | :--- | :--- | :---: |
-| `docs/` | **全仓唯一文档中心**：`hardware-reference.md` 硬件参考手册、`{fv01,fv04}/` 板级使用指南、`modules/` 各工程模块构建与工具指南（根目录仅保留入口 `README.md` 与本 `AGENTS.md`） | 过程验收报告、阶段状态流水账、调试日志、源码或二进制文件 | 追踪 |
-| `boards/` | `<board>.yaml` 板级连接与镜像打包参数配置 | Markdown 文档、源码、二进制文件 | 追踪 |
-| `kernel/` | `linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树）；`.gitkeep` 占位 | 闭源固件二进制、宿主机打包脚本、临时 `.img`、散落文档 | 顶层忽略子仓工作树 |
-| `firmware/` | `scripts/`（固件提取、`pil-squasher`、`board-2.bin` 与音频拓扑生成脚本）、`manifests/`（SHA-256 清单）；加工产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪脚本与清单，忽略 `staging/` |
-| `uefi/` | `u-boot/<board>/` 开源 U-Boot 补丁与配置；`Platforms/AidLux/Fv01Pkg` Project Mu UEFI 离线草案源码与 ACPI ASL（待实机实现验证）；`esp-grub/` 菜单模板；`scripts/` 构建辅助脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制（应由 `firmware/staging/` 提供）、成品 `.img` | 追踪源码与配置 |
-| `rootfs/` | `common/`（Ubuntu ARM64 镜像构建流、`fastrpc-public` 等开源用户态构建脚本/补丁）；`board-packages/<board>/`（`systemd`、`udev`、sysctl 等板级运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪脚本、补丁与配置 |
-| `tools/` | 跨板可复用的定型宿主机工具：`bootimg/` 封装器、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型，禁止硬编码单板路径/序列号） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
-| `release/<board>/` | 本地归档已验证的黄金二进制镜像（`boot.img`、`*.mbn`、`*.deb`）及校验清单（如需对外分发走 GitHub Releases） | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 全量忽略 |
-| `resources/` | `shared/` 公共源码包与文档；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 全量忽略 |
-| `scratch/` | **一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告草稿） | 不可再生的唯一正式源码或救砖备份（功能定型后必须立即将代码与使用说明提炼合入主工程域与 `docs/`） | 全量忽略（不入仓） |
+| `docs/` | **全仓文档中心**：入口 `README.md`、`hardware-reference.md` 硬件参考手册、`{fv01,fv04}/` 板级使用指南、`modules/` 各工程模块构建与工具指南 | 过程验收报告、阶段状态流水账、调试日志、源码或二进制文件 | 追踪 |
+| `boards/` | 入口 `README.md`；`<board>.yaml` 板级连接与镜像打包参数配置 | 二级散落文档、源码、二进制文件 | 追踪 |
+| `kernel/` | 入口 `README.md`；`linux/`（主线多平台内核 Git 仓）；`vendor-ref/`（只读下游参考树） | 闭源固件二进制、宿主机打包脚本、临时 `.img`、二级散落文档 | 追踪 `README.md`，忽略子仓工作树 |
+| `firmware/` | 入口 `README.md`；`scripts/`（板载固件提取、`pil-squasher`、`board-2.bin` 与音频拓扑生成脚本）、`manifests/`（SHA-256 清单）；产物输出至 `staging/<board>/` | 未经脚本记录的随机手工改包；禁止将 `staging/` 二进制提交进顶层 Git | 追踪 `README.md`、脚本与清单，忽略 `staging/` |
+| `uefi/` | 入口 `README.md`；`u-boot/<board>/` 开源 U-Boot 补丁与配置；`Platforms/AidLux/Fv01Pkg` Project Mu UEFI 离线草案源码（待实机实现验证）；`esp-grub/` 菜单模板；`scripts/` 构建脚本 | 编译中间目录 `Build/`、原厂闭源 `.efi` 二进制、成品 `.img` | 追踪 `README.md`、源码与配置 |
+| `rootfs/` | 入口 `README.md`；`common/`（`overlay-base/` 共用策略、Ubuntu ARM64 镜像构建流、开源用户态源码与补丁）；`board-packages/<board>/`（单板专属运行策略） | 大体积 `.deb` 缓存、闭源 QAIRT SDK 全量压缩包或生成的 `rootfs.img` | 追踪 `README.md`、脚本、补丁与配置 |
+| `tools/` | 入口 `README.md`；跨板可复用定型工具：`bootimg/` 封装器、`audit/` 分区备份与静态校验、`target/` 串口与硬件自检脚本（须通过参数或 `boards/*.yaml` 解耦板型） | 一次性二分排障脚本（应放 `scratch/`） | 追踪 |
+| `release/` | 入口 `README.md`；`<board>/` 本地归档已验证的黄金二进制镜像（`boot.img`、`*.mbn`、`*.deb`）及校验清单（对外分发走 GitHub Releases） | 未经验证的候选测试镜像、大量历史过渡版本镜像 | 仅追踪 `README.md`，其余忽略 |
+| `resources/` | 入口 `README.md`；`shared/` 公共资料；`<board>/{docs,roms,recovery}/` 只读原厂刷机包、离线手册、Firehose programmer 与实机原始分区备份 | **只读保护区**：严禁直接修改或覆盖其中的原厂包与实机分区备份 | 仅追踪 `README.md`，其余忽略 |
+| `scratch/` | 入口 `README.md`；**一切过程与临时产物**：`<board>/{probes,logs,images}/`（一次性探测脚本、串口/dmesg 日志、候选镜像）及 `reports/`（过程测试与验收报告） | 不可再生的唯一正式源码或救砖备份（定型后须提炼合入主工程域与 `docs/`） | 仅追踪 `README.md`，其余忽略 |
 
 ### 文档编写与文件流转四步闭环
-1. **仓库文档定位**：除根目录 `README.md` 与 `AGENTS.md` 外，全仓所有 Markdown 文档统一维护在 `docs/` 下，一律采用**平实清晰的「使用指南 / 参考手册」形式**（`README.md` 简要介绍并通过链接跳转 `docs/` 独立子指南）；过程性的阶段状态汇报与测试验收报告一律放入 `scratch/reports/`，不进入版本库。
+1. **仓库文档定位**：根目录保留入口 `README.md` 与本 `AGENTS.md`，**每个一级目录下均保留一份入口 `README.md`（说明本目录内容与快速用法）**，详细手册统一维护在 `docs/` 下（二级及更深源码子目录不再散落 `.md` 文档），一律采用**平实清晰的「使用指南 / 参考手册」形式**；过程性的阶段状态汇报与测试验收报告一律放入 `scratch/reports/`，不进入版本库。
 2. **排障期**：所有临时代码、实时串口流日志、二分试错镜像与测试报告一律写入 `scratch/`。
 3. **收敛期**：验证通过后，立即将驱动/DTS/配置合入 `kernel/`、`firmware/`、`uefi/` 或 `rootfs/`，通用脚本脱敏后晋升至 `tools/`，并将新增功能的操作用法同步更新至 `docs/` 对应指南。
 4. **清理期**：黄金镜像拷入 `release/<board>/` 并更新 `SHA256SUMS.txt` 后，主动清理（或提示用户清理）`scratch/<board>/` 下的大体积临时镜像与原始日志，释放本地磁盘空间。
