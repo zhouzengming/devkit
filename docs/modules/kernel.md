@@ -65,7 +65,7 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
 ## 4. 封装启动镜像与部署
 
 编译得到 `Image` 与 `.dtb` 后：
-- 若开发板已切换至开源 U-Boot（读取 `/boot/extlinux/extlinux.conf`），将 `Image`、`.dtb` 与 `modules_install` 产物部署至根分区 `/boot/` 与 `/lib/modules/<uname -r>/`（FV04 启动菜单已配置 `.bak` 备用内核启动项）；
+- 若开发板已切换至开源 U-Boot（读取 `/boot/extlinux/extlinux.conf`），将 `Image`、`.dtb` 与 `modules_install` 产物部署至根分区 `/boot/` 与 `/lib/modules/<uname -r>/`（双板启动菜单模板均已预置 `.bak` 备用内核回退启动项）；
 - 若需在不改动任何分区的前提下通过 `fastboot boot` 在内存中临时验证新内核，请参见 [`tools.md`](tools.md) 使用 `pack_legacy_boot.py`（FV01）或 `pack_android_boot_v2.py`（FV04）打包 `boot.img`。
 
 ---

@@ -1,7 +1,8 @@
 [Unit]
-Description=FV04 USB-NCM (usb0) On-Link DHCP Server (No Default Route / No DNS Hijack)
-After=fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service network-pre.target
-Requires=fv04-usb-gadget-setup.service
+Description=Qualcomm FV USB-NCM (usb0) On-Link DHCP Server (No Default Route / No DNS Hijack)
+ConditionKernelVersion=!5.15.*
+After=qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service network-pre.target
+Requires=qcom-fv-usb-gadget-setup.service
 
 [Service]
 Type=simple

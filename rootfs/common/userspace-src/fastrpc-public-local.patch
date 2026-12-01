@@ -1,3 +1,128 @@
+diff --git a/inc/listener_android.h b/inc/listener_android.h
+index 2cf229c..6c855e4 100644
+--- a/inc/listener_android.h
++++ b/inc/listener_android.h
+@@ -34,6 +34,7 @@ int listener_android_domain_init(int domain, int update_requested, sem_t *r_sem)
+ /*
+  * API to de-initialize domain specific data strcutures used in listener modules
+  */
++void listener_android_domain_request_stop(int domain);
+ void listener_android_domain_deinit(int domain);
+ 
+ #endif
+diff --git a/src/fastrpc_apps_user.c b/src/fastrpc_apps_user.c
+index 5ea7357..3cbf8cf 100644
+--- a/src/fastrpc_apps_user.c
++++ b/src/fastrpc_apps_user.c
+@@ -3101,6 +3101,12 @@ static void domain_deinit(int domain) {
+     FASTRPC_ATRACE_BEGIN_L("%s called for handle 0x%x, domain %d, dev %d",
+                            __func__, handle, domain, olddev);
+ 
++    /*
++     * Let the reverse-call listener finish any in-flight buffer unmap before
++     * requesting DSP process exit. DSP exit invalidates all remote mappings;
++     * issuing a late unmap after that produces a misleading FastRPC error.
++     */
++    listener_android_domain_request_stop(domain);
+     handle = get_adsp_current_process1_handle(domain);
+     if (handle != INVALID_HANDLE) {
+       adsp_current_process1_exit(handle);
+diff --git a/src/listener_android.c b/src/listener_android.c
+index 171329d..6676c90 100644
+--- a/src/listener_android.c
++++ b/src/listener_android.c
+@@ -38,6 +38,11 @@
+ typedef struct {
+   pthread_t thread;
+   int eventfd;
++  pthread_mutex_t state_mut;
++  pthread_cond_t state_cond;
++  int sync_initialized;
++  int in_flight;
++  int stop_requested;
+   int update_requested;
+   int params_updated;
+   sem_t *r_sem;
+@@ -138,6 +143,12 @@ static void listener(listener_config *me) {
+   }
+ 
+   do {
++    pthread_mutex_lock(&me->state_mut);
++    if (me->stop_requested) {
++      pthread_mutex_unlock(&me->state_mut);
++      goto bail;
++    }
++    pthread_mutex_unlock(&me->state_mut);
+   invoke:
+     sc = 0xffffffff;
+     if (result != 0) {
+@@ -294,7 +305,14 @@ static void listener(listener_config *me) {
+     sbuf_init(&buf, 0, outBufs, outBufsLen);
+     pack_out_bufs(&buf, args + REMOTE_SCALARS_INBUFS(sc),
+                   REMOTE_SCALARS_OUTBUFS(sc));
++    pthread_mutex_lock(&me->state_mut);
++    me->in_flight = 1;
++    pthread_mutex_unlock(&me->state_mut);
+     result = mod_table_invoke(handle, sc, args);
++    pthread_mutex_lock(&me->state_mut);
++    me->in_flight = 0;
++    pthread_cond_broadcast(&me->state_cond);
++    pthread_mutex_unlock(&me->state_mut);
+     if (result && is_process_exiting(domain))
+       result = AEE_EBADSTATE; // override result as process is exiting
+   } while (1);
+@@ -409,6 +427,20 @@ bail:
+   return nErr;
+ }
+ 
++void listener_android_domain_request_stop(int domain) {
++  listener_config *me = NULL;
++
++  GET_HASH_NODE(listener_config, domain, me);
++  if (!me || !me->thread)
++    return;
++
++  pthread_mutex_lock(&me->state_mut);
++  me->stop_requested = 1;
++  while (me->in_flight)
++    pthread_cond_wait(&me->state_cond, &me->state_mut);
++  pthread_mutex_unlock(&me->state_mut);
++}
++
+ void listener_android_domain_deinit(int domain) {
+   listener_config *me = NULL;
+ 
+@@ -416,12 +448,14 @@ void listener_android_domain_deinit(int domain) {
+   if (!me)
+     return;
+ 
+-  FARF(RUNTIME_RPC_HIGH, "fastrpc listener joining to exit");
++  pthread_mutex_lock(&me->state_mut);
++  me->stop_requested = 1;
++  pthread_cond_broadcast(&me->state_cond);
++  pthread_mutex_unlock(&me->state_mut);
+   if (me->thread) {
+     pthread_join(me->thread, 0);
+     me->thread = 0;
+   }
+-  FARF(RUNTIME_RPC_HIGH, "fastrpc listener joined");
+   me->adsp_listener1_handle = INVALID_HANDLE;
+   if (me->eventfd != -1) {
+     close(me->eventfd);
+@@ -440,6 +474,13 @@ int listener_android_domain_init(int domain, int update_requested,
+   if (!me) {
+     ALLOC_AND_ADD_NEW_NODE_TO_TABLE(listener_config, domain, me);
+   }
++  if (!me->sync_initialized) {
++    VERIFYC(0 == pthread_mutex_init(&me->state_mut, NULL), AEE_EFAILED);
++    VERIFYC(0 == pthread_cond_init(&me->state_cond, NULL), AEE_EFAILED);
++    me->sync_initialized = 1;
++  }
++  me->in_flight = 0;
++  me->stop_requested = 0;
+   me->eventfd = -1;
+   VERIFYC(-1 != (me->eventfd = eventfd(0, 0)), AEE_EBADPARM);
+   FARF(RUNTIME_RPC_HIGH, "Opened Listener event_fd %d for domain %d\n",
 diff --git a/test/fastrpc_test.c b/test/fastrpc_test.c
 index a76e243..4f167cd 100644
 --- a/test/fastrpc_test.c

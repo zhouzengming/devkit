@@ -318,6 +318,10 @@ if [[ -f "${STAGE_DIR}/extlinux/extlinux.conf" ]]; then
 elif [[ -f "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" ]]; then
     install -d "${TARGET_ROOT}/boot/extlinux"
     install -m 0644 "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
+    if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
+        sed -i -E "s#root=(/dev/sda[0-9]+|PARTUUID=[^ ]+|UUID=[^ ]+)#root=UUID=${ROOT_UUID}#g" \
+            "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
+    fi
 fi
 
 for fw_item in /lib/firmware/*; do
@@ -354,20 +358,25 @@ if [[ "${BOARD}" == "fv01" ]]; then
 fi
 
 echo "[6/8] Building Qualcomm public FastRPC (adsprpcd, cdsprpcd, libcdsprpc) natively in chroot..."
+FASTRPC_REPO="${FASTRPC_REPO:-https://github.com/qualcomm/fastrpc.git}"
+FASTRPC_COMMIT="${FASTRPC_COMMIT:-a56e9d4}"
 rm -rf "${TARGET_ROOT}/tmp/fastrpc-build"
 mkdir -p "${TARGET_ROOT}/tmp/fastrpc-build"
-cp -a "${USERSPACE_SRC_DIR}/fastrpc-public" "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+if [[ -d "${USERSPACE_SRC_DIR}/fastrpc-public/.git" ]]; then
+    git -c core.autocrlf=false clone -q --shared "${USERSPACE_SRC_DIR}/fastrpc-public" "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+else
+    echo "  Cloning upstream ${FASTRPC_REPO} (${FASTRPC_COMMIT})..."
+    timeout 180s git -c core.autocrlf=false clone -q "${FASTRPC_REPO}" "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+fi
+git -C "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public" checkout -q "${FASTRPC_COMMIT}"
 cp -f "${USERSPACE_SRC_DIR}/fastrpc-public-local.patch" "${TARGET_ROOT}/tmp/fastrpc-build/"
-cp -f "${USERSPACE_SRC_DIR}/patch_fastrpc_listener_shutdown.py" "${TARGET_ROOT}/tmp/fastrpc-build/"
 
 chroot "${TARGET_ROOT}" /bin/bash -c '
 set -euo pipefail
 umask 0022
-find /tmp/fastrpc-build -path "*/.git" -prune -o -type f -exec sed -i "s/\r$//" {} +
 cd /tmp/fastrpc-build/fastrpc-public
 mkdir -p m4
-patch -p1 --forward --batch < ../fastrpc-public-local.patch 2>/dev/null || true
-python3 ../patch_fastrpc_listener_shutdown.py .
+patch -p1 --forward --batch < ../fastrpc-public-local.patch
 autoreconf -fi
 ./configure --prefix=/usr/local
 make -j"$(nproc)"
@@ -433,12 +442,18 @@ install -m 0644 "${OVERLAY_DIR}/systemd/udisks2.service.d/10-qcom-fv-path.conf" 
     "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d/10-qcom-fv-path.conf"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-display-ondemand.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-display-ondemand.sh"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-status-led.sh" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-status-led.sh"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-eject-wrapper.sh" \
     "${TARGET_ROOT}/usr/local/bin/eject"
 install -m 0755 "${OVERLAY_DIR}/scripts/reboot_to_bootloader_clean" \
     "${TARGET_ROOT}/usr/local/sbin/reboot_to_bootloader_clean"
-install -m 0644 "${OVERLAY_DIR}/systemd/qcom-fv-display-ondemand.service" \
-    "${TARGET_ROOT}/etc/systemd/system/qcom-fv-display-ondemand.service"
+for shared_unit in qcom-fv-display-ondemand.service qcom-fv-status-led.service \
+                   qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
+                   qcom-fv-usb-ncm-dhcp.service qcom-fv-fan-key-toggle.service; do
+    install -m 0644 "${OVERLAY_DIR}/systemd/${shared_unit}" \
+        "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
+done
 
 mkdir -p "${TARGET_ROOT}/usr/local/lib"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -ldl < "${OVERLAY_DIR}/src/qcom-fv-adbd-shell.c"
@@ -494,9 +509,8 @@ install -m 0644 "${BOARD_DIR}/systemd/system.conf.d/10-${BOARD}-watchdog.conf" \
 install -m 0644 "${BOARD_DIR}/profile.d/${BOARD}-qairt-dsp.sh" "${TARGET_ROOT}/etc/profile.d/${BOARD}-qairt-dsp.sh"
 
 install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-network-loader.sh" "${TARGET_ROOT}/usr/local/sbin/${BOARD}-network-loader.sh"
-install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-status-led.sh" "${TARGET_ROOT}/usr/local/sbin/${BOARD}-status-led.sh"
-install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-usb-gadget-setup.sh" "${TARGET_ROOT}/usr/local/sbin/${BOARD}-usb-gadget-setup.sh"
-install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-usb-gadget-watch.sh" "${TARGET_ROOT}/usr/local/sbin/${BOARD}-usb-gadget-watch.sh"
+install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-usb-gadget-setup.sh" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-usb-gadget-setup.sh"
+install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-usb-gadget-watch.sh" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-usb-gadget-watch.sh"
 install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-lscpu-wrapper.py" "${TARGET_ROOT}/usr/local/bin/lscpu"
 
 if [[ "${BOARD}" == "fv01" ]]; then
@@ -504,11 +518,10 @@ if [[ "${BOARD}" == "fv01" ]]; then
     install -m 0644 "${BOARD_DIR}/config/fv01-dtoverlay.conf" "${TARGET_ROOT}/etc/fv01-dtoverlay.conf"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-dtoverlay" "${TARGET_ROOT}/usr/local/bin/fv01-dtoverlay"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-eud" "${TARGET_ROOT}/usr/local/sbin/fv01-eud"
-    install -m 0755 "${BOARD_DIR}/scripts/fv01-fan-key-toggle" "${TARGET_ROOT}/usr/local/sbin/fv01-fan-key-toggle"
+    install -m 0755 "${BOARD_DIR}/scripts/fv01-fan-key-toggle" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-fan-key-toggle"
+    ln -snf qcom-fv-fan-key-toggle "${TARGET_ROOT}/usr/local/sbin/fv01-fan-key-toggle"
 
-    for unit in fv01-network-loader.service fv01-status-led.service \
-                fv01-usb-gadget-setup.service fv01-usb-gadget-watch.service fv01-usb-ncm-dhcp.service \
-                fv01-renesas-usb3.service fv01-fan-key-toggle.service fv01-bt-ready.service \
+    for unit in fv01-network-loader.service fv01-renesas-usb3.service fv01-bt-ready.service \
                 fv01-dtoverlay.service adsprpcd.service cdsprpcd.service; do
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
     done
@@ -555,13 +568,12 @@ else
 
     install -m 0755 "${BOARD_DIR}/scripts/fv04-bt-ready.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-bt-ready.sh"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-wifi-regdom" "${TARGET_ROOT}/usr/local/sbin/fv04-wifi-regdom"
-    install -m 0755 "${BOARD_DIR}/scripts/fv04-fan-key-toggle-dual.py" "${TARGET_ROOT}/usr/local/sbin/fv04-fan-key-toggle"
+    install -m 0755 "${BOARD_DIR}/scripts/fv04-fan-key-toggle-dual.py" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-fan-key-toggle"
+    ln -snf qcom-fv-fan-key-toggle "${TARGET_ROOT}/usr/local/sbin/fv04-fan-key-toggle"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-grd-setup.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-grd-setup.sh"
 
-    for unit in fv04-network-loader.service fv04-status-led.service fv04-wifi-regdom.service \
-                fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-usb-ncm-dhcp.service \
-                fv04-fan-key-toggle.service fv04-bt-ready.service fv04-firstboot-ssh.service \
-                fv04-firstboot-grd.service adsprpcd.service cdsprpcd.service; do
+    for unit in fv04-network-loader.service fv04-wifi-regdom.service fv04-bt-ready.service \
+                fv04-firstboot-ssh.service fv04-firstboot-grd.service adsprpcd.service cdsprpcd.service; do
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
     done
 
@@ -593,8 +605,8 @@ fi
 cat > "${TARGET_ROOT}/etc/systemd/system/adbd.service" << EOF
 [Unit]
 Description=Android Debug Bridge Daemon (${ADBD_DESC})
-After=${BOARD}-usb-gadget-setup.service
-Requires=${BOARD}-usb-gadget-setup.service
+After=qcom-fv-usb-gadget-setup.service
+Requires=qcom-fv-usb-gadget-setup.service
 ConditionPathExists=/dev/usb-ffs/adb
 
 [Service]
@@ -705,13 +717,13 @@ chroot "${TARGET_ROOT}" systemctl enable \
     bluetooth.service \
     "${BOARD}-bt-ready.service" \
     "${BOARD}-network-loader.service" \
-    "${BOARD}-status-led.service" \
+    qcom-fv-status-led.service \
     qcom-fv-display-ondemand.service \
-    "${BOARD}-usb-gadget-setup.service" \
+    qcom-fv-usb-gadget-setup.service \
     adbd.service \
-    "${BOARD}-usb-gadget-watch.service" \
-    "${BOARD}-usb-ncm-dhcp.service" \
-    "${BOARD}-fan-key-toggle.service" \
+    qcom-fv-usb-gadget-watch.service \
+    qcom-fv-usb-ncm-dhcp.service \
+    qcom-fv-fan-key-toggle.service \
     adsprpcd.service \
     cdsprpcd.service \
     "${BOARD_ENABLED_UNITS[@]}"

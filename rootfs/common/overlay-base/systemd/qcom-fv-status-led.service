@@ -1,0 +1,16 @@
+[Unit]
+Description=Qualcomm FV Boot Status LED (3x White Breath -> Steady Dim Green brightness=1)
+ConditionKernelVersion=!5.15.*
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/qcom-fv-status-led.sh start
+ExecStop=/usr/local/sbin/qcom-fv-status-led.sh stop
+
+[Install]
+WantedBy=multi-user.target

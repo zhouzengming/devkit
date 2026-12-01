@@ -86,7 +86,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ### 4.2 根分区预置与无损分区表调整要点
 
-1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-fv01`、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-fv01/` 已安装完毕。
+1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-fv01`（及备用 `/boot/Image-7.3.1-fv01.bak`）、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-fv01/` 已安装完毕。
 2. **原地调整末尾空闲分区（不搬移已有数据分区）**：
    - 在 `LUN 1`（`/dev/sdb`）将 `xbl_config_a` 向后利用空闲的 `last_parti` 扩容至 `512 KiB`，以容纳支持 EL2/KVM 的 `xbl_config_kvm.elf`；
    - 在 `LUN 4`（`/dev/sde`）保持前 68 个分区扇区不变，仅从末尾空闲 `last_parti` 切分出 `uefi_a`（`5 MiB`，存放合成签名的 `fip.elf`）、`xbl_ramdump_a`（`2 MiB`）与备用 `uefi_b`（`5 MiB`）；

@@ -109,9 +109,13 @@ case "$MODE" in
 
         echo "Installing shared overlay-base & dual-kernel-safe FV04 board-package units ..."
         # Remove pre-unification duplicate names if upgrading an earlier staging install
-        systemctl disable fv04-display-ondemand.service 2>/dev/null || true
+        systemctl disable fv04-display-ondemand.service fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service 2>/dev/null || true
         rm -f /etc/systemd/system/fv04-display-ondemand.service \
+              /etc/systemd/system/fv04-usb-gadget-setup.service \
+              /etc/systemd/system/fv04-usb-gadget-watch.service \
               /usr/local/sbin/fv04-display-ondemand.sh \
+              /usr/local/sbin/fv04-usb-gadget-setup.sh \
+              /usr/local/sbin/fv04-usb-gadget-watch.sh \
               /etc/udev/rules.d/90-fv04-display-ondemand.rules \
               /etc/udev/rules.d/99-z-fv04-udc-nowants.rules \
               /etc/modprobe.d/fv04-tc956x.conf \
@@ -124,8 +128,8 @@ case "$MODE" in
 
         install -m 0755 "$OVERLAY/scripts/qcom-fv-display-ondemand.sh" /usr/local/sbin/qcom-fv-display-ondemand.sh
         install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
-        install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/fv04-usb-gadget-setup.sh
-        install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/fv04-usb-gadget-watch.sh
+        install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/qcom-fv-usb-gadget-setup.sh
+        install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/qcom-fv-usb-gadget-watch.sh
         install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
@@ -171,8 +175,10 @@ case "$MODE" in
         install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
         install -m 0644 "$OVERLAY/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
 
-        install -m 0644 "$OVERLAY/systemd/qcom-fv-display-ondemand.service" /etc/systemd/system/qcom-fv-display-ondemand.service
-        for unit in fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service fv04-bt-ready.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
+        for unit in qcom-fv-display-ondemand.service qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service; do
+            install -m 0644 "$OVERLAY/systemd/$unit" "/etc/systemd/system/$unit"
+        done
+        for unit in fv04-bt-ready.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
             install -m 0644 "$BP/systemd/$unit" "/etc/systemd/system/$unit"
         done
         mkdir -p /etc/systemd/system-generators
@@ -218,7 +224,7 @@ case "$MODE" in
         systemctl disable --now cups-browsed.service cups.service cups.socket cups.path 2>/dev/null || true
         sysctl --system >/dev/null 2>&1 || true
         systemd-tmpfiles --create /etc/tmpfiles.d/90-fv04-mm-tune.conf >/dev/null 2>&1 || true
-        systemctl enable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
+        systemctl enable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                          fv04-bt-ready.service qcom-fv-display-ondemand.service \
                          fv04-network-loader.service fv04-wifi-regdom.service \
                          fv04-boot-diag-capture.service fv04-firstboot-grd.service \
@@ -231,7 +237,8 @@ case "$MODE" in
             echo "ERROR: --uninstall requires root (sudo)." >&2
             exit 1
         fi
-        systemctl disable fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
+        systemctl disable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
+                          fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
                           qcom-fv-display-ondemand.service fv04-display-ondemand.service \
                           fv04-network-loader.service fv04-wifi-regdom.service \
                           fv04-boot-diag-capture.service serial-getty@ttyGS0.service 2>/dev/null || true
@@ -257,10 +264,10 @@ case "$MODE" in
               /etc/systemd/system/dsp-mount.service.d \
               /etc/systemd/system/firmware-mount.service.d 2>/dev/null || true
         rm -f /etc/systemd/system/fv04-*.service \
-              /etc/systemd/system/qcom-fv-display-ondemand.service \
+              /etc/systemd/system/qcom-fv-*.service \
               /etc/systemd/system-generators/fv04-mainline-generator \
               /usr/local/sbin/fv04-*.sh \
-              /usr/local/sbin/qcom-fv-display-ondemand.sh \
+              /usr/local/sbin/qcom-fv-*.sh \
               /usr/local/sbin/fv04-wifi-regdom \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \

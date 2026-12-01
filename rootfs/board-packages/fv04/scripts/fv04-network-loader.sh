@@ -92,8 +92,8 @@ for led in /sys/class/leds/qca8k-*:amber:*; do
     echo 1 > "$led/rx" 2>/dev/null || true
 done
 
-# Ensure FV04 status green LED brightness=1 when standalone fv04-status-led.service is not used
-if ! systemctl is-enabled --quiet fv04-status-led.service 2>/dev/null; then
+# Ensure FV04 status green LED brightness=1 when standalone qcom-fv-status-led.service is not used
+if ! systemctl is-enabled --quiet qcom-fv-status-led.service 2>/dev/null; then
     for attempt in $(seq 1 20); do
         [ -w /sys/class/leds/green/brightness ] && break
         sleep 0.1

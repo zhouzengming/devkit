@@ -219,7 +219,7 @@ def safe_reboot(log_path: pathlib.Path, timeout: float = 20.0) -> None:
 
 
 def usb_rebind(log_path: pathlib.Path, username: str, password: str, timeout: float) -> bytes:
-    cmd = """for svc in fv01-usb-gadget-setup.service fv04-usb-gadget-setup.service; do
+    cmd = """for svc in qcom-fv-usb-gadget-setup.service; do
     if systemctl list-unit-files "$svc" >/dev/null 2>&1; then
         systemctl restart "$svc" adbd.service || true
     fi

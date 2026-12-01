@@ -1,0 +1,16 @@
+[Unit]
+Description=Qualcomm FV Type-C USB Gadget UDC Binder & Role-Switch Watcher
+ConditionKernelVersion=!5.15.*
+After=qcom-fv-usb-gadget-setup.service adbd.service NetworkManager.service
+Requires=qcom-fv-usb-gadget-setup.service
+Wants=adbd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/qcom-fv-usb-gadget-watch.sh
+ExecStop=/bin/sh -c 'G=/sys/kernel/config/usb_gadget/g1; [ -w "$G/UDC" ] && printf "\n" > "$G/UDC" 2>/dev/null || true'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

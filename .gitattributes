@@ -1,0 +1,17 @@
+# Enforce LF line endings across all text files on every host OS (Windows / Linux / macOS)
+# so shell scripts, patches, device trees, systemd units, and boot menus never acquire CRLF.
+* text=auto eol=lf
+
+# Binary assets (offline Project Mu ACPI tables)
+*.aml binary
+*.bin binary
+*.dtb binary
+*.dtbo binary
+*.efi binary
+*.elf binary
+*.fw binary
+*.img binary
+*.mbn binary
+*.mdt binary
+*.mem binary
+*.tplg binary

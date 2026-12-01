@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# FV04 Boot Status LED Sequence (aligned with FV01):
+# Qualcomm FV01 / FV04 Boot Status LED Sequence:
 #   1. Breathe white (R+G+B synchronized) 3 complete cycles (~6.7s)
 #   2. Settle at steady dim green (green/brightness = 1, red = 0, blue = 0)
+#   3. Turn off all channels cleanly on shutdown
 set -eu
 
 MODE="${1:-start}"
@@ -16,7 +17,7 @@ fi
 
 modprobe leds_qcom_lpg 2>/dev/null || true
 
-# Wait up to 5s for PM8550B LPG tri-LED sysfs nodes
+# Wait up to 5s for PMIC LPG tri-LED sysfs nodes (PM8350C on FV01, PM8550B on FV04)
 i=0
 while [ "$i" -lt 50 ]; do
     if [ -w /sys/class/leds/red/breath ] && [ -w /sys/class/leds/green/breath ] && [ -w /sys/class/leds/blue/breath ]; then

@@ -9,8 +9,8 @@
 ```text
 uefi/
 ├── u-boot/                        # U-Boot 挂载目录（保留 u-boot/README.md，源码检出至 u-boot/src/）
-├── extlinux/                      # 根分区 /boot/extlinux/extlinux.conf 启动菜单模板
-│   ├── fv01.conf                  # FV01 原生 EL2 (/dev/kvm) 启动菜单模板
+├── extlinux/                      # 根分区 /boot/extlinux/extlinux.conf 启动菜单模板（均含 .bak 回退启动项）
+│   ├── fv01.conf                  # FV01 原生 EL2 (/dev/kvm) 主线内核与 .bak 回退菜单模板
 │   └── fv04.conf                  # FV04 UFS 主线内核与 .bak 回退启动菜单模板
 ├── tfa-optee/                     # FV01 原生 EL2 路线配套的上游 Trusted Firmware-A 与 OP-TEE 补丁
 │   ├── tfa-kodiak-fv01-disable-eud.patch
