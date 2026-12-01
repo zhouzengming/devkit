@@ -13,6 +13,7 @@ tools/
 │   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
 │   └── validate_board_port.py       # 双板通用离线校验设备树保留内存、外设绑定、固件完备性及原厂 DTBO 隔离效果
 ├── bootimg/
+│   ├── build_uboot.sh               # 双板统一开源 U-Boot 2026.10 构建与镜像封装脚本 (--board {fv01,fv04})
 │   ├── pack_legacy_boot.py          # 封装 Android Legacy Boot v0 镜像（支持 FV01 主线 --dtb 与二级引导 --preserve-base-dtbs）
 │   ├── pack_android_boot_v2.py      # 封装 Android Boot v2 镜像（支持 FV04 原厂 ABL 符号隔离模式与开源 U-Boot 模式）
 │   ├── pack_mbn_v7.py               # 封装高通 MBNv7 (Hash Table Segment v7) 64 位 ELF 镜像

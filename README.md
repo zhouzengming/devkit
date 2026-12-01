@@ -103,7 +103,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 4 步：编译开源引导器（可选）
 
-检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash uefi/scripts/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
+检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash tools/bootimg/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
 
 ### 第 5 步：安装板级支持包或构建 Ubuntu 26.04 LTS 根文件系统
 
@@ -119,9 +119,9 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 ├── boards/         # 板级连接与打包参数配置 (fv01.yaml / fv04.yaml)
 ├── kernel/         # 主线 Linux 内核子仓检出位置 (zhouzengming/linux @ qcom-fv/7.3.1)
 ├── firmware/       # 双板对称固件 SHA-256 清单、ABL DTBO 符号隔离表与本地暂存固件树
-├── uefi/           # 开源 U-Boot 子仓检出位置 (zhouzengming/u-boot @ qcom-fv/2026.10)、extlinux 模板与构建脚本
+├── uefi/           # 开源 U-Boot 子仓检出位置 (zhouzengming/u-boot @ qcom-fv/2026.10)、extlinux 模板与 TF-A/OP-TEE 补丁
 ├── rootfs/         # Ubuntu 26.04 根文件系统构建脚本、跨板通用策略层与板级配置包
-├── tools/          # 宿主机全套双板通用工具（分区备份、固件提取、启动镜像封装、定型发布、串口与压测）
+├── tools/          # 宿主机全套双板通用工具（分区备份、固件提取、引导构建与镜像封装、定型发布、串口与压测）
 ├── release/        # 本地已验证定型镜像归档目录（二进制产物忽略不入仓）
 ├── resources/      # 本地只读原厂刷机包、资料与实机分区备份目录（备份内容忽略不入仓）
 └── scratch/        # 本地临时日志、候选测试镜像与过程报告目录（临时内容忽略不入仓）

@@ -31,11 +31,11 @@ uefi/u-boot/
 
 ### 第 2 步：编译双板 U-Boot 镜像
 
-从仓库根目录调用统一构建脚本（产物输出至 `scratch/<board>/images/`）：
+从仓库根目录调用统一构建脚本（[`../../tools/bootimg/build_uboot.sh`](../../tools/bootimg/build_uboot.sh)，产物输出至 `scratch/<board>/images/`）：
 
 ```bash
-bash uefi/scripts/build_uboot.sh --board fv01
-bash uefi/scripts/build_uboot.sh --board fv04
+bash tools/bootimg/build_uboot.sh --board fv01
+bash tools/bootimg/build_uboot.sh --board fv04
 ```
 
 也可进入 `uefi/u-boot/src` 按 Kbuild 配置片段手动编译：

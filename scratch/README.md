@@ -23,5 +23,5 @@ scratch/
 
 ## 2. 使用方法
 
-1. **生成与测试候选镜像**：构建脚本（如 [`../uefi/scripts/build_uboot.sh`](../uefi/scripts/build_uboot.sh)）及镜像打包工具默认将待测镜像输出至 `scratch/<board>/images/`，配合 `fastboot boot` 在内存中加载验证。
+1. **生成与测试候选镜像**：构建脚本（如 [`../tools/bootimg/build_uboot.sh`](../tools/bootimg/build_uboot.sh)）及镜像打包工具默认将待测镜像输出至 `scratch/<board>/images/`，配合 `fastboot boot` 在内存中加载验证。
 2. **捕获串口日志**：运行 [`../tools/target/serial_capture.py`](../tools/target/serial_capture.py) 时将输出路径指定在 `scratch/<board>/logs/` 下（详见 [`../docs/modules/tools.md`](../docs/modules/tools.md)）。

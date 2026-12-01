@@ -1,6 +1,6 @@
 # 开源引导加载器与 UEFI 目录 (`uefi/`)
 
-本目录作为双板共用的 **开源 U-Boot `2026.10` 子仓挂载位置**（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)，分支 `qcom-fv/2026.10`），并集中维护根分区 `/boot/extlinux/extlinux.conf` 启动菜单模板、FV01 原生 EL2 配套 `TF-A` / `OP-TEE` 补丁、统一构建脚本及一份待实机验证的 FV01 Project Mu UEFI 离线草案。
+本目录作为双板共用的 **开源 U-Boot `2026.10` 子仓挂载位置**（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)，分支 `qcom-fv/2026.10`），并集中维护根分区 `/boot/extlinux/extlinux.conf` 启动菜单模板、FV01 原生 EL2 配套 `TF-A` / `OP-TEE` 补丁及一份待实机验证的 FV01 Project Mu UEFI 离线草案。
 
 ---
 
@@ -15,8 +15,6 @@ uefi/
 ├── tfa-optee/                     # FV01 原生 EL2 路线配套的上游 Trusted Firmware-A 与 OP-TEE 补丁
 │   ├── tfa-kodiak-fv01-disable-eud.patch
 │   └── optee-kodiak-lpass-fv01-usb_eud.patch
-├── scripts/
-│   └── build_uboot.sh             # 双板统一构建脚本 (--board {fv01,fv04}，自动输出至 scratch/<board>/images/)
 └── project-mu/                    # 【待实现 / 尚未在 FV01 实机验证】EDK2 Project Mu + ACPI 6.4 离线草案隔离区
     ├── grub.cfg                   # 外部 FAT32 启动盘 GRUB2 菜单模板
     └── Platforms/AidLux/Fv01Pkg/  # 基于 Mu-Silicium (KodiakPkg) 的平台包源码草案
@@ -43,13 +41,15 @@ uefi/
 
 ### 第 2 步：构建双板开源 U-Boot 镜像（Linux / WSL2）
 
+统一构建与镜像封装脚本位于 [`../tools/bootimg/build_uboot.sh`](../tools/bootimg/build_uboot.sh)：
+
 ```bash
 # 构建 FV04 内存链式引导镜像 (.img) 与原生 uefi_a 镜像 (.mbn) -> scratch/fv04/images/
-bash uefi/scripts/build_uboot.sh --board fv04
+bash tools/bootimg/build_uboot.sh --board fv04
 
 # 构建 FV01 原生 EL2 U-Boot 载荷 -> scratch/fv01/images/
 # （若同时设置 TFA_SRC 与 OPTEE_SRC，将一并编译合成 bl2.mbn 与 fip.elf）
-bash uefi/scripts/build_uboot.sh --board fv01
+bash tools/bootimg/build_uboot.sh --board fv01
 ```
 
 也可直接在 `uefi/u-boot/src` 源码树中按与 `kernel/linux` 一致的 Kbuild 配置片段方式编译：

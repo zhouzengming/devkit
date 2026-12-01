@@ -18,6 +18,7 @@ python -m venv .venv
   - `prepare_firehose_recovery.py`：从原厂刷机包提取 Firehose programmer（`prog_firehose_*.elf` / `xbl_s_devprg_*.melf`）并核对 `rawprogram*.xml` 与实机 GPT 扇区几何一致性；
   - `validate_board_port.py`：双板通用（`--board {fv01,fv04}`）离线校验设备树保留内存覆盖、外设绑定、固件完备性及原厂 `dtbo_a` `fdtoverlay` 符号隔离叠加。
 - `tools/bootimg/`：
+  - `build_uboot.sh`：双板统一（`--board {fv01,fv04}`）开源 U-Boot `2026.10` 隔离构建、PIE 头补丁及启动镜像/MBNv7 封装脚本（详细说明见 [`bootloader.md`](bootloader.md)）；
   - `pack_legacy_boot.py`：Android Legacy `v0` 启动镜像封装器（支持主线 `--dtb` 自动隔离原厂 DTBO 符号，以及 `--preserve-base-dtbs` 保留原厂尾部 DTB 封装二级引导器）；
   - `pack_android_boot_v2.py`：Android Boot `v2` 启动镜像封装器（支持未压缩或 `--gzip-kernel` 内核及原厂 ABL DTBO 符号隔离）；
   - `pack_mbn_v7.py`：高通 MBNv7（Hash Table Segment v7）64 位 ELF 容器封装器；

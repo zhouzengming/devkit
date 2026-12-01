@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${BOARD}" != "fv01" && "${BOARD}" != "fv04" ]]; then
-    echo "Usage: bash uefi/scripts/build_uboot.sh --board {fv01|fv04}" >&2
+    echo "Usage: bash tools/bootimg/build_uboot.sh --board {fv01|fv04}" >&2
     exit 1
 fi
 

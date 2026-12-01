@@ -81,7 +81,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 开源 U-Boot 源码统一维护于 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（检出至 `uefi/u-boot/src/`，详见 [`../../uefi/u-boot/README.md`](../../uefi/u-boot/README.md) 与 [`../modules/bootloader.md`](../modules/bootloader.md)），配套 `TF-A` / `OP-TEE` 补丁位于 [`../../uefi/tfa-optee/`](../../uefi/tfa-optee/)，启动菜单模板位于 [`../../uefi/extlinux/fv01.conf`](../../uefi/extlinux/fv01.conf)：
 - `uefi/tfa-optee/tfa-kodiak-fv01-disable-eud.patch`：Trusted Firmware-A `kodiak` 平台适配补丁；
 - `uefi/tfa-optee/optee-kodiak-lpass-fv01-usb_eud.patch`：OP-TEE OS 高通 PAS 远端处理器认证与外设权限补丁；
-- `uefi/u-boot`（`qcom_fv_defconfig` + `fv01.config`）：U-Boot `2026.10` EL2 SMMU、UFS 与 Type-C Fastboot 支持（通过 `bash uefi/scripts/build_uboot.sh --board fv01` 编译）；
+- `uefi/u-boot`（`qcom_fv_defconfig` + `fv01.config`）：U-Boot `2026.10` EL2 SMMU、UFS 与 Type-C Fastboot 支持（通过 `bash tools/bootimg/build_uboot.sh --board fv01` 编译）；
 - `uefi/extlinux/fv01.conf`：放置于板端根分区 `/boot/extlinux/extlinux.conf` 的引导菜单。
 
 ### 4.2 根分区预置与无损分区表调整要点

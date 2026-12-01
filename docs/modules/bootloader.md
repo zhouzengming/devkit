@@ -1,6 +1,6 @@
 # 开源引导加载器与 UEFI 构建指南 (`uefi/`)
 
-仓库 [`../../uefi/`](../../uefi/) 目录采用与 `kernel/` 一致的**单仓多板架构**：两款开发板共用的上游开源 U-Boot `2026.10` 统一维护在独立子仓 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（默认分支 `qcom-fv/2026.10`，基于 `qualcomm-linux/u-boot` `qcom-next-v2026.10-20261115`），并在本目录配套维护 `/boot/extlinux/extlinux.conf` 模板、FV01 `TF-A` / `OP-TEE` 补丁、统一构建脚本以及一份待实机验证的 FV01 Project Mu UEFI 离线草案。
+仓库 [`../../uefi/`](../../uefi/) 目录采用与 `kernel/` 一致的**单仓多板架构**：两款开发板共用的上游开源 U-Boot `2026.10` 统一维护在独立子仓 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（默认分支 `qcom-fv/2026.10`，基于 `qualcomm-linux/u-boot` `qcom-next-v2026.10-20261115`），并在本目录配套维护 `/boot/extlinux/extlinux.conf` 模板、FV01 `TF-A` / `OP-TEE` 补丁以及一份待实机验证的 FV01 Project Mu UEFI 离线草案；双板统一构建与镜像封装脚本位于 [`../../tools/bootimg/build_uboot.sh`](../../tools/bootimg/build_uboot.sh)。
 
 ---
 
@@ -13,7 +13,7 @@
   - 子系统驱动与修复：EL2 SMMU 旁路（`qcom-hyp-smmu.c`）、64 位保留内存映射保护（`dram.c`/`mem_map.c`/`board.c`）、EL1 TrustZone `PAS_ID = 19` QUPv3 固件预载（`qcom_geni.c`）、PM8550B eUSB2 中继驱动（`phy-qcom-eusb2-repeater.c`）与 SM8550 UFS HS-G4 时钟/复位适配。
 - `uefi/extlinux/{fv01,fv04}.conf`：部署于目标根分区 `/boot/extlinux/extlinux.conf` 的启动菜单模板。
 - `uefi/tfa-optee/`：FV01 原生 EL2（`/dev/kvm`）路线配套的上游 Trusted Firmware-A 与 OP-TEE OS 补丁。
-- `uefi/scripts/build_uboot.sh`：双板统一构建脚本（`--board {fv01,fv04}`）。
+- `tools/bootimg/build_uboot.sh`：双板统一构建与镜像封装脚本（`--board {fv01,fv04}`）。
 - `uefi/project-mu/`：**（待实现 / 尚未在 FV01 实机验证）** 基于 `Mu-Silicium` (`KodiakPkg`) 的 Project Mu UEFI 离线草案与外部启动盘 `grub.cfg`（详见 [`../fv01/project-mu-uefi-guide.md`](../fv01/project-mu-uefi-guide.md)）。
 
 ---
@@ -28,7 +28,7 @@
 
 2. **构建 FV04 开源 U-Boot 镜像**：
    ```bash
-   bash uefi/scripts/build_uboot.sh --board fv04
+   bash tools/bootimg/build_uboot.sh --board fv04
    ```
    输出至 `scratch/fv04/images/`：
    - `u-boot-fv04-chainload.img`：Android Boot `v2` 格式，可通过 `fastboot boot scratch/fv04/images/u-boot-fv04-chainload.img` 在内存中零刷写链式验证；
@@ -37,13 +37,13 @@
 3. **构建 FV01 开源 EL2 引导链（`TF-A + OP-TEE + U-Boot`）**：
    - 仅编译 FV01 U-Boot（`BL33`）：
      ```bash
-     bash uefi/scripts/build_uboot.sh --board fv01
+     bash tools/bootimg/build_uboot.sh --board fv01
      ```
    - 连同上游 `qualcomm-linux/trusted-firmware-a`（标签 `qcom-next-2.15-20261117`，打入 `uefi/tfa-optee/tfa-kodiak-fv01-disable-eud.patch`）与 `qualcomm-linux/optee_os`（标签 `qcom-next-4.11-20261116`，打入 `uefi/tfa-optee/optee-kodiak-lpass-fv01-usb_eud.patch`）一键合成 `bl2.mbn`（对应 `tz_a`）与 `fip.elf`（对应 `uefi_a`）：
      ```bash
      TFA_SRC=/var/tmp/devkit-work/trusted-firmware-a \
      OPTEE_SRC=/var/tmp/devkit-work/optee_os \
-     bash uefi/scripts/build_uboot.sh --board fv01
+     bash tools/bootimg/build_uboot.sh --board fv01
      ```
    完整的 FV01 分区原地扩容与回读校验步骤见 [`../fv01/usage-guide.md`](../fv01/usage-guide.md)。
 
