@@ -9,7 +9,7 @@
 - `uefi/u-boot/fv01/`：FV01 (`QCS6490`) 开源 `TF-A + OP-TEE + U-Boot 2026.10`（原生 EL2 `/dev/kvm`）适配补丁、设备树（`dts/qcs6490-fv01.dts`）与配置片段（`configs/uboot-fv01-extra.cfg`）。
 - `uefi/u-boot/fv04/`：FV04 (`QCS8550`) 开源 `U-Boot 2026.10` 移植源码与补丁（设备树 `dts/qcs8550-fv04.dts`、环境变量 `board/fv04.env`、内存链式 `chainload` 与原生 `uefi_a` MBN v7 双 `defconfig`、PM8550B eUSB2 Repeater 驱动、TrustZone `PAS_ID = 19` QUPv3 固件预载及 UFS HS-G4 / USB 时钟补丁）。
 - `uefi/esp-grub/{fv01,fv04}/`：双板 U-Boot `/boot/extlinux/extlinux.conf` 引导菜单模板（及 FV01 待验证的 UEFI `grub.cfg` 模板）。
-- `uefi/scripts/`：FV04 U-Boot 一键构建脚本 `build_fv04_uboot.sh`、EL2 Stub 构建脚本 `build_fv04_el2_stub.sh` 与高通 MBN v7 封装工具 `pack_mbn_v7.py`。
+- `uefi/scripts/`：FV04 U-Boot 一键构建脚本 `build_fv04_uboot.sh` 与 EL2 Stub 构建脚本 `build_fv04_el2_stub.sh`（底层调用通用封装工具 [`../../tools/bootimg/pack_mbn_v7.py`](../../tools/bootimg/pack_mbn_v7.py)）。
 - `uefi/Platforms/AidLux/Fv01Pkg/`：**（待实现 / 尚未在 FV01 实机验证）** 基于 `Mu-Silicium` (`KodiakPkg`) 的 Project Mu UEFI 离线平台包草案（详见 [`../fv01/project-mu-uefi-guide.md`](../fv01/project-mu-uefi-guide.md)）。
 - `uefi/el2-stub/fv04/`：FV04 `hyp_a` (`sw_id = 0x15`) 最小 AArch64 EL2 透传汇编研究代码（仅适用于未启用硬件根证书强制验签的工程样片，量产芯片切勿刷入，见下文第 4 节）。
 
@@ -44,12 +44,12 @@
 
 ## 4. MBN v7 打包与 FV04 `hyp_a` 硬件验签约束
 
-### 4.1 封装 MBN v7 镜像（`pack_mbn_v7.py`）
+### 4.1 封装 MBN v7 镜像（`tools/bootimg/pack_mbn_v7.py`）
 
-在未熔断 OEM Secure Boot 的软件槽位（如 `sw_id = 0x09` `APPSBL/uefi_a`）上，可使用以下脚本将 64 位 ELF 打包为无签名 MBN v7 镜像：
+在未熔断 OEM Secure Boot 的软件槽位（如 `sw_id = 0x09` `APPSBL/uefi_a`）上，可使用通用封装脚本将 64 位 ELF 打包为无签名 MBN v7 镜像：
 
 ```powershell
-.\.venv\Scripts\python.exe uefi\scripts\pack_mbn_v7.py --input build/payload.elf --output build/payload.mbn --sw-id 0x09
+.\.venv\Scripts\python.exe tools\bootimg\pack_mbn_v7.py --input build/payload.elf --output build/payload.mbn --sw-id 0x09
 ```
 
 ### 4.2 FV04 `el2-stub` 使用限制说明

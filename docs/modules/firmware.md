@@ -47,7 +47,10 @@
 
 ## 3. FV01 (`QCS6490`) 固件准备说明
 
-1. **GPU 固件暂存校验**：在运行原厂系统的 FV01 板端执行 [`../../firmware/scripts/stage_fv01_gpu_firmware.py`](../../firmware/scripts/stage_fv01_gpu_firmware.py)，可将 `/lib/firmware` 下的 `a660_sqe.fw`、`a660_gmu.bin` 与 `a660_zap.elf` 提取至暂存目录并校验 ELF 段完整性（参考清单见 `firmware/manifests/fv01-gpu-firmware-staging.json`）。
+1. **GPU 固件提取与校验**：当 FV01 在线时，可在宿主机运行 [`../../firmware/scripts/stage_fv01_gpu_firmware.py`](../../firmware/scripts/stage_fv01_gpu_firmware.py)（支持 `--host <fv01-ip>`、`--adb` 或板端本地 `--source-dir /lib/firmware`），只读提取 `a660_sqe.fw`、`a660_gmu.bin` 与 `a660_zap.elf` 至 `firmware/staging/fv01/` 并校验 ELF32 段完整性（参考清单见 `firmware/manifests/fv01-gpu-firmware-staging.json`）：
+   ```powershell
+   .\.venv\Scripts\python.exe firmware\scripts\stage_fv01_gpu_firmware.py --host <fv01-ip> --user <ssh-user>
+   ```
 2. **DSP / VPU / Wi-Fi / USB3 固件部署**：
    - 将原厂 `/firmware/image`（或官方固件包 `NON-HLOS.bin` / `dspso.bin`）中的 `adsp.mdt+.b*`、`cdsp.mdt+.b*`、`venus.mdt+.b*` 合并为单文件 `.mbn`，放入板端 `/lib/firmware/qcom/qcs6490/`（及 `vpu-2.0/venus.mbn`）；
    - 从上游 `linux-firmware` 安装 `ath11k/WCN6855/hw2.1/`、`qca/`（蓝牙）及 `renesas_usb_fw.mem`；

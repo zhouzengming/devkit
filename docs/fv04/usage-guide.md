@@ -145,7 +145,7 @@ sudo poweroff
 
 ### 5.4 运行 Gunyah 多核 Linux 虚拟机（`/dev/gunyah`）
 
-板端可使用 `tools/target/gunyah-vmm/` 提供的轻量级 VMM 在 `/dev/gunyah` 上启动多核 Secondary Linux 虚拟机（编译与打包参数见 [`../modules/tools.md`](../modules/tools.md)）：
+板端可使用 [`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供的轻量级 VMM 在 `/dev/gunyah` 上启动多核 Secondary Linux 虚拟机（编译与打包参数见 [`../modules/rootfs.md`](../modules/rootfs.md)）：
 
 ```bash
 gunyah-vmm \

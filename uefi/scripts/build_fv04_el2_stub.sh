@@ -28,7 +28,7 @@ make -C "${STUB_SRC}" BUILD_DIR="${BUILD_TMP}" CROSS_COMPILE="${CROSS_COMPILE}" 
 
 echo "[2/3] Packing MBNv7 ELF64 container (sw_id=0x15)..."
 mkdir -p "${OUT_DIR}"
-python3 "${SCRIPT_DIR}/pack_mbn_v7.py" \
+python3 "${DEVKIT_ROOT}/tools/bootimg/pack_mbn_v7.py" \
     --input "${BUILD_TMP}/qcs8550-el2-stub.elf" \
     --output "${OUT_DIR}/qcs8550-el2-stub.mbn" \
     --sw-id 0x15

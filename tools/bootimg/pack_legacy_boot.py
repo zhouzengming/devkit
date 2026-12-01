@@ -347,6 +347,34 @@ def load_arm64_kernel(kernel_path: Path) -> tuple[bytes, bytes, dict[str, Any]]:
     return raw, gz, info
 
 
+def scan_trailing_fdt_sizes(blob: bytes) -> list[int]:
+    """Return contiguous FDT totals from the beginning of *blob*."""
+    sizes: list[int] = []
+    off = 0
+    while off < len(blob):
+        magic = struct.unpack_from(">I", blob, off)[0] if off + 8 <= len(blob) else 0
+        if magic != FDT_MAGIC:
+            raise ValueError(f"non-FDT byte at trailing payload offset {off}")
+        total = struct.unpack_from(">I", blob, off + 4)[0]
+        if total < 40 or off + total > len(blob):
+            raise ValueError(f"invalid FDT total size {total} at offset {off}")
+        sizes.append(total)
+        off += total
+    return sizes
+
+
+def split_base_gzip_and_dtbs(payload: bytes) -> tuple[int, bytes, list[int]]:
+    dec = zlib.decompressobj(31)
+    dec.decompress(payload)
+    dec.flush()
+    if not dec.eof:
+        raise ValueError("base boot kernel payload is not a complete gzip stream")
+    consumed = len(payload) - len(dec.unused_data)
+    trailing = payload[consumed:]
+    sizes = scan_trailing_fdt_sizes(trailing) if trailing else []
+    return consumed, trailing, sizes
+
+
 def pack_v0_bootimg(
     kernel_payload: bytes,
     cmdline: str,
@@ -357,6 +385,7 @@ def pack_v0_bootimg(
     tags_addr: int = 0x80000100,
     os_version: int = 0,
     board_name: str = "",
+    explicit_header_id: bytes | None = None,
 ) -> tuple[bytes, str]:
     cmd_bytes = cmdline.encode("ascii")
     if len(cmd_bytes) > 511:
@@ -371,7 +400,12 @@ def pack_v0_bootimg(
     sha1.update(b"")
     sha1.update(struct.pack("<I", 0))
     digest = sha1.digest()
-    header_id = digest + b"\x00" * (32 - len(digest))
+    if explicit_header_id is not None:
+        if len(explicit_header_id) != 32:
+            raise ValueError("explicit_header_id must be 32 bytes")
+        header_id = explicit_header_id
+    else:
+        header_id = digest + b"\x00" * (32 - len(digest))
 
     header = bytearray(page_size)
     struct.pack_into(
@@ -405,16 +439,31 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--board", default="fv01", help="Board ID matching boards/<board>.yaml")
     ap.add_argument("--board-config", type=Path, help="Explicit path to board YAML")
-    ap.add_argument("--kernel", type=Path, required=True, help="Path to ARM64 Image or Image.gz")
-    ap.add_argument("--dtb", type=Path, required=True, help="Path to canonical compiled .dtb")
+    ap.add_argument("--kernel", type=Path, required=True, help="Path to ARM64 Image, UEFI FD w/ Linux header, or Image.gz")
+    ap.add_argument("--dtb", type=Path, help="Path to canonical compiled .dtb (omit with --preserve-base-dtbs)")
     ap.add_argument("--cmdline", help="Kernel command line string")
     ap.add_argument("--cmdline-file", type=Path, help="File containing kernel command line")
-    ap.add_argument("--base-boot", type=Path, help="Existing v0 boot.img to inherit cmdline/addresses from")
+    ap.add_argument("--base-boot", type=Path, help="Existing v0 boot.img to inherit cmdline/addresses/DTBs from")
+    ap.add_argument(
+        "--preserve-base-dtbs",
+        action="store_true",
+        help="Append the trailing vendor base DTBs from --base-boot instead of a single --dtb (used for Project Mu UEFI)",
+    )
+    ap.add_argument(
+        "--preserve-header-id",
+        action="store_true",
+        help="Preserve the 32-byte header ID from --base-boot instead of recomputing mkbootimg SHA-1",
+    )
     ap.add_argument("--abl-symbol-map", type=Path, help="JSON map for ABL vendor DTBO quarantine")
     ap.add_argument("--no-abl-quarantine", action="store_true", help="Embed unmodified DTB without ABL quarantine")
     ap.add_argument("--output", type=Path, required=True, help="Output boot.img path")
     ap.add_argument("--manifest", type=Path, help="Optional JSON build manifest output path")
     args = ap.parse_args()
+
+    if args.preserve_base_dtbs and not args.base_boot:
+        raise SystemExit("ERROR: --preserve-base-dtbs requires --base-boot")
+    if not args.preserve_base_dtbs and not args.dtb:
+        raise SystemExit("ERROR: must specify --dtb (or --base-boot with --preserve-base-dtbs)")
 
     cfg_path = args.board_config or (REPO_ROOT / "boards" / f"{args.board}.yaml")
     cfg = parse_simple_yaml(cfg_path)
@@ -434,18 +483,26 @@ def main() -> int:
     tags_addr = int(boot_cfg.get("tags_addr", 0x80000100))
     os_version = 0
     cmdline: str | None = args.cmdline
+    base_header_id: bytes | None = None
+    base_trailing_dtbs: bytes = b""
+    base_dtb_sizes: list[int] = []
 
     if args.base_boot:
         bdata = args.base_boot.read_bytes()
         if not bdata.startswith(ANDROID_MAGIC):
             raise SystemExit(f"{args.base_boot} is not an ANDROID! boot image")
-        _, kernel_addr, _, ramdisk_addr, _, second_addr, tags_addr, page_size, hv, os_version = struct.unpack_from(
+        base_ksize, kernel_addr, _, ramdisk_addr, _, second_addr, tags_addr, page_size, hv, os_version = struct.unpack_from(
             "<10I", bdata, 8
         )
         if hv != 0:
             raise SystemExit(f"expected legacy header v0 in {args.base_boot}, got v{hv}")
         if cmdline is None and not args.cmdline_file:
             cmdline = bdata[64:576].split(b"\x00", 1)[0].decode("ascii")
+        if args.preserve_header_id:
+            base_header_id = bdata[576:608]
+        if args.preserve_base_dtbs:
+            old_payload = bdata[page_size : page_size + base_ksize]
+            _, base_trailing_dtbs, base_dtb_sizes = split_base_gzip_and_dtbs(old_payload)
 
     if args.cmdline_file:
         cmdline = args.cmdline_file.read_text(encoding="utf-8").strip()
@@ -467,18 +524,23 @@ def main() -> int:
             f"ERROR: ARM64 image_size {kinfo['image_size_mib']} MiB exceeds limit {max_img_mib} MiB"
         )
 
-    raw_dtb = args.dtb.read_bytes()
     quarantine_stats: dict[str, int] | None = None
-    map_path = args.abl_symbol_map
-    if map_path is None and not args.no_abl_quarantine:
-        default_map = REPO_ROOT / "firmware" / "manifests" / f"{args.board}-abl-dtbo-symbol-map.json"
-        if default_map.exists():
-            map_path = default_map
-
-    if map_path and not args.no_abl_quarantine:
-        embedded_dtb, quarantine_stats = apply_abl_dtbo_quarantine(raw_dtb, map_path)
+    raw_dtb: bytes = b""
+    if args.preserve_base_dtbs:
+        embedded_dtb = base_trailing_dtbs
     else:
-        embedded_dtb = raw_dtb
+        assert args.dtb is not None
+        raw_dtb = args.dtb.read_bytes()
+        map_path = args.abl_symbol_map
+        if map_path is None and not args.no_abl_quarantine:
+            default_map = REPO_ROOT / "firmware" / "manifests" / f"{args.board}-abl-dtbo-symbol-map.json"
+            if default_map.exists():
+                map_path = default_map
+
+        if map_path and not args.no_abl_quarantine:
+            embedded_dtb, quarantine_stats = apply_abl_dtbo_quarantine(raw_dtb, map_path)
+        else:
+            embedded_dtb = raw_dtb
 
     payload = gz_img + embedded_dtb
     boot_bytes, sha1_id = pack_v0_bootimg(
@@ -490,18 +552,20 @@ def main() -> int:
         second_addr=second_addr,
         tags_addr=tags_addr,
         os_version=os_version,
+        explicit_header_id=base_header_id,
     )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(boot_bytes)
 
     xpu_span = xpu_ceil - load_addr
-    manifest = {
+    manifest: dict[str, Any] = {
         "board": args.board,
         "output": str(args.output),
         "output_bytes": len(boot_bytes),
         "output_sha256": hashlib.sha256(boot_bytes).hexdigest(),
         "mkbootimg_sha1_id": sha1_id,
+        "header_id_hex": (base_header_id.hex() if base_header_id else sha1_id),
         "page_size": page_size,
         "cmdline": cmdline,
         "cmdline_bytes": cmdline_len,
@@ -509,9 +573,11 @@ def main() -> int:
         "kernel": kinfo,
         "abl_xpu_window_mib": round(xpu_span / (1024 * 1024), 3),
         "abl_xpu_headroom_mib": round((xpu_span - kinfo["image_size"]) / (1024 * 1024), 3),
-        "canonical_dtb": str(args.dtb),
-        "canonical_dtb_bytes": len(raw_dtb),
-        "canonical_dtb_sha256": hashlib.sha256(raw_dtb).hexdigest(),
+        "canonical_dtb": str(args.dtb) if args.dtb else None,
+        "canonical_dtb_bytes": len(raw_dtb) if args.dtb else None,
+        "canonical_dtb_sha256": hashlib.sha256(raw_dtb).hexdigest() if args.dtb else None,
+        "preserved_base_dtb_count": len(base_dtb_sizes) if args.preserve_base_dtbs else 0,
+        "preserved_base_dtb_bytes": len(base_trailing_dtbs) if args.preserve_base_dtbs else 0,
         "abl_quarantine": quarantine_stats,
     }
     if args.manifest:

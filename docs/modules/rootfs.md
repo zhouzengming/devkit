@@ -10,7 +10,7 @@
   - `overlay-base/`：**双板完全一致的系统运行策略覆盖层**（共 24 项），包括 HDMI/DP 按需启停 GNOME 桌面服务（`qcom-fv-display-ondemand`）、`adbd` 交互式 `bash` 与 `adb reboot bootloader` 增强垫片（`qcom-fv-adbd-shell.c`）、单线重启脚本（`reboot_to_bootloader_clean`）、SD 卡安全弹出包装脚本、同源底板 TC956x+QCA8337 驱动参数、NetworkManager `swp*`/`usb0` 托管与断网遥测禁用策略、Adreno GPU 桌面/OpenCL 环境变量与 `drirc`、VPU 解码节点固定规则（`61-qcom-vpu-dec.rules`）、GNOME 电源按键与自动休眠禁用 `dconf`、APT 自动更新与内核包锁定策略（`nokernel.pref`）以及通用 `sysctl` 参数。
   - `image-builder/`：Ubuntu 26.04 ARM64 `chroot` 自动化装机脚本（`provision_fv01_ubuntu2604_chroot.sh`、`provision_fv04_ubuntu2604_chroot.sh`）、离线 OEM 脱敏清理脚本（`oem_prepare_rootfs.py`）及无损试用 `initramfs` 构建脚本（`build_fv04_loop_trial_initramfs.sh`）。
   - `chromium-qcom-fv/`：适配 FV01 `qcom-venus`（原生 V4L2 Stateful）与 FV04 `qcom-iris`（VA-API 零拷贝）的双板自适应 `ungoogled-chromium` 补丁脚本（`apply_qcom_fv_chromium_patches.py`）。
-  - `userspace-src/`：公开 `fastrpc-public` 补丁、双板自适应 GNOME `Resources` 硬件监控补丁（`qcom-fv-resources-arm64.patch`）及旧版系统原生 Mesa/FastRPC 编译脚本（`build-fv04-mainline-userspace.sh`、`mesa-build/`）。
+  - `userspace-src/`：公开 `fastrpc-public` 补丁、Gunyah 轻量级用户态虚拟机监视器源码（`gunyah-vmm/`）、双板自适应 GNOME `Resources` 硬件监控补丁（`qcom-fv-resources-arm64.patch`）及旧版系统原生 Mesa/FastRPC 编译脚本（`build-fv04-mainline-userspace.sh`、`mesa-build/`）。
 - `rootfs/board-packages/`（**仅存放与具体 SoC / 板型强绑定的差异化运行配置**）：
   - `fv01/`（QCS6490 专属）：40-Pin 动态设备树叠加层管理器（`fv01-dtoverlay`）、EUD/CoreSight 调试控制工具（`fv01-eud`）、Type-C NCM+ADB 双功能 ConfigFS 守护、Renesas USB3 固件服务、单键风扇切换、Kryo 670 `lscpu` 拓扑显示、QAIRT Hexagon `v68` DSP 路径、WCD9385 耳机+DMIC ALSA UCM2 与 `qcom-venus` 模块加载策略。
   - `fv04/`（QCS8550 专属）：原厂 `5.15` 与主线双内核共存兼容安装器（`install-fv04-mainline-support.sh`、`fv04-mainline-generator` 及 `systemd/dropins/`）、Type-C NCM+ADB+ACM 三合一 ConfigFS 守护、开机白灯呼吸转绿灯 `brightness=1` 服务、音量双键 `25 kHz` PWM 风扇切换、WCN7850 国家码与蓝牙就绪服务、GNOME Remote Desktop 首次启动配置、Chrome/`qcom-iris` 零拷贝 VA-API 参数、QAIRT Hexagon `v73` DSP 路径、HDMI+DP+WCD9385 AudioReach UCM2 及 MGLRU 内存调优。
@@ -88,4 +88,18 @@ python3 rootfs/common/chromium-qcom-fv/apply_qcom_fv_chromium_patches.py <chromi
 cd <chromium-src-dir>
 sudo apt-get update && sudo apt-get build-dep -y .
 DEB_BUILD_OPTIONS="parallel=6 nocheck terse" dpkg-buildpackage -B -uc -us
+```
+
+### 4.3 编译与运行 Gunyah 轻量级虚拟机监视器（`gunyah-vmm/`）
+
+[`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供面向 FV04 (`QCS8550`) `/dev/gunyah` 接口的最小用户态 VMM 与 `PIL_ELF` 元数据生成脚本（在 `provision_fv04_ubuntu2604_chroot.sh` 中已自动编译安装至 `/usr/local/bin/gunyah-vmm`）：
+- `gunyah_vmm.c`：实现内存借出（`MEM_LEND`）、`QCOM_PIL_ELF` 认证、多核 vCPU 线程与共享内存无锁控制台（`earlycon=ghshm -> ttyGH0`）；
+- `gunyah_pack_vm.py`：生成兼容只读 `SHMBridge` 认证的 `.mdt` 元数据；
+- `guest_vm.dts.in`：适配 QCS8550 `0x40000` GICv4 Redistributor 步长的双核客户机设备树模板。
+
+若需在板端手动重新编译并运行：
+
+```bash
+gcc -O2 -Wall -Wextra -pthread rootfs/common/userspace-src/gunyah-vmm/gunyah_vmm.c -o /usr/local/bin/gunyah-vmm
+sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /usr/local/bin/gunyah-pack-vm
 ```

@@ -17,7 +17,7 @@
    - 预设固件装载基址为 `FD_BASE = 0x9FD00000`（`2 MiB`），并对 `no-map` 受保护区间（`HYP`、`PIL Reserved`、`TZ Removed`、`Guest VM` 等）配置 `HobOnlyNoCacheSetting`，后续实机调试时需重点核验是否存在未覆盖的 Stage-2 保护页。
 2. **HDMI 与串口双端控制台设计**：
    - **HDMI 输出（`1920×1080`）**：计划复用一阶段 XBL `DisplayDxe` 初始化的 `LT9611` 连续扫描帧缓冲（`0xE1000000`，`36 MiB`），由开源 `SimpleFbDxe` 注册 `EFI_GRAPHICS_OUTPUT_PROTOCOL`（GOP）与 ACPI `BGRT`。
-   - **打包约束**：封装 Legacy `v0` 镜像时需使用 [`../../tools/bootimg/pack_legacy_boot_preserve_fv01_dtbs.py`](../../tools/bootimg/pack_legacy_boot_preserve_fv01_dtbs.py) 保留原厂 `boot_a` 尾部的 base DTB（内含 `/reserved-memory/splash_region` 节点），避免原厂 `abl_a` 跳转前关闭显示电源域。
+   - **打包约束**：封装 Legacy `v0` 镜像时需使用 [`../../tools/bootimg/pack_legacy_boot.py`](../../tools/bootimg/pack_legacy_boot.py) 传入 `--base-boot <boot_a.bin> --preserve-base-dtbs --preserve-header-id`，保留原厂 `boot_a` 尾部的 base DTB（内含 `/reserved-memory/splash_region` 节点），避免原厂 `abl_a` 跳转前关闭显示电源域。
    - **调试串口（`0x00994000`）**：由 `Fv01GeniSerialPortLib` 配合 `SerialDxe` + `TerminalDxe` 驱动，实机首次启动需通过串口确认 FIFO 收发与热键响应。
 3. **原厂 DXE 模块筛选方案（用于 `full` / `full-acpi` 模式）**：
    - 计划从本机同源 `V02.07` `xbl_a` 提取 `UFSDxe`、`SdccDxe`、`UsbPwrCtrlDxe`、`UsbConfigDxe`、`XhciPciEmulationDxe`、`XhciDxe`、`PmicDxeLa` 等存储与 USB 驱动（`AcpiTableDxe` 排在 `UsbConfigDxe` 之前以满足 `DEPEX` 依赖）。
@@ -33,7 +33,7 @@
 
 1. 在隔离的 Linux / WSL2 目录中拉取 [`Mu-Silicium`](https://github.com/Project-Silicium/Mu-Silicium) 仓库并配置 `aarch64` Clang/GCC 交叉工具链与 Python 虚拟环境；
 2. 将 [`../../uefi/Platforms/AidLux/Fv01Pkg/`](../../uefi/Platforms/AidLux/Fv01Pkg/) 软链接或复制到 `Mu-Silicium/Platforms/AidLux/Fv01Pkg/`（若构建 `-m 1` / `-m 2` 模式，需从本机 `xbl_a` 提取并按上节规则筛选 `.efi` 模块放入 `Binaries/fv01/`）；
-3. 构建三种模式并通过 [`../../tools/bootimg/pack_legacy_boot_preserve_fv01_dtbs.py`](../../tools/bootimg/pack_legacy_boot_preserve_fv01_dtbs.py) 封装为 Legacy `v0` 候选镜像输出至 `scratch/fv01/images/`：
+3. 构建三种模式并通过 [`../../tools/bootimg/pack_legacy_boot.py`](../../tools/bootimg/pack_legacy_boot.py)（传入 `--base-boot resources/fv01/recovery/device-backup/boot_a.bin --preserve-base-dtbs --preserve-header-id`）封装为 Legacy `v0` 候选镜像输出至 `scratch/fv01/images/`：
    - `uefi-fv01-minimal.img`（`-m 0`）：纯开源最小镜像（不含原厂闭源 DXE），用于实机首轮验证串口、HDMI 帧缓冲与内置 UEFI Shell；
    - `uefi-fv01-full.img`（`-m 1`）：加入 UFS / USB / microSD 驱动，默认传递设备树（DTB）；
    - `uefi-fv01-full-acpi.img`（`-m 2`）：加入存储与 USB 驱动，默认发布 ACPI 6.4 表。

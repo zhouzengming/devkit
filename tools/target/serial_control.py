@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Control the COM6 console through capture_com6.py's atomic request file.
+# SPDX-License-Identifier: GPL-2.0-only
+"""Control a board UART console through serial_capture.py's atomic request file.
 
-The capture process owns COM6. This helper only queues requests and reads the
-append-only binlog, so it can run while kernel/userspace output is active.
+The capture process owns the serial port. This helper only queues requests and
+reads the append-only binlog, so it can run while kernel/userspace output is active.
 """
 
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import pathlib
@@ -19,6 +19,8 @@ import time
 import uuid
 
 ANSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+SHELL_PROMPT_RE = rb"@[A-Za-z0-9_.-]+:[^\r\n]*[$#]"
+LOGIN_PROMPT_RE = rb"(?:[A-Za-z0-9_.-]+\s+)?login:"
 
 
 def read_from(path: pathlib.Path, offset: int) -> tuple[bytes, int]:
@@ -63,18 +65,25 @@ def send_text(log_path: pathlib.Path, text: str, label: str, sensitive: bool = F
     enqueue(log_path, {"action": "text", "label": label, "text": text, "sensitive": sensitive})
 
 
-def send_sysrq(log_path: pathlib.Path, key: str, break_seconds: float = 0.30,
-               gap_seconds: float = 0.25) -> None:
+def send_sysrq(
+    log_path: pathlib.Path, key: str, break_seconds: float = 0.30, gap_seconds: float = 0.25
+) -> None:
     if len(key) != 1 or not key.isascii():
         raise ValueError("SysRq key must be one ASCII character")
-    enqueue(log_path, {
-        "action": "sysrq", "key": key, "break_seconds": break_seconds,
-        "gap_seconds": gap_seconds,
-    })
+    enqueue(
+        log_path,
+        {
+            "action": "sysrq",
+            "key": key,
+            "break_seconds": break_seconds,
+            "gap_seconds": gap_seconds,
+        },
+    )
 
 
-def wait_regex(log_path: pathlib.Path, pattern: bytes, timeout: float,
-               start: int | None = None) -> tuple[bytes, int]:
+def wait_regex(
+    log_path: pathlib.Path, pattern: bytes, timeout: float, start: int | None = None
+) -> tuple[bytes, int]:
     offset = start
     if offset is None:
         with log_path.open("rb") as stream:
@@ -92,44 +101,54 @@ def wait_regex(log_path: pathlib.Path, pattern: bytes, timeout: float,
     raise TimeoutError(f"timed out waiting for {pattern!r}; tail={bytes(data[-2000:])!r}")
 
 
-def get_password(explicit_env: str | None) -> str:
+def get_password(explicit_env: str | None, board: str | None = None) -> str:
     if explicit_env:
         value = os.environ.get(explicit_env)
         if value is None:
             raise RuntimeError(f"environment variable {explicit_env} is not set")
         return value
-    value = os.environ.get("FV01_SERIAL_PASSWORD")
-    if value is not None:
-        return value
+    candidates = ["DEVKIT_SERIAL_PASSWORD"]
+    if board:
+        candidates.append(f"{board.upper()}_SERIAL_PASSWORD")
+    candidates.extend(["FV01_SERIAL_PASSWORD", "FV04_SERIAL_PASSWORD"])
+    for env_name in candidates:
+        value = os.environ.get(env_name)
+        if value is not None:
+            return value
     return ""
 
 
-def ensure_login(log_path: pathlib.Path, username: str, password: str,
-                 timeout: float) -> None:
-    shell_re = rb"@qcs6490-odk:[^\r\n]*[$#]"
-    login_re = rb"(?:qcs6490-odk\s*)?login:"
-    # A capture spans reboots, so historical prompts cannot establish that
-    # the current getty is logged in. Inspect only a fresh wake response.
+def ensure_login(log_path: pathlib.Path, username: str, password: str, timeout: float) -> None:
     start = log_path.stat().st_size
     send_text(log_path, "\r", "serial live prompt check")
-    tail, offset = wait_regex(log_path, rb"(?:" + shell_re + rb"|" + login_re + rb")",
-                              timeout, start=start)
-    if re.search(shell_re, tail):
+    tail, offset = wait_regex(
+        log_path, rb"(?:" + SHELL_PROMPT_RE + rb"|" + LOGIN_PROMPT_RE + rb")", timeout, start=start
+    )
+    if re.search(SHELL_PROMPT_RE, tail):
         return
     send_text(log_path, f"{username}\r", "serial login username")
-    login_tail, offset = wait_regex(log_path, rb"(?:Password:|" + shell_re + rb")",
-                                    timeout, start=offset)
-    if re.search(shell_re, login_tail):
+    login_tail, offset = wait_regex(
+        log_path, rb"(?:Password:|" + SHELL_PROMPT_RE + rb")", timeout, start=offset
+    )
+    if re.search(SHELL_PROMPT_RE, login_tail):
         return
     send_text(log_path, f"{password}\r", "serial login password", sensitive=True)
-    result, _ = wait_regex(log_path, rb"(?:@qcs6490-odk:[^\r\n]*[$#]|Login incorrect)",
-                           timeout, start=offset)
+    result, _ = wait_regex(
+        log_path, rb"(?:" + SHELL_PROMPT_RE + rb"|Login incorrect)", timeout, start=offset
+    )
     if b"Login incorrect" in result:
         raise RuntimeError("serial login failed")
 
 
-def command(log_path: pathlib.Path, cmd: str, username: str, password: str | None,
-            timeout: float, do_login: bool, use_sudo: bool = False) -> bytes:
+def command(
+    log_path: pathlib.Path,
+    cmd: str,
+    username: str,
+    password: str | None,
+    timeout: float,
+    do_login: bool,
+    use_sudo: bool = False,
+) -> bytes:
     cmd = cmd.rstrip("\r\n")
     if do_login:
         if password is None:
@@ -140,19 +159,20 @@ def command(log_path: pathlib.Path, cmd: str, username: str, password: str | Non
     token = uuid.uuid4().hex[:8]
     begin = f"__SERIAL_BEGIN_{token}__"
     end = f"__SERIAL_END_{token}__"
-    # Suppress shell echo so the end marker cannot match the command line
-    # itself before the command has actually completed.
     send_text(log_path, "stty -echo\r", "serial command echo off", sensitive=False)
     time.sleep(0.25)
     with log_path.open("rb") as stream:
         stream.seek(0, os.SEEK_END)
         start = stream.tell()
-    # A command can otherwise leave the only recovery console inside less
-    # (for example systemctl cat), preventing every later request from running.
-    inner = ("export SYSTEMD_PAGER=cat PAGER=cat SYSTEMD_COLORS=0; "
-             f"printf '\\n{begin}\\n'; {cmd}; printf '\\n{end}\\n'")
-    script = (("sudo -n sh -c " if not password else "sudo -k -S -p '' sh -c ") + shlex.quote(inner)
-              if use_sudo else inner)
+    inner = (
+        "export SYSTEMD_PAGER=cat PAGER=cat SYSTEMD_COLORS=0; "
+        f"printf '\\n{begin}\\n'; {cmd}; printf '\\n{end}\\n'"
+    )
+    script = (
+        ("sudo -n sh -c " if not password else "sudo -k -S -p '' sh -c ") + shlex.quote(inner)
+        if use_sudo
+        else inner
+    )
     send_text(log_path, script + "\r", f"serial command {token}", sensitive=False)
     if use_sudo and password:
         time.sleep(0.35)
@@ -167,27 +187,28 @@ def command(log_path: pathlib.Path, cmd: str, username: str, password: str | Non
     return clean.encode()
 
 
-def reboot_bootloader(log_path: pathlib.Path, username: str, password: str,
-                      timeout: float, direct_helper: str | None = None) -> None:
+def reboot_bootloader(
+    log_path: pathlib.Path,
+    username: str,
+    password: str,
+    timeout: float,
+    direct_helper: str | None = None,
+) -> None:
     if direct_helper is not None and not direct_helper.startswith("/"):
         raise ValueError("direct helper must be an absolute board path")
     ensure_login(log_path, username, password, timeout)
-    with log_path.open("rb") as stream:
-        stream.seek(0, os.SEEK_END)
-        start = stream.tell()
-    reboot_cmd = (shlex.quote(direct_helper) if direct_helper else
-                  "systemctl reboot bootloader")
+    if direct_helper:
+        q_helper = shlex.quote(direct_helper)
+        reboot_cmd = f"sh -c 'if [ -x {q_helper} ]; then exec {q_helper}; else exec systemctl --no-block --reboot-argument=bootloader reboot; fi'"
+    else:
+        reboot_cmd = "systemctl --no-block --reboot-argument=bootloader reboot"
     sudo_prefix = "sudo -n" if not password else "sudo -k -S -p ''"
-    send_text(log_path, f"{sudo_prefix} {reboot_cmd}\r",
-              "serial reboot bootloader")
+    send_text(log_path, f"{sudo_prefix} {reboot_cmd}\r", "serial reboot bootloader")
     if password:
-        # sudo -S -p '' deliberately emits no textual prompt. Give the shell a
-        # moment to exec sudo, then provide the password on stdin.
         time.sleep(0.35)
         send_text(log_path, f"{password}\r", "serial sudo password", sensitive=True)
-    # The target may reset UART/console before the kernel can flush a reboot
-    # message. The request is successful once sudo's stdin has been supplied.
     time.sleep(1.0)
+
 
 def safe_reboot(log_path: pathlib.Path, timeout: float = 20.0) -> None:
     send_sysrq(log_path, "s")
@@ -197,26 +218,23 @@ def safe_reboot(log_path: pathlib.Path, timeout: float = 20.0) -> None:
     time.sleep(0.5)
 
 
-def usb_rebind(log_path: pathlib.Path, username: str, password: str,
-               timeout: float) -> bytes:
-    cmd = """G=/sys/kernel/config/usb_gadget/g1
-systemctl stop adbd.service diag-router.service || true
-sleep 1
-echo > "$G/UDC" 2>/dev/null || true
-/usr/local/sbin/fv01-configfs-adb-prepare
-systemctl start diag-router.service
+def usb_rebind(log_path: pathlib.Path, username: str, password: str, timeout: float) -> bytes:
+    cmd = """for svc in fv01-usb-gadget-setup.service fv04-usb-gadget-setup.service; do
+    if systemctl list-unit-files "$svc" >/dev/null 2>&1; then
+        systemctl restart "$svc" adbd.service || true
+    fi
+done
 sleep 2
-systemctl start adbd.service
-sleep 3
-printf 'UDC='; cat "$G/UDC"
-printf ' STATE='; cat /sys/class/udc/a600000.usb/state
+printf 'UDC='; cat /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || true
+printf ' STATE='; cat /sys/class/udc/*/state 2>/dev/null || true
 """
     return command(log_path, cmd, username, password, timeout, True, True)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--log", required=True, type=pathlib.Path)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", required=True, type=pathlib.Path, help="Active serial_capture.py binlog path")
+    parser.add_argument("--board", help="Optional board ID (fv01 or fv04) for password env lookup")
     sub = parser.add_subparsers(dest="action", required=True)
 
     p_send = sub.add_parser("send")
@@ -256,8 +274,9 @@ def main(argv: list[str] | None = None) -> int:
     p_reboot.add_argument("--timeout", type=float, default=35.0)
     p_reboot.add_argument(
         "--direct-helper",
-        default="/data/fv01-build/network-v21-20261107/scripts/reboot_to_bootloader_clean",
-        help="Absolute board path to the clean Fastboot transition helper")
+        default="/usr/local/sbin/reboot_to_bootloader_clean",
+        help="Absolute board path to Fastboot transition helper (falls back to systemctl reboot bootloader)",
+    )
 
     args = parser.parse_args(argv)
     if args.action == "send":
@@ -266,22 +285,26 @@ def main(argv: list[str] | None = None) -> int:
         send_sysrq(args.log, args.key, args.break_seconds, args.gap_seconds)
         print(f"queued SysRq {args.key}")
     elif args.action == "login":
-        ensure_login(args.log, args.username, get_password(args.password_env), args.timeout)
+        ensure_login(args.log, args.username, get_password(args.password_env, args.board), args.timeout)
         print("serial shell ready")
     elif args.action == "safe-reboot":
         safe_reboot(args.log, args.timeout)
         print("sync and SysRq reboot requested")
     elif args.action == "usb-rebind":
-        output = usb_rebind(args.log, args.username, get_password(args.password_env), args.timeout)
+        output = usb_rebind(args.log, args.username, get_password(args.password_env, args.board), args.timeout)
         sys.stdout.buffer.write(output + b"\n")
     elif args.action == "reboot-bootloader":
-        reboot_bootloader(args.log, args.username, get_password(args.password_env),
-                          args.timeout, args.direct_helper)
+        reboot_bootloader(
+            args.log,
+            args.username,
+            get_password(args.password_env, args.board),
+            args.timeout,
+            args.direct_helper,
+        )
         print("bootloader reboot requested")
     elif args.action == "command":
-        password = get_password(args.password_env) if (args.login or args.sudo) else None
-        output = command(args.log, args.command, args.username, password,
-                         args.timeout, args.login, args.sudo)
+        password = get_password(args.password_env, args.board) if (args.login or args.sudo) else None
+        output = command(args.log, args.command, args.username, password, args.timeout, args.login, args.sudo)
         sys.stdout.buffer.write(output + b"\n")
     return 0
 

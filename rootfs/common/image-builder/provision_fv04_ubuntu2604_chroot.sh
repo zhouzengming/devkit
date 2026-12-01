@@ -244,11 +244,16 @@ ldconfig
 rm -rf "$TARGET_ROOT/tmp/fastrpc-build"
 
 if [ -d "$STAGE_DIR/gunyah-vmm" ]; then
+    GUNYAH_VMM_DIR="$STAGE_DIR/gunyah-vmm"
+else
+    GUNYAH_VMM_DIR="$USERSPACE_SRC_DIR/gunyah-vmm"
+fi
+if [ -d "$GUNYAH_VMM_DIR" ]; then
     mkdir -p "$TARGET_ROOT/tmp/gunyah-build" "$TARGET_ROOT/opt/fv04-mainline/gunyah-vm"
-    cp -a "$STAGE_DIR/gunyah-vmm/." "$TARGET_ROOT/tmp/gunyah-build/"
+    cp -a "$GUNYAH_VMM_DIR/." "$TARGET_ROOT/tmp/gunyah-build/"
     chroot "$TARGET_ROOT" gcc -O2 -Wall -Wextra -pthread -o /usr/local/bin/gunyah-vmm /tmp/gunyah-build/gunyah_vmm.c
-    install -m 0755 "$STAGE_DIR/gunyah-vmm/gunyah_pack_vm.py" "$TARGET_ROOT/usr/local/bin/gunyah-pack-vm"
-    install -m 0644 "$STAGE_DIR/gunyah-vmm/guest_vm.dts.in" "$TARGET_ROOT/opt/fv04-mainline/gunyah-vm/guest_vm.dts.in"
+    install -m 0755 "$GUNYAH_VMM_DIR/gunyah_pack_vm.py" "$TARGET_ROOT/usr/local/bin/gunyah-pack-vm"
+    install -m 0644 "$GUNYAH_VMM_DIR/guest_vm.dts.in" "$TARGET_ROOT/opt/fv04-mainline/gunyah-vm/guest_vm.dts.in"
     rm -rf "$TARGET_ROOT/tmp/gunyah-build"
 fi
 if [ -d /opt/fv04-mainline/gunyah-vm ]; then

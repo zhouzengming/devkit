@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Transfer small diagnostic sources over the existing COM6 shell, with SHA256."""
+# SPDX-License-Identifier: GPL-2.0-only
+"""Transfer small diagnostic files over an active serial_capture.py UART shell with SHA-256 verification."""
+
+from __future__ import annotations
 
 import argparse
 import base64
@@ -11,29 +14,41 @@ import time
 from serial_control import command, ensure_login, get_password
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--log', required=True, type=Path)
-    parser.add_argument('source', type=Path)
-    parser.add_argument('destination')
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", required=True, type=Path, help="Active serial_capture.py binlog path")
+    parser.add_argument("--board", help="Optional board ID (fv01 or fv04) for password env lookup")
+    parser.add_argument("--username", default="ubuntu", help="Target login username (default: ubuntu)")
+    parser.add_argument("--password-env", help="Environment variable holding serial login password")
+    parser.add_argument("source", type=Path, help="Local source file")
+    parser.add_argument("destination", help="Remote destination file path on board")
     args = parser.parse_args()
-    password = get_password(None)
-    ensure_login(args.log, 'ubuntu', password, 35)
-    payload = base64.b64encode(args.source.read_bytes()).decode()
-    temporary = shlex.quote(args.destination + '.b64')
+
+    password = get_password(args.password_env, args.board)
+    ensure_login(args.log, args.username, password, 35)
+    raw = args.source.read_bytes()
+    payload = base64.b64encode(raw).decode("ascii")
+    temporary = shlex.quote(args.destination + ".b64")
     for offset in range(0, len(payload), 512):
-        redirect = '>' if offset == 0 else '>>'
-        cmd = f"printf '%s' {shlex.quote(payload[offset:offset + 512])} {redirect} {temporary}"
-        command(args.log, cmd, 'ubuntu', None, 25, False)
+        redirect = ">" if offset == 0 else ">>"
+        cmd = f"printf '%s' {shlex.quote(payload[offset : offset + 512])} {redirect} {temporary}"
+        command(args.log, cmd, args.username, None, 25, False)
         time.sleep(0.08)
     destination = shlex.quote(args.destination)
-    result = command(args.log, f'base64 -d {temporary} > {destination}; sha256sum {destination}',
-                     'ubuntu', None, 25, False).decode()
-    expected = hashlib.sha256(args.source.read_bytes()).hexdigest()
+    result = command(
+        args.log,
+        f"base64 -d {temporary} > {destination} && rm -f {temporary} && sha256sum {destination}",
+        args.username,
+        None,
+        25,
+        False,
+    ).decode("utf-8", errors="replace")
+    expected = hashlib.sha256(raw).hexdigest()
     if expected not in result:
-        raise SystemExit(f'Transfer checksum mismatch: {result}')
-    print(f'UPLOAD_OK {args.destination} sha256={expected}')
+        raise SystemExit(f"Transfer checksum mismatch: {result}")
+    print(f"UPLOAD_OK {args.destination} sha256={expected}")
+    return 0
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    raise SystemExit(main())
