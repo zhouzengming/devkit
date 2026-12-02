@@ -49,7 +49,7 @@ PBL (Boot ROM)
 
 若希望保留原厂 `uefi_a`、`abl_a`、`boot_a` 与 Ubuntu 22.04 根分区不变，仅通过内存加载测试主线 Linux 内核：
 
-1. **编译主线内核、设备树与模块**（详见 [`../modules/kernel.md`](../modules/kernel.md)）：
+1. **编译主线内核、设备树与模块**（详见 [`../modules/kernel.md`](../modules/kernel.md)；若在刚刷入的公版 `A8550BF1-Ubuntu-2025112013` 原厂系统上首次使用 `apt` 安装编译依赖，请先执行一次 `sudo dpkg --configure -a` 处理出厂镜像残留触发器）：
    ```bash
    cd kernel/linux
    make ARCH=arm64 O=out/fv04 qcom_fv_defconfig fv04.config
@@ -63,14 +63,13 @@ PBL (Boot ROM)
    ```
    所有新增服务均带内核版本判断，重启回原厂 `5.15` 内核时自动跳过，互不干扰。
 3. **封装带原厂 DTBO 符号隔离的 Android Boot `v2` 镜像并临时启动**：
-   原厂 `abl_a` 会在启动时强制将 `dtbo_a` 叠加到 `boot.img` 的设备树上；默认不加 `--no-abl-quarantine` 时，打包脚本会自动将冲突符号隔离至禁用占位节点：
+   原厂 `abl_a` 会在启动时强制将 `dtbo_a` 叠加到 `boot.img` 的设备树上；默认不加 `--no-abl-quarantine` 时，打包脚本会自动读取 [`../../boards/fv04.yaml`](../../boards/fv04.yaml) 的完整内核参数（含 `scsi_mod.scan=sync` 固定 UFS `LUN 0 -> /dev/sda` 顺序），将全部四套原厂固件包的 `1,970` 个冲突符号隔离至禁用占位节点，同时保留 `/reserved-memory/*` 预留区激活状态并禁用无板载外设的空闲 40-pin 总线（兼容公版 `2025112013` 中旧版 `2025-07-25` `devcfg.mbn` 的 QUPv3 权限表）：
    ```powershell
    .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
      --board fv04 `
+     --gzip `
      --kernel kernel/linux/out/fv04/arch/arm64/boot/Image `
      --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
-     --base-boot resources/fv04/recovery/device-backup/boot_a.bin `
-     --cmdline "earlycon=qcom_geni,0x00a9c000 console=ttyMSM0,115200n8 root=/dev/sda4 rootwait rw net.ifnames=0" `
      --output scratch/fv04/images/boot-fv04-abl.img
 
    adb reboot bootloader
@@ -93,9 +92,10 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（详见 [`../modules/tools.md`](../modules/tools.md)）。
-- **进入 9008 模式的冷启动要求**：
-  QCS8550 的原厂签名 Firehose 编程器（`xbl_s_devprg_ns.melf`）要求芯片处于**冷复位（Cold Boot）**状态（若从已加载过 `SHRM` 的运行态系统热复位进 `9008`，编程器初始化 DDR 时会自动触发硬复位退出）。手工进入 `9008` 刷机时，请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
+- **从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（组包时将 `2025-12-12` 及以后的实机备份目录 `resources/fv04/recovery/device-backup-*` 置于 `--firmware-source` 首位，脚本会自动裁切提取签名底层固件并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **进入 9008 模式的两种方式**：
+  - **系统在线免短接切入（推荐）**：当开发板处于原厂 5.15 或主线 `7.3.1-fv04` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
+  - **关机冷态按键切入（系统无法启动时）**：若从已加载过 `SHRM` 的引导阶段（如 U-Boot/UEFI）热复位进 `9008`，原厂签名编程器（`xbl_s_devprg_ns.melf`）初始化 DDR 时会自动硬复位退出；手工救砖时请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
 - **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
   FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
   ```powershell

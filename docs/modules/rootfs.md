@@ -61,6 +61,7 @@ bash tools/rootfs/build_loop_trial_initramfs.sh \
    sudo TARGET_ROOT=/mnt/fv04-ubuntu2604 \
         STAGE_DIR=/tmp/fv04-rootfs-stage \
         ROOT_UUID=<target-ext4-uuid> \
+        QAIRT_SRC=/var/tmp/devkit-work/qairt-sdk.tar \
         DEFAULT_USER=ubuntu \
         DEFAULT_PASS=password \
         bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04
@@ -116,9 +117,9 @@ dpkg-buildpackage -B -uc -us
 
 ### 4.3 编译与运行 Gunyah 轻量级虚拟机监视器（`gunyah-vmm/`）
 
-[`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供面向 FV04 (`QCS8550`) `/dev/gunyah` 接口的最小用户态 VMM 与 `PIL_ELF` 元数据生成脚本（在 `provision_ubuntu2604_chroot.sh --board fv04` 中已自动编译安装至 `/usr/local/bin/gunyah-vmm`）：
+[`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供面向 FV04 (`QCS8550`) `/dev/gunyah` 接口的最小用户态 VMM 与 `PIL_ELF` 元数据生成脚本（在 `provision_ubuntu2604_chroot.sh --board fv04` 中已自动编译安装至 `/usr/local/bin/gunyah-vmm`，并自动合成 `/opt/fv04-mainline/gunyah-vm/{initrd.img,guest_vm.dtb,qtestsign_cert_chain.bin,svm_oemvm.mdt}` 自检载荷）：
 - `gunyah_vmm.c`：实现内存借出（`MEM_LEND`）、`QCOM_PIL_ELF` 认证、多核 vCPU 线程与共享内存无锁控制台（`earlycon=ghshm -> ttyGH0`）；
-- `gunyah_pack_vm.py`：生成兼容只读 `SHMBridge` 认证的 `.mdt` 元数据；
+- `gunyah_pack_vm.py`：内置零私钥公开测试证书链（`--dump-cert-chain`），生成兼容只读 `SHMBridge` 认证的 `.mdt` 元数据；
 - `guest_vm.dts.in`：适配 QCS8550 `0x40000` GICv4 Redistributor 步长的双核客户机设备树模板。
 
 若需在板端手动重新编译并运行：

@@ -10,7 +10,7 @@
 
 - `firmware/manifests/`：
   - `fv01-firmware-staging.json` / `fv04-firmware-staging.json`：对称结构的全量暂存固件 SHA-256 清单；
-  - `fv01-abl-dtbo-symbol-map.json` / `fv04-abl-dtbo-symbol-map.json`：原厂 ABL 引导模式下的下游 DTBO 冲突符号隔离映射表；
+  - `fv01-abl-dtbo-symbol-map.json` / `fv04-abl-dtbo-symbol-map.json`：原厂 ABL 引导模式下的下游 DTBO 冲突符号隔离映射表（其中 `fv04` 已覆盖公版 Ubuntu `2025112013`、预装 `2026052015`、Android `T04_LA` 与 LE `0730` 四套原厂固件包的全部 `1,970` 个符号并集，并内置 `disable_nodes_for_abl` 以兼容早期 `2025-07-25` 版 `devcfg.mbn` 下的内存临时引导）；
   - `9008/{fv01,fv04}/`：供 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 使用的纯文本 6-LUN GPT 规格（`gpt-layout.json`）、UFS 3.1 `provision_ufs31.xml`、校准分区留空保护的 `rawprogram` 模板及修复版 `patch0..5.xml`（不含任何闭源二进制文件）。
 - `firmware/staging/{fv01,fv04}/`：（`.gitignore` 忽略）生成的纯净 `/lib/firmware/` 覆盖目录树。
 - 配套宿主机工具（[`../../tools/firmware/`](../../tools/firmware/)）：

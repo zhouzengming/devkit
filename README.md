@@ -90,13 +90,11 @@ make ARCH=arm64 O=out/fv04 -j$(nproc) Image dtbs modules
   --output scratch/fv01/images/boot-fv01-test.img
 fastboot boot scratch/fv01/images/boot-fv01-test.img
 
-# FV04（Android Boot v2，原厂 ABL 模式；开源 U-Boot 模式追加 --no-abl-quarantine --gzip-kernel）
+# FV04（Android Boot v2，默认读取 boards/fv04.yaml 完整命令行并隔离原厂 ABL DTBO 符号；开源 U-Boot 模式追加 --no-abl-quarantine --gzip-kernel）
 .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
   --board fv04 `
   --kernel kernel/linux/out/fv04/arch/arm64/boot/Image `
   --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
-  --base-boot resources/fv04/recovery/device-backup/boot_a.bin `
-  --cmdline "earlycon=qcom_geni,0x00a9c000 console=ttyMSM0,115200n8 root=/dev/sda4 rootwait rw net.ifnames=0" `
   --output scratch/fv04/images/boot-fv04-test.img
 fastboot boot scratch/fv04/images/boot-fv04-test.img
 ```

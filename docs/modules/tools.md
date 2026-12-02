@@ -96,7 +96,9 @@ python -m venv .venv
 
 ### 3.2 封装 FV04 启动镜像（Android Boot `v2`）
 
-- **面向开源 U-Boot `fastboot boot` 临时引导**（追加 `--no-abl-quarantine --gzip-kernel` 满足 U-Boot 2 MiB 对齐槽位）：
+默认自动读取 [`../../boards/fv04.yaml`](../../boards/fv04.yaml) 的头部地址与完整 `default_cmdline`（含 `scsi_mod.scan=sync`、`pcie_aspm=off pcie_port_pm=off`、`skip_initramfs` 等参数，无需手写截断版 `--cmdline` 或传入原厂 `--base-boot`）：
+
+- **面向开源 U-Boot `fastboot boot` 临时引导或 9008 包 `boot.img`**（追加 `--no-abl-quarantine --gzip-kernel` 满足 U-Boot 2 MiB 对齐槽位）：
   ```powershell
   .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
     --board fv04 `
@@ -104,17 +106,14 @@ python -m venv .venv
     --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
     --no-abl-quarantine `
     --gzip-kernel `
-    --cmdline "earlycon=qcom_geni,0x00a9c000 console=ttyMSM0,115200n8 console=tty0 root=/dev/sda4 rootwait rw net.ifnames=0" `
     --output scratch/fv04/images/boot-fv04-ufs.img
   ```
-- **面向原厂 `abl_a` `fastboot boot` 临时引导**（默认读取 `firmware/manifests/fv04-abl-dtbo-symbol-map.json` 隔离原厂 `dtbo_a` 符号）：
+- **面向原厂 `abl_a` `fastboot boot` 临时引导**（默认读取 `firmware/manifests/fv04-abl-dtbo-symbol-map.json` 隔离四套原厂包的 `1,970` 个 `dtbo_a` 符号）：
   ```powershell
   .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
     --board fv04 `
     --kernel kernel/linux/out/fv04/arch/arm64/boot/Image `
     --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
-    --base-boot resources/fv04/recovery/device-backup/boot_a.bin `
-    --cmdline "earlycon=qcom_geni,0x00a9c000 console=ttyMSM0,115200n8 root=/dev/sda4 rootwait rw net.ifnames=0" `
     --output scratch/fv04/images/boot-fv04-abl.img
   ```
 
@@ -148,14 +147,14 @@ python -m venv .venv
 
 ### 3.5 9008 刷机包组装校验与命令行烧录（`assemble_9008_package.py` / `flash_9008.py`）
 
-结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单，可将脱敏后的 Ubuntu `ext4` 根分区镜像、`release/<board>/` 开源引导器以及本地原厂基线底层固件组装为完整的 6-LUN Firehose 9008 刷机包（所有校准/身份分区自动强制 `filename=""`，并模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32）：
+结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单，可将脱敏后的 Ubuntu `ext4` 根分区镜像、`release/<board>/` 开源引导器以及本地原厂基线底层固件组装为完整的 6-LUN Firehose 9008 刷机包（支持直接从 `resources/<board>/recovery/` 下的 `*_a.bin` 原始分区备份自动按 ELF/FV 头裁切提取签名固件；默认通过 `--coalesce-gap-blocks 256` 将不超过 `1 MiB` 的相邻空闲块间隙全零填充合并，避免产生数千个碎块文件；所有校准/身份分区自动强制 `filename=""`，模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32，并在 FV04 上自动校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表）：
 
 ```powershell
-# 1. 从脱敏 ext4 根分区镜像组装完整 9008 刷机包（自动附带独立可运行的 flash_9008.py 与 SHA256SUMS.txt）
+# 1. 从脱敏 ext4 根分区镜像组装完整 9008 刷机包（FV04 建议将 2025-12-12+ 实机备份目录置于公版 ROM 之前）
 .\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
   --board fv04 `
   --rootfs-img scratch/fv04/images/fv04-ubuntu2604.ext4 `
-  --firmware-source resources/fv04/roms/ubuntu/<vendor-or-baseline-dir> `
+  --firmware-source resources/fv04/recovery/<device-backup-dir> resources/fv04/roms/ubuntu/<vendor-rom-zip-or-dir> `
   --out-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 
 # 2. 对任意已有 9008 刷机包单独运行离线安全、边界与 GPT 补丁仿真审计
