@@ -8,6 +8,7 @@
 
 ```text
 tools/
+├── setup_env.py                     # 一键初始化宿主机 .venv、NTFS 大小写敏感子仓检出及板端原生编译依赖 (--prepare-board)
 ├── audit/
 │   ├── backup_board.py              # 通过 SSH 流式只读备份关键引导分区与全盘主备 GPT（含二次读取 SHA-256 校验）
 │   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
@@ -19,7 +20,7 @@ tools/
 │   ├── pack_mbn_v7.py               # 封装高通 MBNv7 (Hash Table Segment v7) 64 位 ELF 镜像
 │   └── audit_boot_payloads.py       # 静态解析任意 boot.img (v0..v4)、vendor_boot.img 与内嵌 FDT 结构
 ├── firmware/
-│   ├── stage_board_firmware.py      # 双板统一全量私有固件提取与合成工具 (--board {fv01,fv04}，输出至 firmware/staging/)
+│   ├── stage_board_firmware.py      # 双板统一全量私有固件提取与合成工具 (--board {fv01,fv04}，支持 --adb / --host / --from-backup)
 │   └── build_audioreach_tplg.py     # Qualcomm AudioReach 音频拓扑构建工具（扩展合成 SECONDARY_MI2S_RX HDMI 音频后端）
 ├── rootfs/
 │   ├── provision_ubuntu2604_chroot.sh # 双板统一 Ubuntu 26.04 LTS GNOME Wayland chroot 自动化装机脚本 (--board {fv01,fv04})
@@ -27,6 +28,7 @@ tools/
 │   ├── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
 │   └── build_loop_trial_initramfs.sh # 双板通用零刷写 Loop 镜像试跑 initramfs 生成脚本 (--board {fv01,fv04})
 ├── release/
+│   ├── build_9008_bundle.py         # 双板通用一键全链路构建与 6-LUN 9008 刷机包生成脚本 (--board {fv01,fv04})
 │   ├── stage_board_release.py       # 双板通用定型产物归档工具（强制 release/<board>/{kernel,bootloader,packages} 固定结构并生成 SHA256SUMS.txt）
 │   ├── assemble_9008_package.py     # 双板通用 9008 刷机包组装与离线安全/GPT 补丁仿真校验工具 (--board {fv01,fv04})
 │   └── flash_9008.py                # 双板通用 9008 (Sahara + Firehose) 命令行烧录与 UFS Provision 工具 (--board {fv01,fv04})
@@ -42,12 +44,16 @@ tools/
 
 ## 2. 快速使用方法
 
-宿主机侧先初始化根目录 `.venv`（`python -m venv .venv && .\.venv\Scripts\python.exe -m pip install -r requirements.txt`），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
+首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 安装原生编译依赖），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
-# 1. 只读备份开发板引导分区与提取全量板载固件
+# 0. 一键检查或初始化宿主机环境、子仓源码与开发板编译依赖
+python tools/setup_env.py --check-only
+python tools/setup_env.py --prepare-board
+
+# 1. 只读备份开发板引导分区与提取全量板载固件（支持 USB --adb、SSH --host 或离线 --from-backup）
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
-.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 
 # 2. 离线校验编译生成的设备树、固件暂存区与原厂 DTBO 叠加安全性
 .\.venv\Scripts\python.exe tools\audit\validate_board_port.py --board fv01 --dtb scratch/fv01/images/qcs6490-fv01.dtb --run-fdtoverlay
@@ -62,8 +68,10 @@ wsl -e bash tools/bootimg/build_uboot.sh --board fv04
 # (Linux/ARM64): sudo TARGET_ROOT=/mnt/fv04-ubuntu2604 ROOT_UUID=<uuid> bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04
 # (Linux/ARM64): python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board fv04
 
-# 5. 验证通过后归档定型产物至 release/<board>/ 固定目录并自动生成 SHA256SUMS.txt
+# 5. 验证通过后归档定型产物至 release/<board>/，或一键全链路构建并组装 9008 刷机包
 .\.venv\Scripts\python.exe tools\release\stage_board_release.py --board fv04 --from-build
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --dry-run
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04
 
 # 6. 后台捕获串口日志并通过队列执行受控命令
 .\.venv\Scripts\python.exe tools\target\serial_capture.py scratch/fv04/logs/uart.binlog 0 --board fv04 --port COM6 --allow-tx

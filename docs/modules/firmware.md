@@ -14,22 +14,24 @@
   - `9008/{fv01,fv04}/`：供 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 使用的纯文本 6-LUN GPT 规格（`gpt-layout.json`）、UFS 3.1 `provision_ufs31.xml`、校准分区留空保护的 `rawprogram` 模板及修复版 `patch0..5.xml`（不含任何闭源二进制文件）。
 - `firmware/staging/{fv01,fv04}/`：（`.gitignore` 忽略）生成的纯净 `/lib/firmware/` 覆盖目录树。
 - 配套宿主机工具（[`../../tools/firmware/`](../../tools/firmware/)）：
-  - [`stage_board_firmware.py`](../../tools/firmware/stage_board_firmware.py)：双板统一全量固件提取与合成工具（`--board {fv01,fv04}`，支持 `--host` 在线 SSH 流式提取与 `--from-backup` 从 `resources/<board>/recovery/` 离线重建）；
+  - [`stage_board_firmware.py`](../../tools/firmware/stage_board_firmware.py)：双板统一全量固件提取与合成工具（`--board {fv01,fv04}`，支持 `--adb` 单根 USB 线免密提取、`--host` 在线 SSH 流式提取与 `--from-backup` 从 `resources/<board>/recovery/` 离线重建）；
   - [`build_audioreach_tplg.py`](../../tools/firmware/build_audioreach_tplg.py)：Qualcomm AudioReach 音频拓扑构建工具（由 `stage_board_firmware.py --board fv04` 自动调用，也可通过 `--board fv04` 独立运行）。
 
 ---
 
 ## 2. 一键提取生成标准化固件树
 
-### 2.1 从运行原厂系统的开发板在线提取（`--host`）
+### 2.1 从运行原厂或主线系统的开发板在线提取（`--adb` / `--host`）
 
-当开发板连通 SSH 时，脚本通过单条只读 `tar` 管道在内存中拉取原厂固件，不向开发板写入任何文件：
+当开发板通过 USB ADB 或 SSH 在线时，脚本只读提取原厂固件并完成合成（不修改开发板持久化分区）：
 
 ```powershell
-# FV01 (QCS6490) -> 输出至 firmware/staging/fv01/
-.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --host <fv01-ip> --user <ssh-user>
+# 通过单根 USB Type-C 数据线 (ADB) 直接免密提取
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --adb
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 
-# FV04 (QCS8550) -> 输出至 firmware/staging/fv04/（自动合并 board-2.bin 并生成 HDMI AudioReach 拓扑）
+# 或通过 SSH 流式提取：FV01 -> firmware/staging/fv01/；FV04 -> firmware/staging/fv04/
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --host <fv01-ip> --user <ssh-user>
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
 ```
 

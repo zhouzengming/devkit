@@ -2,17 +2,21 @@
 
 仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**分区备份与静态校验工具（`audit/`）、引导器构建与镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
 
-宿主机侧 Python 脚本统一使用仓库根目录虚拟环境执行：
+宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓（附加 `--prepare-board` 可通过 USB ADB 或 SSH 在在线开发板上安装原生 `aarch64` 编译依赖）：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# 只读检查宿主机与开发板环境就绪状态
+python tools/setup_env.py --check-only --prepare-board
+
+# 一键完成 .venv 初始化、子仓源码检出与板端编译包安装
+python tools/setup_env.py --prepare-board
 ```
 
 ---
 
 ## 1. 目录结构
 
+- `tools/setup_env.py`：一键初始化宿主机 `.venv`、Git `LF` 配置、Windows NTFS 大小写敏感子仓检出及在线开发板 `aarch64` 编译环境准备工具（支持 `--check-only` 只读审计）；
 - `tools/audit/`：
   - `backup_board.py`：从运行中的开发板流式只读备份关键引导分区与全盘主备 GPT，自动做前后二次读取 SHA-256 校验；
   - `prepare_firehose_recovery.py`：从原厂刷机包提取 Firehose programmer（`prog_firehose_*.elf` / `xbl_s_devprg_*.melf`）并核对 `rawprogram*.xml` 与实机 GPT 扇区几何一致性；
@@ -24,7 +28,7 @@ python -m venv .venv
   - `pack_mbn_v7.py`：高通 MBNv7（Hash Table Segment v7）64 位 ELF 容器封装器；
   - `audit_boot_payloads.py`：`boot.img`（`v0..v4`）、`vendor_boot.img`、`Image.gz` 与内嵌 FDT 结构静态解析检查工具。
 - `tools/firmware/`（详细说明见 [`firmware.md`](firmware.md)）：
-  - `stage_board_firmware.py`：双板统一（`--board {fv01,fv04}`）全量私有固件只读提取、PIL 合并与 `board-2.bin` 合成工具，支持 `--host` 在线流式提取与 `--from-backup` 离线重建；
+  - `stage_board_firmware.py`：双板统一（`--board {fv01,fv04}`）全量私有固件只读提取、PIL 合并与 `board-2.bin` 合成工具，支持 `--adb`（单根 USB 线免密提取）、`--host`（SSH 流式提取）与 `--from-backup`（本地备份离线重建）；
   - `build_audioreach_tplg.py`：Qualcomm AudioReach 音频拓扑构建工具（扩展注入 `SECONDARY_MI2S_RX` HDMI 音频后端）。
 - `tools/rootfs/`（详细说明见 [`rootfs.md`](rootfs.md)）：
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 LTS GNOME Wayland `chroot` 自动化装机脚本；
@@ -32,6 +36,7 @@ python -m venv .venv
   - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
+  - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，自动通过 USB ADB 或 SSH 在在线开发板上完成固件提取、主线内核与开源 U-Boot 原生编译、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `SEEK_DATA` 稀疏拉取、`release/<board>/` 归档及 6-LUN 9008 刷机包组装校验（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
   - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
   - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发）。
@@ -145,12 +150,26 @@ python -m venv .venv
   --bootloader scratch/fv04/images/u-boot-fv04-uefi.mbn
 ```
 
-### 3.5 9008 刷机包组装校验与命令行烧录（`assemble_9008_package.py` / `flash_9008.py`）
+### 3.5 端到端一键构建与组装 9008 刷机包（`build_9008_bundle.py` / `assemble_9008_package.py` / `flash_9008.py`）
 
-结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单，可将脱敏后的 Ubuntu `ext4` 根分区镜像、`release/<board>/` 开源引导器以及本地原厂基线底层固件组装为完整的 6-LUN Firehose 9008 刷机包（支持直接从 `resources/<board>/recovery/` 下的 `*_a.bin` 原始分区备份自动按 ELF/FV 头裁切提取签名固件；默认通过 `--coalesce-gap-blocks 256` 将不超过 `1 MiB` 的相邻空闲块间隙全零填充合并，避免产生数千个碎块文件；所有校准/身份分区自动强制 `filename=""`，模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32，并在 FV04 上自动校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表）：
+当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端原生编译主线内核与开源 U-Boot → 板端从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 按阶段复用已有产物：
 
 ```powershell
-# 1. 从脱敏 ext4 根分区镜像组装完整 9008 刷机包（FV04 建议将 2025-12-12+ 实机备份目录置于公版 ROM 之前）
+# 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件）
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --dry-run
+
+# 1. 通过 USB ADB 一键从源码完整构建并产出 FV04 9008 刷机包（可选附带本地 QAIRT 与官方 Chrome）
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py `
+  --board fv04 `
+  --qairt-src "C:\Qualcomm\AIStack\QAIRT\2.52.0.261104" `
+  --install-google-chrome `
+  --clean-temp-rootfs
+```
+
+若已单独准备好脱敏 `ext4` 根分区镜像，也可直接调用 `assemble_9008_package.py` 结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单组装 6-LUN Firehose 9008 刷机包（支持直接从 `resources/<board>/recovery/` 下的 `*_a.bin` 原始分区备份自动按 ELF/FV 头裁切提取签名固件；默认通过 `--coalesce-gap-blocks 256` 将不超过 `1 MiB` 的相邻空闲块间隙全零填充合并；所有校准/身份分区自动强制 `filename=""`，模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32，并在 FV04 上自动校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表）：
+
+```powershell
+# 2. 从已有脱敏 ext4 根分区镜像单独组装完整 9008 刷机包（FV04 将 2025-12-12+ 实机备份目录置于公版 ROM 之前）
 .\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
   --board fv04 `
   --rootfs-img scratch/fv04/images/fv04-ubuntu2604.ext4 `

@@ -42,17 +42,24 @@
 
 由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），首次克隆后按以下顺序操作：
 
-### 第 1 步：初始化 Python 环境并检出主线内核源码
+### 第 1 步：一键初始化工作区环境并检出子仓源码
+
+首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可一并安装板端原生 `aarch64` 编译依赖：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
 cd devkit
 
-# 创建宿主机虚拟环境并安装依赖
+# 一键初始化宿主机 .venv 与内核/U-Boot 子仓（仅做只读体检可加 --check-only；板端在线可加 --prepare-board）
+python tools/setup_env.py
+```
+
+若手动分步初始化，对应命令如下：
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 检出主线 Linux 内核（Linux / WSL2 可直接 git clone；Windows NTFS 须先开启空目录大小写敏感）
 New-Item -ItemType Directory -Force kernel\linux | Out-Null
 fsutil.exe file setCaseSensitiveInfo "$PWD\kernel\linux" enable
 git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https://github.com/zhouzengming/linux.git kernel/linux
@@ -103,9 +110,13 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash tools/bootimg/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
 
-### 第 5 步：安装板级支持包或构建 Ubuntu 26.04 LTS 根文件系统
+### 第 5 步：安装板级支持包或一键构建完整 9008 刷机包
 
-按 [根文件系统指南](docs/modules/rootfs.md) 调用 `tools/rootfs/` 下的工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），或使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建完整的 Ubuntu 26.04 LTS GNOME Wayland 根文件系统。
+按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 在线调度开发板完成「固件提取 → 内核与 U-Boot 原生编译 → Ubuntu 26.04 根分区构建脱敏 → 6-LUN 9008 刷机包组装校验」全流程：
+
+```powershell
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04
+```
 
 ---
 

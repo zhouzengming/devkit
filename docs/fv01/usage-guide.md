@@ -128,9 +128,9 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ## 5. 部署 Ubuntu 26.04 LTS 根文件系统与 9008 整包刷写
 
-### 5.1 从零构建根文件系统
+### 5.1 从零构建根文件系统与一键生成 9008 刷机包
 
-可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上一键构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。离线分发前执行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv01` 脱敏清理后，可使用 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv01/`](../../firmware/manifests/9008/fv01/) 组装不覆盖单板校准分区（`persist`/`factory`/`cdt`/`ddr`/`modemst*` 均保持 `filename=""`）的 6-LUN 9008 初始刷机包（详见 [`../modules/tools.md`](../modules/tools.md)）。
+当开发板通过 USB ADB 或 SSH 在线时，可直接调用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv01` 一键自动执行固件提取、主线内核与 U-Boot 原生编译、Ubuntu 26.04 `ext4` 装机脱敏及 6-LUN 9008 刷机包组装校验（支持 `--dry-run` 预检与 `--skip-*` 阶段跳过）；若手动分步操作，可按 [`../modules/rootfs.md`](../modules/rootfs.md) 中的说明，使用 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01` 在挂载的目标分区（UFS `/dev/sda9` 或 M.2 NVMe 分区）上构建集成 GNOME Wayland 桌面、Mesa Freedreno/Turnip、公开 FastRPC、音频 UCM2 与板级 `udev`/`systemd` 服务的 Ubuntu 26.04 LTS 系统。离线分发前执行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv01` 脱敏清理后，使用 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv01/`](../../firmware/manifests/9008/fv01/) 组装不覆盖单板校准分区（`persist`/`factory`/`cdt`/`ddr`/`modemst*` 均保持 `filename=""`）的 6-LUN 9008 初始刷机包（详见 [`../modules/tools.md`](../modules/tools.md)）。
 
 ### 5.2 使用 9008 刷机包全量初始化或恢复系统
 
