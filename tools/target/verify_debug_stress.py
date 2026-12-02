@@ -443,7 +443,10 @@ def run_gunyah_vm_test(board: str) -> tuple[bool, str]:
     if not (os.path.exists("/usr/local/bin/gunyah-vmm") and gh_dir.exists()):
         return False, "gunyah-vmm or /opt/fv04-mainline/gunyah-vm not found"
 
-    guest_candidates = sorted(glob.glob(f"/boot/Image-*-{board}")) + [f"/boot/Image-7.3.1-{board}", "/boot/Image"]
+    guest_candidates = (
+        sorted(glob.glob(f"/boot/Image-*-{board}") + glob.glob(f"/boot/vmlinuz-*-{board}"))
+        + [f"/boot/Image-7.3.1-{board}", f"/boot/vmlinuz-7.3.1-{board}", "/boot/Image"]
+    )
     guest_k = next((p for p in guest_candidates if os.path.exists(p)), f"/boot/Image-7.3.1-{board}")
 
     if os.path.exists("/usr/local/bin/gunyah-pack-vm"):

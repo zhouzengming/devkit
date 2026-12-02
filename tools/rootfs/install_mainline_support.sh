@@ -133,7 +133,8 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
-        install -m 0755 "$BP/scripts/fv04-fan-key-toggle-dual.py" /usr/local/sbin/fv04-fan-key-toggle-dual.py
+        install -m 0755 "$BP/scripts/fv04-fan-key-toggle-dual.py" /usr/local/sbin/qcom-fv-fan-key-toggle
+        ln -snf qcom-fv-fan-key-toggle /usr/local/sbin/fv04-fan-key-toggle-dual.py
         install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
         install -m 0755 "$BP/scripts/fv04-wifi-regdom" /usr/local/sbin/fv04-wifi-regdom
         install -m 0755 "$BP/scripts/fv04-grd-setup.sh" /usr/local/sbin/fv04-grd-setup.sh
@@ -173,9 +174,12 @@ case "$MODE" in
         [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
         mkdir -p /etc/NetworkManager/conf.d
         install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
-        install -m 0644 "$OVERLAY/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
+        # Remove static 90-qcom-fv-unmanaged.conf on dual-kernel rootfs so factory 5.15.* eth0 WAN
+        # stays managed by NetworkManager; fv04-network-loader.sh stages it in /run on mainline (!5.15.*).
+        rm -f /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
 
-        for unit in qcom-fv-display-ondemand.service qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service; do
+        for unit in qcom-fv-display-ondemand.service qcom-fv-usb-gadget-setup.service \
+                    qcom-fv-usb-gadget-watch.service qcom-fv-fan-key-toggle.service; do
             install -m 0644 "$OVERLAY/systemd/$unit" "/etc/systemd/system/$unit"
         done
         for unit in fv04-bt-ready.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service fv04-firstboot-grd.service; do
@@ -225,10 +229,13 @@ case "$MODE" in
         sysctl --system >/dev/null 2>&1 || true
         systemd-tmpfiles --create /etc/tmpfiles.d/90-fv04-mm-tune.conf >/dev/null 2>&1 || true
         systemctl enable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
-                         fv04-bt-ready.service qcom-fv-display-ondemand.service \
-                         fv04-network-loader.service fv04-wifi-regdom.service \
-                         fv04-boot-diag-capture.service fv04-firstboot-grd.service \
-                         gnome-remote-desktop.service serial-getty@ttyGS0.service
+                         qcom-fv-fan-key-toggle.service fv04-bt-ready.service \
+                         qcom-fv-display-ondemand.service fv04-network-loader.service \
+                         fv04-wifi-regdom.service fv04-boot-diag-capture.service \
+                         fv04-firstboot-grd.service serial-getty@ttyGS0.service
+        if [ -f /lib/systemd/system/gnome-remote-desktop.service ] || [ -f /usr/lib/systemd/system/gnome-remote-desktop.service ]; then
+            systemctl enable gnome-remote-desktop.service 2>/dev/null || true
+        fi
         sync
         echo "FV04 mainline rootfs support installed cleanly (factory 5.15 boot unaffected)."
         ;;

@@ -54,6 +54,35 @@ RELEASE_ARTIFACT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+# Fallback raw partition dump filenames inside `resources/<board>/recovery/device-backup-*/`
+PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
+    "fv04": {
+        "xbl_s.melf": ("xbl_a.bin",),
+        "xbl_config.elf": ("xbl_config_a.bin",),
+        "multi_image_qti.mbn": ("multiimgqti_a.bin",),
+        "multi_image.mbn": ("multiimgoem_a.bin",),
+        "aop.mbn": ("aop_a.bin",),
+        "aop_devcfg.mbn": ("aop_config_a.bin",),
+        "tz.mbn": ("tz_a.bin",),
+        "hypvm.mbn": ("hyp_a.bin",),
+        "NON-HLOS.bin": ("modem_a.bin",),
+        "BTFM.bin": ("bluetooth_a.bin",),
+        "abl.elf": ("abl_a.bin",),
+        "dspso.bin": ("dsp_a.bin",),
+        "km41.mbn": ("keymaster_a.bin",),
+        "devcfg.mbn": ("devcfg_a.bin",),
+        "qupv3fw.elf": ("qupfw_a.bin",),
+        "uefi_sec.mbn": ("uefisecapp_a.bin",),
+        "imagefv.elf": ("imagefv_a.bin",),
+        "shrm.elf": ("shrm_a.bin",),
+        "cpucp.elf": ("cpucp_a.bin",),
+        "featenabler.mbn": ("featenabler_a.bin",),
+        "XblRamdump.elf": ("xbl_ramdump_a.bin",),
+        "tools.fv": ("toolsfv.bin",),
+        "storsec.mbn": ("storsec.bin",),
+    },
+}
+
 
 @dataclass(frozen=True)
 class BlockRun:
@@ -174,8 +203,12 @@ def _has_ext4_super(group: int, ro_compat: int, sb_backup_bgs: tuple[int, int]) 
     return False
 
 
-def extract_ext4_allocated_runs(fh: BinaryIO, max_chunk_blocks: int) -> tuple[list[BlockRun], dict[str, int]]:
-    """Parse an unsparse 4 KiB-block ext4 image and return chunked allocated `BlockRun`s."""
+def extract_ext4_allocated_runs(
+    fh: BinaryIO,
+    max_chunk_blocks: int,
+    coalesce_gap_blocks: int = 256,
+) -> tuple[list[BlockRun], list[tuple[int, int]], dict[str, int]]:
+    """Parse an unsparse 4 KiB-block ext4 image and return chunked `BlockRun`s plus raw allocated runs."""
     fh.seek(1024)
     sb = fh.read(1024)
     if len(sb) < 1024:
@@ -331,8 +364,20 @@ def extract_ext4_allocated_runs(fh: BinaryIO, max_chunk_blocks: int) -> tuple[li
             "ensure the rootfs image is cleanly unmounted and passes `e2fsck -fn`."
         )
 
-    chunked: list[BlockRun] = []
+    coalesced_runs: list[tuple[int, int]] = []
+    coalesced_gap_blocks = 0
     for start_blk, length in raw_runs:
+        if coalesced_runs and coalesce_gap_blocks > 0:
+            prev_start, prev_len = coalesced_runs[-1]
+            gap = start_blk - (prev_start + prev_len)
+            if gap <= coalesce_gap_blocks:
+                coalesced_runs[-1] = (prev_start, (start_blk + length) - prev_start)
+                coalesced_gap_blocks += gap
+                continue
+        coalesced_runs.append((start_blk, length))
+
+    chunked: list[BlockRun] = []
+    for start_blk, length in coalesced_runs:
         pos = start_blk
         rem = length
         while rem > 0:
@@ -341,10 +386,12 @@ def extract_ext4_allocated_runs(fh: BinaryIO, max_chunk_blocks: int) -> tuple[li
             pos += take
             rem -= take
 
-    return chunked, {
+    return chunked, raw_runs, {
         "total_blocks": total_blocks,
         "allocated_blocks": counted_allocated,
+        "coalesced_gap_blocks": coalesced_gap_blocks,
         "contiguous_runs": len(raw_runs),
+        "coalesced_runs": len(coalesced_runs),
         "chunks": len(chunked),
     }
 
@@ -433,6 +480,103 @@ def simulate_gpt_patches_and_verify(pkg_dir: Path, layout: dict[str, Any], extra
                 )
 
 
+def verify_fv04_devcfg_qupac(devcfg_path: Path) -> str:
+    """Verify FV04 Gunyah Hyp DevCfg (`/dev/buses/qupac/31`) grants HLOS FIFO access to 40-pin QUPv3 SEs.
+
+    Early public FV04 factory ROMs (e.g. `2025-07-25` signed `A8550BF1-Ubuntu-2025112013.zip` / `LE_0730`)
+    shipped uncustomized KalamaP HDK QUPAC tables where `SE 0x09` (`i2c1`) and `SE 0x0b` (`i2c3`) are unmapped,
+    `SE 0x0a` (`uart2`) is GSI-only (`b_allow_fifo=0`), `SE 0x0e` (`spi6` CAN) belongs to `ADSP`, and `SE 0x12`
+    (`spi10`) loads UART instead of SPI firmware — causing an immediate Gunyah Stage-2 XPU Synchronous External
+    Abort when mainline `qcs8550-fv04.dtb` probes the 40-pin QUPv3 buses.
+    """
+    data = devcfg_path.read_bytes()
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+        raise ValueError(f"Invalid ELF64 devcfg.mbn: {devcfg_path}")
+
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 54)
+    hyp_seg: bytes | None = None
+    hyp_base = 0
+    for i in range(phnum):
+        pt, _, poff, _, pp, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * phentsize)
+        if pt == 1 and pp == 0x801FD000 and pfsz >= 0x200:
+            hyp_seg = data[poff : poff + pfsz]
+            hyp_base = pp
+            break
+    if hyp_seg is None:
+        raise ValueError(f"Could not find Gunyah Hyp DALConfig segment (@ 0x801fd000) in {devcfg_path}")
+
+    p_bin, p_structs, n_sdev, p_sdevs = struct.unpack_from("<QQQQ", hyp_seg, 0x40)
+    pdir = hyp_seg[p_bin - hyp_base :]
+    name_sec = struct.unpack_from("<I", pdir, 4)[0]
+    sdev_off = p_sdevs - hyp_base
+    structs_off = p_structs - hyp_base
+
+    qupac_tables: dict[str, dict[str, int]] = {}
+    target_names = ("/dev/buses/qupac/31", "/dev/buses/qupac/31/02/01/00")
+    for i in range(n_sdev):
+        psz, _, prop_off = struct.unpack_from("<QII", hyp_seg, sdev_off + i * 40)
+        dname = hyp_seg[psz - hyp_base : hyp_seg.index(b"\x00", psz - hyp_base)].decode("ascii", "replace")
+        if dname in target_names:
+            pos = prop_off
+            props: dict[str, int] = {}
+            while pos + 4 <= len(pdir):
+                w0 = struct.unpack_from("<I", pdir, pos)[0]
+                if w0 == 0xFF00FF00:
+                    break
+                ptype = (w0 >> 24) & 0x7F
+                noff = w0 & 0x7FFFFF
+                val = struct.unpack_from("<I", pdir, pos + 4)[0]
+                pos += 8
+                pname = pdir[name_sec + noff : pdir.index(b"\x00", name_sec + noff)].decode("ascii", "replace")
+                if ptype == 0x12:
+                    sptr = struct.unpack_from("<Q", hyp_seg, structs_off + val * 16 + 8)[0]
+                    props[pname] = sptr - hyp_base
+            qupac_tables[dname] = props
+
+    required = {
+        0x08: (3, "i2c0"),
+        0x09: (3, "i2c1"),
+        0x0A: (2, "uart2"),
+        0x0B: (3, "i2c3"),
+        0x0C: (2, "uart4"),
+        0x0E: (1, "spi6"),
+        0x11: (2, "uart9"),
+        0x12: (1, "spi10"),
+    }
+    bad: list[str] = []
+    for tname in target_names:
+        tprops = qupac_tables.get(tname)
+        if not tprops or "qupv3_perms" not in tprops or "qupv3_perms_size" not in tprops:
+            bad.append(f"{tname}=MISSING")
+            continue
+        perms_off = tprops["qupv3_perms"]
+        perms_cnt = struct.unpack_from("<I", hyp_seg, tprops["qupv3_perms_size"])[0]
+        se_map: dict[int, tuple[int, int, int, int]] = {}
+        for j in range(perms_cnt):
+            se, proto, mode, ac, flags = struct.unpack_from("<5I", hyp_seg, perms_off + j * 20)
+            se_map[se] = (proto, mode, ac, flags)
+
+        short_tbl = tname.rsplit("qupac", 1)[-1]
+        for se_id, (exp_proto, bus_label) in required.items():
+            ent = se_map.get(se_id)
+            if ent is None:
+                bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=UNMAPPED")
+                continue
+            proto, _mode, ac, flags = ent
+            if proto != exp_proto or ac != 3 or (flags & 0x1) == 0:
+                bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=(proto={proto},ac={ac},flags=0x{flags:x})")
+
+    if bad:
+        raise ValueError(
+            f"FV04 {devcfg_path.name} contains legacy pre-2025-12 QUPAC permissions ({', '.join(bad)}), "
+            "which triggers a Gunyah Stage-2 XPU Synchronous External Abort when mainline qcs8550-fv04.dtb "
+            "probes 40-pin QUPv3 buses! Pass your board's 2025-12-12+ backup directory "
+            "(e.g. resources/fv04/recovery/device-backup-*) FIRST in --firmware-source before the public ROM."
+        )
+    return "PASS (FV04 /dev/buses/qupac/31 + /31/02/01/00 HLOS FIFO verified for i2c0/i2c1/uart2/i2c3/uart4/spi6/uart9/spi10)"
+
+
 def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
     """Perform full offline safety, boundary, and GPT/patch simulation audit on a 9008 package directory."""
     manifest_dir = REPO_ROOT / "firmware" / "manifests" / "9008" / board
@@ -500,7 +644,7 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
     simulate_gpt_patches_and_verify(pkg_dir, layout, extra_sectors=0)
     simulate_gpt_patches_and_verify(pkg_dir, layout, extra_sectors=1024)
 
-    return {
+    result: dict[str, Any] = {
         "board": board,
         "pkg_dir": str(pkg_dir),
         "programmer": programmer,
@@ -508,6 +652,55 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
         "program_tasks_verified": total_tasks,
         "gpt_patch_simulation": "PASS (6 LUNs nominal + grown +1024 sectors)",
     }
+    if board == "fv04" and (pkg_dir / "devcfg.mbn").is_file():
+        result["fv04_qupac_audit"] = verify_fv04_devcfg_qupac(pkg_dir / "devcfg.mbn")
+    return result
+
+
+def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
+    """Trim trailing zero-padded sectors from a raw UFS partition dump (`*_a.bin`) to its exact payload length."""
+    if target_filename in ("dspso.bin", "shrm.elf"):
+        return data
+
+    # UEFI Firmware Volume (tools.fv)
+    if len(data) >= 0x48 and data[0x28:0x2C] == b"_FVH":
+        fv_len = struct.unpack_from("<Q", data, 0x20)[0]
+        if 0 < fv_len <= len(data):
+            return data[:fv_len]
+
+    # Single or Multi-ELF (.elf / .mbn / .melf)
+    elf_end = 0
+    if data[:4] == b"\x7fELF":
+        pos = 0
+        while pos + 64 <= len(data) and data[pos : pos + 4] == b"\x7fELF":
+            cls = data[pos + 4]
+            if cls == 1:
+                phoff = struct.unpack_from("<I", data, pos + 28)[0]
+                phent, phnum = struct.unpack_from("<HH", data, pos + 42)
+                cur_end = pos + 52
+                for i in range(phnum):
+                    _, off, _, _, fsz, _, _, _ = struct.unpack_from("<8I", data, pos + phoff + i * phent)
+                    cur_end = max(cur_end, pos + off + fsz)
+            else:
+                phoff = struct.unpack_from("<Q", data, pos + 32)[0]
+                phent, phnum = struct.unpack_from("<HH", data, pos + 54)
+                cur_end = pos + 64
+                for i in range(phnum):
+                    _, _, off, _, _, fsz, _, _ = struct.unpack_from("<IIQQQQQQ", data, pos + phoff + i * phent)
+                    cur_end = max(cur_end, pos + off + fsz)
+            elf_end = cur_end
+            pos = cur_end
+
+    if target_filename in ("xbl_s.melf", "imagefv.elf", "BTFM.bin", "NON-HLOS.bin"):
+        zero_sec = b"\x00" * SECTOR_SIZE
+        nz_end = len(data)
+        while nz_end > SECTOR_SIZE and data[nz_end - SECTOR_SIZE : nz_end] == zero_sec:
+            nz_end -= SECTOR_SIZE
+        return data[: max(elf_end, nz_end)]
+
+    if 0 < elf_end <= len(data):
+        return data[:elf_end]
+    return data
 
 
 def resolve_payload_source(
@@ -516,25 +709,30 @@ def resolve_payload_source(
     release_dir: Path,
     firmware_sources: list[Path],
     explicit_overrides: dict[str, Path | None],
-) -> Path:
+) -> tuple[Path, bool]:
     override = explicit_overrides.get(filename)
     if override:
         if not override.is_file():
             raise FileNotFoundError(f"Explicit override for {filename} does not exist: {override}")
-        return override
+        return override, False
 
     for rel_cand in RELEASE_ARTIFACT_CANDIDATES.get(board, {}).get(filename, ()):
         cand = release_dir / rel_cand
         if cand.is_file():
-            return cand
+            return cand, False
 
+    backup_aliases = PARTITION_BACKUP_CANDIDATES.get(board, {}).get(filename, ())
     for src_dir in firmware_sources:
         direct = src_dir / filename
         if direct.is_file():
-            return direct
+            return direct, False
         matches = [p for p in src_dir.rglob(filename) if p.is_file()]
         if matches:
-            return matches[0]
+            return matches[0], False
+        for alias in backup_aliases:
+            bkp_direct = src_dir / alias
+            if bkp_direct.is_file():
+                return bkp_direct, True
 
     raise FileNotFoundError(
         f"Could not locate payload binary {filename!r} in release_dir={release_dir} or --firmware-source={firmware_sources}"
@@ -616,6 +814,12 @@ def main() -> int:
     ap.add_argument("--programmer", type=Path, help="Explicit override path for Firehose programmer (.elf / .melf)")
     ap.add_argument("--boot-img", type=Path, help="Explicit override path for boot.img (FV04)")
     ap.add_argument("--max-chunk-mib", type=int, default=64, help="Maximum size per system_*.ext4 chunk in MiB (default: 64)")
+    ap.add_argument(
+        "--coalesce-gap-blocks",
+        type=int,
+        default=256,
+        help="Merge unallocated 4 KiB gaps <= N blocks (zero-filled) between allocated runs to avoid thousands of tiny chunks (default: 256 = 1 MiB; 0 disables)",
+    )
     ap.add_argument("--no-flasher", action="store_true", help="Do not copy standalone flash_9008.py into the output package")
     args = ap.parse_args()
 
@@ -628,6 +832,8 @@ def main() -> int:
         sys.exit("ERROR: --rootfs-img and --out-dir are required unless running --verify-only <pkg_dir>.")
     if args.max_chunk_mib < 4:
         sys.exit("ERROR: --max-chunk-mib must be >= 4.")
+    if args.coalesce_gap_blocks < 0:
+        sys.exit("ERROR: --coalesce-gap-blocks must be >= 0.")
 
     manifest_dir = REPO_ROOT / "firmware" / "manifests" / "9008" / args.board
     layout = json.loads((manifest_dir / "gpt-layout.json").read_text(encoding="utf-8"))
@@ -674,26 +880,69 @@ def main() -> int:
         "boot.img": args.boot_img.resolve() if args.boot_img else None,
     }
     for fn in needed_binaries:
-        src = resolve_payload_source(fn, args.board, release_dir, fw_sources, overrides)
+        src, needs_trim = resolve_payload_source(fn, args.board, release_dir, fw_sources, overrides)
         dst = out_dir / fn
         if src.resolve() != dst.resolve():
-            shutil.copy2(src, dst)
+            if needs_trim:
+                dst.write_bytes(_trim_partition_backup_bytes(src.read_bytes(), fn))
+            else:
+                shutil.copy2(src, dst)
 
     # 4. Chunk allocated blocks of --rootfs-img and render rawprogram_unsparse0.xml
     max_chunk_blocks = (args.max_chunk_mib * 1024 * 1024) // SECTOR_SIZE
+    zero_buf = b"\x00" * (4 * 1024 * 1024)
+
+    def _write_zeros(dst_fh: BinaryIO, nbytes: int) -> None:
+        rem = nbytes
+        mv = memoryview(zero_buf)
+        while rem > 0:
+            step = min(rem, len(zero_buf))
+            dst_fh.write(mv[:step])
+            rem -= step
+
     with args.rootfs_img.open("rb") as rfh:
-        runs, ext4_stats = extract_ext4_allocated_runs(rfh, max_chunk_blocks=max_chunk_blocks)
+        runs, raw_runs, ext4_stats = extract_ext4_allocated_runs(
+            rfh,
+            max_chunk_blocks=max_chunk_blocks,
+            coalesce_gap_blocks=args.coalesce_gap_blocks,
+        )
+        raw_idx = 0
         for idx, run in enumerate(runs, start=1):
             chunk_path = out_dir / f"system_{idx}.ext4"
-            rfh.seek(run.start_block * SECTOR_SIZE)
-            rem_bytes = run.num_blocks * SECTOR_SIZE
+            c_start = run.start_block
+            c_end = c_start + run.num_blocks
+            while raw_idx < len(raw_runs) and raw_runs[raw_idx][0] + raw_runs[raw_idx][1] <= c_start:
+                raw_idx += 1
             with chunk_path.open("wb") as cfh:
-                while rem_bytes > 0:
-                    buf = rfh.read(min(rem_bytes, 4 * 1024 * 1024))
-                    if not buf:
-                        raise ValueError(f"Unexpected EOF reading {args.rootfs_img} at block {run.start_block}")
-                    cfh.write(buf)
-                    rem_bytes -= len(buf)
+                cursor = c_start
+                scan_idx = raw_idx
+                while scan_idx < len(raw_runs):
+                    r_start, r_len = raw_runs[scan_idx]
+                    if r_start >= c_end:
+                        break
+                    r_end = r_start + r_len
+                    seg_start = max(c_start, r_start)
+                    seg_end = min(c_end, r_end)
+                    if seg_start > cursor:
+                        _write_zeros(cfh, (seg_start - cursor) * SECTOR_SIZE)
+                    rfh.seek(seg_start * SECTOR_SIZE)
+                    rem_bytes = (seg_end - seg_start) * SECTOR_SIZE
+                    while rem_bytes > 0:
+                        buf = rfh.read(min(rem_bytes, 4 * 1024 * 1024))
+                        if not buf:
+                            raise ValueError(f"Unexpected EOF reading {args.rootfs_img} at block {seg_start}")
+                        cfh.write(buf)
+                        rem_bytes -= len(buf)
+                    cursor = seg_end
+                    if r_end <= c_end:
+                        raw_idx = scan_idx + 1
+                    scan_idx += 1
+                if cursor < c_end:
+                    _write_zeros(cfh, (c_end - cursor) * SECTOR_SIZE)
+                if cfh.tell() != run.num_blocks * SECTOR_SIZE:
+                    raise AssertionError(
+                        f"Chunk {chunk_path.name} byte length mismatch ({cfh.tell()} != {run.num_blocks * SECTOR_SIZE})"
+                    )
 
     rp0_xml = render_rawprogram0(manifest_dir / "rawprogram0-template.xml", sys_start, sys_sectors, runs)
     (out_dir / "rawprogram_unsparse0.xml").write_text(rp0_xml, encoding="utf-8", newline="\n")

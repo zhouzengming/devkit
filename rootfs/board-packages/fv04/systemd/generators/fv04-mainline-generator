@@ -29,6 +29,32 @@ do
     ln -sf /dev/null "$EARLY_DIR/$svc"
 done
 
+# On dual-kernel factory Ubuntu 22.04 (/sbin/launch_adbd), /lib/systemd/system/adbd.service
+# has Requires=usb.service (masked above) and writes /sys/class/android_usb + UDC directly.
+# Override it in volatile generator.early so mainline FunctionFS adbd starts cleanly while
+# factory 5.15.* keeps its original /lib/systemd/system/adbd.service untouched.
+if [ -x /sbin/launch_adbd ] && [ -x /sbin/adbd ]; then
+    cat > "$EARLY_DIR/adbd.service" << 'EOF'
+[Unit]
+Description=Mainline FunctionFS adbd Daemon
+After=qcom-fv-usb-gadget-setup.service
+Wants=qcom-fv-usb-gadget-setup.service
+
+[Service]
+Type=simple
+ExecStart=/sbin/adbd
+Restart=always
+RestartSec=2
+KillMode=process
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    mkdir -p "$EARLY_DIR/multi-user.target.wants"
+    ln -sf ../adbd.service "$EARLY_DIR/multi-user.target.wants/adbd.service"
+fi
+
 # On mainline (7.x+), bind cdsprpcd/adsprpcd and QNN/GPT-SoVITS userspace to
 # /opt/fv04-mainline/fastrpc in volatile /run/systemd/generator.early so
 # factory 5.15.x /usr/bin/cdsprpcd and /usr/lib/libcdsprpc.so stay untouched.

@@ -772,8 +772,8 @@ def main() -> int:
     ap.add_argument("--manifest", type=Path, help="Output JSON manifest (default: firmware/manifests/<board>-firmware-staging.json)")
     args = ap.parse_args()
 
-    stage_root = args.out_dir or (REPO_ROOT / "firmware" / "staging" / args.board)
-    manifest_path = args.manifest or (REPO_ROOT / "firmware" / "manifests" / f"{args.board}-firmware-staging.json")
+    stage_root = (args.out_dir.resolve() if args.out_dir else (REPO_ROOT / "firmware" / "staging" / args.board))
+    manifest_path = (args.manifest.resolve() if args.manifest else (REPO_ROOT / "firmware" / "manifests" / f"{args.board}-firmware-staging.json"))
 
     if args.host:
         extraction_mode = "ssh"

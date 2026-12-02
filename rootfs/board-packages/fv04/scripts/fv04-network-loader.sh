@@ -13,6 +13,25 @@ esac
 KREL="$(uname -r)"
 MODDIR="/lib/modules/$KREL"
 
+# Apply mainline DSA conduit/USB Gadget NetworkManager policy transiently in /run
+# so dual-kernel factory 5.15.* (where eth0 is WAN rather than DSA conduit) stays managed.
+if [ ! -f /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf ]; then
+    mkdir -p /run/NetworkManager/conf.d
+    cat > /run/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf << 'EOF'
+[keyfile]
+unmanaged-devices=interface-name:usb0;interface-name:eth0
+
+[device-qcom-fv-dsa]
+match-device=interface-name:swp*
+managed=1
+
+[connectivity]
+enabled=false
+uri=
+interval=0
+EOF
+fi
+
 # Load mainline-only modular consumers & bring up WCN7850 Bluetooth UART (serial0-0)
 if [ -f "$MODDIR/modules.dep" ]; then
     for mod in pwrseq_qcom_wcn qcom_q6v5_pas ath12k ath12k_wifi7 leds_qcom_lpg spidev btqca hci_uart; do

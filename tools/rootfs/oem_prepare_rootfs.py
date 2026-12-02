@@ -165,6 +165,17 @@ def main() -> int:
         for kdir in mod_root.iterdir():
             if kdir.is_dir():
                 os.chmod(kdir, 0o755)
+    # Restore +x on /opt/qairt*/bin/** when QAIRT SDK archives were packed on Windows NTFS (mode 0644)
+    opt_root = root / "opt"
+    if opt_root.is_dir():
+        for qdir in opt_root.glob("qairt*"):
+            if qdir.is_dir() and not qdir.is_symlink() and (qdir / "bin").is_dir():
+                for dirpath, _dirnames, filenames in os.walk(qdir / "bin", followlinks=False):
+                    dp = Path(dirpath)
+                    for fn in filenames:
+                        fp = dp / fn
+                        if fp.is_file() and not fp.is_symlink():
+                            os.chmod(fp, 0o755)
 
     print(f"OEM_PREPARE_ROOTFS_OK ({board})")
     return 0

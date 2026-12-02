@@ -167,7 +167,7 @@ if [[ "${BOARD}" == "fv04" ]]; then
     EXTRA_APT_PKGS=(
         gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
         docker.io apparmor apparmor-utils nftables can-utils wireguard-tools
-        cifs-utils nfs-common cryptsetup
+        cifs-utils nfs-common cryptsetup busybox-static cpio
     )
 fi
 
@@ -310,6 +310,10 @@ else
     if [[ -f /boot/qcs8550-fv04.dtb ]]; then
         cp -af /boot/qcs8550-fv04.dtb "${TARGET_ROOT}/boot/qcs8550-fv04.dtb"
     fi
+    if [[ -d /boot/overlays ]]; then
+        mkdir -p "${TARGET_ROOT}/boot/overlays"
+        cp -af /boot/overlays/. "${TARGET_ROOT}/boot/overlays/"
+    fi
 fi
 
 if [[ -f "${STAGE_DIR}/extlinux/extlinux.conf" ]]; then
@@ -318,29 +322,33 @@ if [[ -f "${STAGE_DIR}/extlinux/extlinux.conf" ]]; then
 elif [[ -f "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" ]]; then
     install -d "${TARGET_ROOT}/boot/extlinux"
     install -m 0644 "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
-    if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
-        sed -i -E "s#root=(/dev/sda[0-9]+|PARTUUID=[^ ]+|UUID=[^ ]+)#root=UUID=${ROOT_UUID}#g" \
+    # Note: without an initramfs, the Linux kernel mounts root= via /dev/sdX or PARTUUID= (never filesystem UUID=).
+    if [[ -n "${ROOT_PARTUUID:-}" ]]; then
+        sed -i -E "s#root=(/dev/[^ ]+|PARTUUID=[^ ]+)#root=PARTUUID=${ROOT_PARTUUID}#g" \
+            "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
+    elif [[ -n "${ROOT_DEV:-}" ]]; then
+        sed -i -E "s#root=(/dev/[^ ]+|PARTUUID=[^ ]+)#root=${ROOT_DEV}#g" \
             "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
     fi
 fi
 
-for fw_item in /lib/firmware/*; do
-    [[ -e "${fw_item}" ]] || continue
-    base="$(basename "${fw_item}")"
-    [[ "${base}" == ".debug" ]] && continue
-    if [[ -L "${fw_item}" ]]; then
-        mkdir -p "${TARGET_ROOT}/lib/firmware/${base}"
-        cp -aL "${fw_item}/." "${TARGET_ROOT}/lib/firmware/${base}/" 2>/dev/null || true
-    elif [[ -d "${fw_item}" ]]; then
-        mkdir -p "${TARGET_ROOT}/lib/firmware/${base}"
-        cp -a "${fw_item}/." "${TARGET_ROOT}/lib/firmware/${base}/"
-    elif [[ ! -e "${TARGET_ROOT}/lib/firmware/${base}" ]]; then
-        cp -a "${fw_item}" "${TARGET_ROOT}/lib/firmware/${base}"
-    fi
-done
-
 if [[ -d "${FIRMWARE_STAGE_DIR}" ]]; then
     cp -af "${FIRMWARE_STAGE_DIR}/." "${TARGET_ROOT}/lib/firmware/"
+else
+    for fw_item in /lib/firmware/*; do
+        [[ -e "${fw_item}" ]] || continue
+        base="$(basename "${fw_item}")"
+        [[ "${base}" == ".debug" ]] && continue
+        if [[ -L "${fw_item}" ]]; then
+            mkdir -p "${TARGET_ROOT}/lib/firmware/${base}"
+            cp -aL "${fw_item}/." "${TARGET_ROOT}/lib/firmware/${base}/" 2>/dev/null || true
+        elif [[ -d "${fw_item}" ]]; then
+            mkdir -p "${TARGET_ROOT}/lib/firmware/${base}"
+            cp -a "${fw_item}/." "${TARGET_ROOT}/lib/firmware/${base}/"
+        elif [[ ! -e "${TARGET_ROOT}/lib/firmware/${base}" ]]; then
+            cp -a "${fw_item}" "${TARGET_ROOT}/lib/firmware/${base}"
+        fi
+    done
 fi
 
 if [[ "${BOARD}" == "fv01" ]]; then
@@ -402,6 +410,50 @@ if [[ "${BOARD}" == "fv04" ]]; then
     fi
     if [[ -d /opt/fv04-mainline/gunyah-vm ]]; then
         cp -af /opt/fv04-mainline/gunyah-vm/. "${TARGET_ROOT}/opt/fv04-mainline/gunyah-vm/"
+    fi
+    if [[ ! -f "${TARGET_ROOT}/opt/fv04-mainline/gunyah-vm/initrd.img" ]]; then
+        chroot "${TARGET_ROOT}" /bin/bash -c '
+set -euo pipefail
+GH_DIR=/opt/fv04-mainline/gunyah-vm
+TMP_INITRD=/tmp/gh-guest-initrd
+rm -rf "${TMP_INITRD}"
+mkdir -p "${TMP_INITRD}/bin" "${TMP_INITRD}/proc" "${TMP_INITRD}/sys" "${TMP_INITRD}/dev"
+cp -f /bin/busybox "${TMP_INITRD}/bin/busybox"
+for app in sh mount uname grep wc poweroff; do
+    ln -snf busybox "${TMP_INITRD}/bin/${app}"
+done
+cat > "${TMP_INITRD}/init" << "INITEOF"
+#!/bin/sh
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sys /sys 2>/dev/null || true
+VCPUS=$(grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 1)
+echo "[gunyah-guest] Linux $(uname -r) online vCPUs=${VCPUS} -> PSCI SYSTEM_OFF"
+exec /bin/poweroff -f
+INITEOF
+chmod 0755 "${TMP_INITRD}/init"
+(cd "${TMP_INITRD}" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9 > "${GH_DIR}/initrd.img")
+rm -rf "${TMP_INITRD}"
+
+INITRD_SZ=$(stat -c "%s" "${GH_DIR}/initrd.img")
+INITRD_END=$(printf "0x%x" $((0x82400000 + INITRD_SZ)))
+sed \
+    -e "s|__INITRD_END__|${INITRD_END}|g" \
+    -e "s|__VENDOR__|qcom,oem|g" \
+    -e "s|__IMAGE_NAME__|qcom,qcom-oem|g" \
+    -e "s|__MEM_SIZE__|0x4000000|g" \
+    "${GH_DIR}/guest_vm.dts.in" > /tmp/guest_vm.dts
+dtc -I dts -O dtb -o "${GH_DIR}/guest_vm.dtb" /tmp/guest_vm.dts 2>/dev/null
+rm -f /tmp/guest_vm.dts
+python3 /usr/local/bin/gunyah-pack-vm --dump-cert-chain "${GH_DIR}/qtestsign_cert_chain.bin"
+if [[ -f /boot/vmlinuz-7.3.1-fv04 ]]; then
+    python3 /usr/local/bin/gunyah-pack-vm \
+        --kernel /boot/vmlinuz-7.3.1-fv04 \
+        --initrd "${GH_DIR}/initrd.img" \
+        --dtb "${GH_DIR}/guest_vm.dtb" \
+        --cert-chain "${GH_DIR}/qtestsign_cert_chain.bin" \
+        --output "${GH_DIR}/svm_oemvm.mdt"
+fi
+'
     fi
 fi
 
@@ -489,6 +541,31 @@ install -m 0644 "${OVERLAY_DIR}/environment.d/60-qcom-fv-gpu.conf" "${TARGET_ROO
 cat > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
 EOF
+if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
+    mkdir -p "${TARGET_ROOT}/opt"
+    if [[ -d "${QAIRT_SRC}" ]]; then
+        qairt_base="$(basename "${QAIRT_SRC}")"
+        [[ "${qairt_base}" == qairt* ]] || qairt_base="qairt-${qairt_base}"
+        rm -rf "${TARGET_ROOT}/opt/${qairt_base}"
+        cp -a "${QAIRT_SRC}" "${TARGET_ROOT}/opt/${qairt_base}"
+        ln -snf "${qairt_base}" "${TARGET_ROOT}/opt/qairt"
+    elif [[ -f "${QAIRT_SRC}" ]]; then
+        tar -xf "${QAIRT_SRC}" -C "${TARGET_ROOT}/opt"
+        for qd in "${TARGET_ROOT}/opt"/qairt-* "${TARGET_ROOT}/opt"/2.*; do
+            if [[ -d "${qd}" && ! -L "${qd}" ]]; then
+                ln -snf "$(basename "${qd}")" "${TARGET_ROOT}/opt/qairt"
+                break
+            fi
+        done
+    fi
+fi
+for qd in "${TARGET_ROOT}/opt"/qairt*; do
+    [[ -d "${qd}" ]] || continue
+    chmod -R a+rX "${qd}"
+    if [[ -d "${qd}/bin" ]]; then
+        find -L "${qd}/bin" -type f -exec chmod 0755 {} +
+    fi
+done
 
 if [[ -f "${OVERLAY_DIR}/gnome/monitors.xml" ]]; then
     install -d -m 0700 "${TARGET_ROOT}/home/${DEFAULT_USER}/.config" "${TARGET_ROOT}/var/lib/gdm3/.config"

@@ -12,9 +12,40 @@ zeroing writes.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import pathlib
 import struct
+import zlib
+
+# Public X.509 DER test certificate chain (qtestsign root/attestation, zero private keys)
+DEFAULT_QTESTSIGN_CERT_CHAIN_Z85 = (
+    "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"
+    "/o8CAI63jwQ="
+)
 
 KERNEL_OFFSET = 0x00000000
 INITRD_OFFSET = 0x02400000
@@ -164,19 +195,29 @@ def build_svm_mdt(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--kernel", type=pathlib.Path, required=True, help="ARM64 Image path")
-    ap.add_argument("--initrd", type=pathlib.Path, required=True, help="Guest initramfs path")
-    ap.add_argument("--dtb", type=pathlib.Path, required=True, help="Compiled Guest DTB path")
-    ap.add_argument("--cert-chain", type=pathlib.Path, required=True, help="OEM/test DER cert chain blob")
+    ap.add_argument("--dump-cert-chain", type=pathlib.Path, help="Write built-in public DER cert chain to path and exit")
+    ap.add_argument("--kernel", type=pathlib.Path, help="ARM64 Image path")
+    ap.add_argument("--initrd", type=pathlib.Path, help="Guest initramfs path")
+    ap.add_argument("--dtb", type=pathlib.Path, help="Compiled Guest DTB path")
+    ap.add_argument("--cert-chain", type=pathlib.Path, help="OEM/test DER cert chain blob (optional)")
     ap.add_argument("--sw-id", type=lambda x: int(x, 0), default=0x4C, help="MBNv7 software_id (default: 0x4c)")
-    ap.add_argument("-o", "--output", type=pathlib.Path, required=True, help="Output .mdt metadata file")
+    ap.add_argument("-o", "--output", type=pathlib.Path, help="Output .mdt metadata file")
     args = ap.parse_args()
 
+    default_cert = zlib.decompress(base64.b64decode(DEFAULT_QTESTSIGN_CERT_CHAIN_Z85))
+    if args.dump_cert_chain:
+        args.dump_cert_chain.parent.mkdir(parents=True, exist_ok=True)
+        args.dump_cert_chain.write_bytes(default_cert)
+        return 0
+    if not (args.kernel and args.initrd and args.dtb and args.output):
+        ap.error("--kernel, --initrd, --dtb, and --output are required unless --dump-cert-chain is used")
+
+    cert_bytes = args.cert_chain.read_bytes() if (args.cert_chain and args.cert_chain.exists()) else default_cert
     mdt = build_svm_mdt(
         args.kernel.read_bytes(),
         args.initrd.read_bytes(),
         args.dtb.read_bytes(),
-        args.cert_chain.read_bytes(),
+        cert_bytes,
         args.sw_id,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
