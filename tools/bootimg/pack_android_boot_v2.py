@@ -258,6 +258,21 @@ def apply_abl_dtbo_quarantine(dtb_bytes: bytes, map_path: Path) -> tuple[bytes, 
                 moved = rm_node.children.pop(old_name)
                 moved.name = new_name
                 rm_node.children[new_name] = moved
+        # Under factory Qualcomm UEFI + ABL (DisplayDxe splash scanout + Hyp VM XPU),
+        # keep all /reserved-memory/* carveouts active so Linux does not reclaim pages
+        # still locked by factory UEFI/Hyp (headless U-Boot uses --no-abl-quarantine).
+        if spec.get("enable_disabled_rmem_for_abl", True):
+            for rm_child in rm_node.children.values():
+                if rm_child.props.get("status", b"").rstrip(b"\x00") == b"disabled":
+                    rm_child.props.pop("status", None)
+
+    # Disable unpopulated 40-pin header QUPv3 SEs that lack HLOS FIFO QUPAC entries
+    # in legacy factory devcfg.mbn revisions (e.g. public 2025-07-25 Ubuntu 2025112013),
+    # preventing Gunyah Stage-2 XPU Synchronous External Aborts during ABL fastboot boot.
+    for dis_path in spec.get("disable_nodes_for_abl", []):
+        dis_node = root.find_path(dis_path)
+        if dis_node is not None:
+            dis_node.props["status"] = b"disabled\x00"
 
     used_phandles: set[int] = set()
     collect_phandles(root, used_phandles)
