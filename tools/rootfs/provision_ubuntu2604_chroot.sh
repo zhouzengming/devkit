@@ -284,33 +284,38 @@ chmod 0600 "${TARGET_ROOT}/etc/netplan/01-network-manager-all.yaml"
 
 echo "[5/8] Populating mainline kernel modules, extlinux menu, and ${BOARD} firmware..."
 mkdir -p "${TARGET_ROOT}/lib/modules" "${TARGET_ROOT}/lib/firmware" "${TARGET_ROOT}/boot"
-if [[ -d "/lib/modules/7.3.1-${BOARD}" ]]; then
+if [[ ! -d "${TARGET_ROOT}/lib/modules/7.3.1-${BOARD}" && -d "/lib/modules/7.3.1-${BOARD}" ]]; then
     cp -a "/lib/modules/7.3.1-${BOARD}" "${TARGET_ROOT}/lib/modules/"
-    chmod 0755 "${TARGET_ROOT}/lib/modules/7.3.1-${BOARD}"
-    chroot "${TARGET_ROOT}" depmod -a "7.3.1-${BOARD}"
 fi
+for kmod_dir in "${TARGET_ROOT}/lib/modules/"*; do
+    [[ -d "${kmod_dir}" ]] || continue
+    chmod 0755 "${kmod_dir}"
+    chroot "${TARGET_ROOT}" depmod -a "$(basename "${kmod_dir}")"
+done
 if [[ "${BOARD}" == "fv01" ]]; then
-    if [[ -f /boot/Image-7.3.1-fv01 ]]; then
+    if [[ ! -f "${TARGET_ROOT}/boot/Image-7.3.1-fv01" && -f /boot/Image-7.3.1-fv01 ]]; then
         cp -af /boot/Image-7.3.1-fv01 "${TARGET_ROOT}/boot/Image-7.3.1-fv01"
     fi
     for dtb_cand in /boot/qcs6490-fv01.dtb /boot/qcs6490-fv01-el2.dtb; do
-        [[ -f "${dtb_cand}" ]] && cp -af "${dtb_cand}" "${TARGET_ROOT}/boot/"
+        [[ ! -f "${TARGET_ROOT}/boot/$(basename "${dtb_cand}")" && -f "${dtb_cand}" ]] && cp -af "${dtb_cand}" "${TARGET_ROOT}/boot/"
     done
-    if [[ -d /boot/overlays ]]; then
+    if [[ -z "$(ls -A "${TARGET_ROOT}/boot/overlays" 2>/dev/null || true)" && -d /boot/overlays ]]; then
         mkdir -p "${TARGET_ROOT}/boot/overlays"
         cp -af /boot/overlays/. "${TARGET_ROOT}/boot/overlays/"
     fi
     mkdir -p "${TARGET_ROOT}/lib/firmware/qcom/fv01" "${TARGET_ROOT}/lib/firmware/qcom/vpu-2.0"
 else
-    if [[ -f /boot/vmlinuz-7.3.1-fv04 ]]; then
-        cp -af /boot/vmlinuz-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
-    elif [[ -f /boot/Image-7.3.1-fv04 ]]; then
-        cp -af /boot/Image-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
+    if [[ ! -f "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04" ]]; then
+        if [[ -f /boot/vmlinuz-7.3.1-fv04 ]]; then
+            cp -af /boot/vmlinuz-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
+        elif [[ -f /boot/Image-7.3.1-fv04 ]]; then
+            cp -af /boot/Image-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
+        fi
     fi
-    if [[ -f /boot/qcs8550-fv04.dtb ]]; then
+    if [[ ! -f "${TARGET_ROOT}/boot/qcs8550-fv04.dtb" && -f /boot/qcs8550-fv04.dtb ]]; then
         cp -af /boot/qcs8550-fv04.dtb "${TARGET_ROOT}/boot/qcs8550-fv04.dtb"
     fi
-    if [[ -d /boot/overlays ]]; then
+    if [[ -z "$(ls -A "${TARGET_ROOT}/boot/overlays" 2>/dev/null || true)" && -d /boot/overlays ]]; then
         mkdir -p "${TARGET_ROOT}/boot/overlays"
         cp -af /boot/overlays/. "${TARGET_ROOT}/boot/overlays/"
     fi
@@ -407,9 +412,6 @@ if [[ "${BOARD}" == "fv04" ]]; then
         install -m 0755 "${GUNYAH_VMM_DIR}/gunyah_pack_vm.py" "${TARGET_ROOT}/usr/local/bin/gunyah-pack-vm"
         install -m 0644 "${GUNYAH_VMM_DIR}/guest_vm.dts.in" "${TARGET_ROOT}/opt/fv04-mainline/gunyah-vm/guest_vm.dts.in"
         rm -rf "${TARGET_ROOT}/tmp/gunyah-build"
-    fi
-    if [[ -d /opt/fv04-mainline/gunyah-vm ]]; then
-        cp -af /opt/fv04-mainline/gunyah-vm/. "${TARGET_ROOT}/opt/fv04-mainline/gunyah-vm/"
     fi
     if [[ ! -f "${TARGET_ROOT}/opt/fv04-mainline/gunyah-vm/initrd.img" ]]; then
         chroot "${TARGET_ROOT}" /bin/bash -c '

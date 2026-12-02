@@ -302,6 +302,17 @@ def build_ath_board2(entries: dict[str, bytes], other_ies: list[tuple[int, bytes
 # ---------------------------------------------------------------------------
 
 
+def _tar_bytes_to_mem_fs(raw_tar: bytes) -> dict[str, bytes]:
+    mem_fs: dict[str, bytes] = {}
+    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as tf:
+        for member in tf.getmembers():
+            if member.isfile():
+                fobj = tf.extractfile(member)
+                if fobj is not None:
+                    mem_fs["/" + member.name.lstrip("./")] = fobj.read()
+    return mem_fs
+
+
 def pull_ssh_tar_to_mem(host: str, user: str, ssh_key: str | None, remote_script: str, timeout: int = 180) -> dict[str, bytes]:
     ssh_cmd = [
         "ssh",
@@ -315,26 +326,75 @@ def pull_ssh_tar_to_mem(host: str, user: str, ssh_key: str | None, remote_script
     if ssh_key:
         ssh_cmd.extend(["-i", ssh_key])
     target = f"{user}@{host}" if user else host
-    ssh_cmd.extend([target, "bash -s"])
+    ssh_cmd.extend([target, f"timeout {timeout}s bash -s"])
 
     proc = subprocess.run(
         ssh_cmd,
         input=remote_script.encode("utf-8"),
         capture_output=True,
-        timeout=timeout,
+        timeout=timeout + 20,
         check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"SSH firmware tar failed: {proc.stderr.decode('utf-8', errors='replace')}")
+    return _tar_bytes_to_mem_fs(proc.stdout)
 
-    mem_fs: dict[str, bytes] = {}
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
-        for member in tf.getmembers():
-            if member.isfile():
-                fobj = tf.extractfile(member)
-                if fobj is not None:
-                    mem_fs["/" + member.name.lstrip("./")] = fobj.read()
-    return mem_fs
+
+def pull_adb_tar_to_mem(adb_serial: str, sudo_pass: str, remote_script: str, timeout: int = 180) -> dict[str, bytes]:
+    import base64
+    import shlex
+    import tempfile
+
+    r_dev = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10, check=True)
+    serials = [
+        ln.split()[0]
+        for ln in r_dev.stdout.splitlines()
+        if len(ln.split()) >= 2 and ln.split()[1] == "device"
+    ]
+    if adb_serial:
+        if adb_serial not in serials:
+            raise RuntimeError(f"ADB device {adb_serial!r} is not online (connected: {serials})")
+        serial = adb_serial
+    elif not serials:
+        raise RuntimeError("No online ADB device detected for --adb firmware extraction.")
+    elif len(serials) > 1:
+        raise RuntimeError(f"Multiple ADB devices attached ({serials}); pass --adb-serial <serial> explicitly.")
+    else:
+        serial = serials[0]
+
+    # Use ADB SYNC (`adb pull`) rather than `adb exec-out` because Debian/Ubuntu adbd allocates a PTY on shell channels.
+    b64 = base64.b64encode(remote_script.encode("utf-8")).decode("ascii")
+    qpass = shlex.quote(sudo_pass)
+    build_tar_cmd = (
+        f"timeout {timeout}s sh -c '"
+        f"printf %s {b64} | base64 -d > /tmp/.dk_fw_stage.sh && chmod 0700 /tmp/.dk_fw_stage.sh && "
+        "rm -f /tmp/.dk_fw_stage.tar; "
+        "if [ \"$(id -u)\" = \"0\" ]; then bash /tmp/.dk_fw_stage.sh > /tmp/.dk_fw_stage.tar; "
+        f"else (sudo -n true 2>/dev/null || printf \"%s\\n\" {qpass} | sudo -S -p \"\" -v >/dev/null 2>&1); "
+        "sudo -n bash /tmp/.dk_fw_stage.sh > /tmp/.dk_fw_stage.tar && sudo -n chmod 0644 /tmp/.dk_fw_stage.tar; fi; "
+        "rm -f /tmp/.dk_fw_stage.sh'"
+    )
+    proc = subprocess.run(["adb", "-s", serial, "shell", build_tar_cmd], capture_output=True, text=True, timeout=timeout + 20, check=False)
+    if proc.returncode != 0:
+        subprocess.run(["adb", "-s", serial, "shell", "rm -f /tmp/.dk_fw_stage.sh /tmp/.dk_fw_stage.tar"], capture_output=True, timeout=10, check=False)
+        raise RuntimeError(f"ADB firmware archive build failed (rc={proc.returncode}): {proc.stdout}\n{proc.stderr}")
+
+    with tempfile.TemporaryDirectory(prefix="dk-adb-fw-") as tmp_dir:
+        local_tar = Path(tmp_dir) / "fw.tar"
+        try:
+            r_pull = subprocess.run(
+                ["adb", "-s", serial, "pull", "/tmp/.dk_fw_stage.tar", str(local_tar)],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            if r_pull.returncode != 0 or not local_tar.is_file():
+                raise RuntimeError(f"`adb pull` failed: {r_pull.stdout}\n{r_pull.stderr}")
+            raw_bytes = local_tar.read_bytes()
+        finally:
+            subprocess.run(["adb", "-s", serial, "shell", "rm -f /tmp/.dk_fw_stage.tar"], capture_output=True, timeout=15, check=False)
+    return _tar_bytes_to_mem_fs(raw_bytes)
 
 
 # ---------------------------------------------------------------------------
@@ -754,7 +814,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--board", required=True, choices=("fv01", "fv04"), help="Target board ID")
     mode = ap.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--host", help="SSH host/IP of live factory board for read-only streaming extraction")
+    mode.add_argument("--host", help="SSH host/IP of live board for read-only streaming extraction")
+    mode.add_argument("--adb", action="store_true", help="Stream read-only from live board over USB ADB (`adb exec-out`)")
     mode.add_argument(
         "--from-backup",
         action="store_true",
@@ -762,6 +823,8 @@ def main() -> int:
     )
     ap.add_argument("--user", default="ubuntu", help="SSH user when using --host (default: ubuntu)")
     ap.add_argument("--ssh-key", help="Optional SSH private key path")
+    ap.add_argument("--adb-serial", default="", help="Explicit ADB serial when using --adb with multiple boards")
+    ap.add_argument("--sudo-pass", default="password", help="Sudo password when --adb connects as non-root (default: password)")
     ap.add_argument("--backup-dir", type=Path, help="Explicit backup directory override for --from-backup")
     ap.add_argument(
         "--rootfs-fw-dir",
@@ -779,6 +842,10 @@ def main() -> int:
         extraction_mode = "ssh"
         script = FV01_REMOTE_TAR_SCRIPT if args.board == "fv01" else FV04_REMOTE_TAR_SCRIPT
         mem_fs = pull_ssh_tar_to_mem(args.host, args.user, args.ssh_key, script)
+    elif args.adb:
+        extraction_mode = "adb"
+        script = FV01_REMOTE_TAR_SCRIPT if args.board == "fv01" else FV04_REMOTE_TAR_SCRIPT
+        mem_fs = pull_adb_tar_to_mem(args.adb_serial, args.sudo_pass, script)
     else:
         extraction_mode = "backup"
         bdir = args.backup_dir or default_backup_dir(args.board)

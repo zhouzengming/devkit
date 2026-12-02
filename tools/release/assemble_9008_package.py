@@ -56,6 +56,31 @@ RELEASE_ARTIFACT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
 
 # Fallback raw partition dump filenames inside `resources/<board>/recovery/device-backup-*/`
 PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
+    "fv01": {
+        "xbl.elf": ("xbl_a.bin",),
+        "xbl_config_kvm.elf": ("xbl_config_a.bin",),
+        "aop.mbn": ("aop_a.bin",),
+        "bl2.mbn": ("tz_a.bin",),
+        "NON-HLOS.bin": ("modem_a.bin",),
+        "BTFM.bin": ("bluetooth_a.bin",),
+        "dspso.bin": ("dsp_a.bin",),
+        "km41.mbn": ("keymaster_a.bin",),
+        "devcfg.mbn": ("devcfg_a.bin",),
+        "qupv3fw.elf": ("qupfw_a.bin",),
+        "uefi_sec.mbn": ("uefisecapp_a.bin",),
+        "imagefv.elf": ("imagefv_a.bin",),
+        "shrm.elf": ("shrm_a.bin",),
+        "multi_image.mbn": ("multiimgoem_a.bin",),
+        "cpucp.elf": ("cpucp_a.bin",),
+        "featenabler.mbn": ("featenabler_a.bin",),
+        "qweslicstore.bin": ("qweslicstore_a.bin",),
+        "apdp.mbn": ("apdp.bin",),
+        "tools.fv": ("toolsfv.bin",),
+        "storsec.mbn": ("storsec.bin",),
+        "rtice.mbn": ("rtice.bin",),
+        "fip.elf": ("uefi_a.bin",),
+        "XblRamdump.elf": ("xbl_ramdump_a.bin",),
+    },
     "fv04": {
         "xbl_s.melf": ("xbl_a.bin",),
         "xbl_config.elf": ("xbl_config_a.bin",),
