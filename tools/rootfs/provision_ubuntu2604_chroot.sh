@@ -199,7 +199,9 @@ if [[ -e "${TARGET_ROOT}/usr/sbin/setcap.distrib" ]]; then
     rm -f "${TARGET_ROOT}/usr/sbin/setcap"
     chroot "${TARGET_ROOT}" dpkg-divert --local --rename --remove /usr/sbin/setcap
 fi
-chroot "${TARGET_ROOT}" apt-get clean
+if [[ "${KEEP_APT_CACHE:-0}" != "1" ]]; then
+    chroot "${TARGET_ROOT}" apt-get clean
+fi
 
 echo "[3/8] Configuring locale, timezone, hostname, /etc/hosts, and /etc/fstab..."
 echo "${BOARD}-ubuntu" > "${TARGET_ROOT}/etc/hostname"

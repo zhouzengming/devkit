@@ -422,11 +422,12 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
     def pull_sparse_file(self, remote_path: str, local_path: Path, *, timeout_s: int = 1800) -> dict[str, int | str]:
         """Stream only allocated SEEK_DATA..SEEK_HOLE extents over an 8-bit-clean channel (SSH pipe or ADB TCP forward)."""
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.unlink(missing_ok=True)
-        with local_path.open("wb"):
+        tmp_local = local_path.with_name(f".{local_path.name}.part")
+        tmp_local.unlink(missing_ok=True)
+        with tmp_local.open("wb"):
             pass
         if os.name == "nt":
-            subprocess.run(["fsutil", "sparse", "setflag", str(local_path), "1"], capture_output=True, timeout=10, check=False)
+            subprocess.run(["fsutil", "sparse", "setflag", str(tmp_local), "1"], capture_output=True, timeout=10, check=False)
 
         stream_body = (
             "def send_sparse(out, p):\n"
@@ -554,7 +555,7 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                 raise RuntimeError(f"Invalid sparse stream magic {hdr[:8]!r}")
             total_size = struct.unpack_from("<Q", hdr, 8)[0]
 
-            with local_path.open("r+b") as lf:
+            with tmp_local.open("r+b") as lf:
                 lf.truncate(total_size)
                 while True:
                     off, length = struct.unpack("<QQ", read_exact(16))
@@ -580,6 +581,9 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                     out_s = (proc.stdout.read() if proc.stdout else b"").decode("utf-8", errors="replace")
                     err_s = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", errors="replace")
                     raise RuntimeError(f"Remote sparse sender exited with {rc}: {out_s}\n{err_s}")
+        except BaseException:
+            tmp_local.unlink(missing_ok=True)
+            raise
         finally:
             if sock is not None:
                 sock.close()
@@ -594,7 +598,9 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                 proc.kill()
 
         if hasher.digest() != expected_digest:
+            tmp_local.unlink(missing_ok=True)
             raise RuntimeError("Sparse extent stream SHA-256 mismatch!")
+        tmp_local.replace(local_path)
         return {
             "logical_bytes": total_size,
             "transferred_bytes": transferred,
@@ -649,12 +655,85 @@ def git_archive_with_dirty(repo_dir: Path, timeout_s: int = 300) -> tuple[bytes,
     return r_arch.stdout, r_diff.stdout
 
 
+def git_tree_fingerprint(repo_dir: Path) -> tuple[str, bytes]:
+    """Fast local fingerprint `(head_plus_diff_id, diff_bytes)` without packing the full source archive."""
+    git_lf = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(repo_dir)]
+    r_head = subprocess.run([*git_lf, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=15, check=True)
+    r_diff = subprocess.run([*git_lf, "diff", "--binary", "HEAD"], capture_output=True, timeout=60, check=True)
+    diff_sha = hashlib.sha256(r_diff.stdout).hexdigest()[:16]
+    return f"{r_head.stdout.strip()}:{diff_sha}", r_diff.stdout
+
+
+def hash_paths(paths: list[Path]) -> str:
+    """Deterministic SHA-256 digest across files and directories (ignoring `__pycache__` and `.git`)."""
+    h = hashlib.sha256()
+    for p in paths:
+        if p.is_file():
+            h.update(f"F:{p.name}:{p.stat().st_size}:".encode("utf-8"))
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+        elif p.is_dir():
+            for sub in sorted(p.rglob("*")):
+                if sub.is_dir() or "__pycache__" in sub.parts or ".git" in sub.parts:
+                    continue
+                rel = sub.relative_to(p).as_posix()
+                h.update(f"D:{p.name}/{rel}:{sub.stat().st_size}:".encode("utf-8"))
+                with sub.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        h.update(chunk)
+        else:
+            h.update(f"MISSING:{p}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def is_firmware_staged_cleanly(board: str, fw_stage_dir: Path) -> tuple[bool, str]:
+    """Return `(is_complete, manifest_sha256)` for `firmware/staging/<board>/`."""
+    mpath = fw_stage_dir.parents[1] / "manifests" / f"{board}-firmware-staging.json"
+    if not mpath.is_file() or not fw_stage_dir.is_dir():
+        return False, ""
+    mbytes = mpath.read_bytes()
+    msha = hashlib.sha256(mbytes).hexdigest()
+    try:
+        mdata = json.loads(mbytes.decode("utf-8"))
+        files = mdata.get("files", [])
+        if not files:
+            return False, msha
+        for item in files:
+            rel_name = str(item.get("staged") or item.get("path") or "")
+            if not rel_name:
+                return False, msha
+            fp = fw_stage_dir / rel_name
+            if not fp.is_file() or fp.stat().st_size != int(item["bytes"]):
+                return False, msha
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, msha
+    return True, msha
+
+
+def load_bundle_checkpoint(ckpt_path: Path) -> dict[str, Any]:
+    if not ckpt_path.is_file():
+        return {}
+    try:
+        data = json.loads(ckpt_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_bundle_checkpoint(ckpt_path: Path, data: dict[str, Any]) -> None:
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ckpt_path.with_name(f".{ckpt_path.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(ckpt_path)
+
+
 def has_device_backup(board: str) -> bool:
     rec_root = REPO_ROOT / "resources" / board / "recovery"
     if not rec_root.is_dir():
         return False
     for d in rec_root.iterdir():
-        if d.is_dir() and (d / "xbl_a.bin").is_file():
+        if d.is_dir() and (d / "xbl_a.bin").is_file() and (d / "SHA256SUMS.txt").is_file():
             return True
     return False
 
@@ -728,10 +807,14 @@ def build_missing_userspace_debs(
     qva_flag = "1" if build_qcom_va else "0"
     res_flag = "1" if build_resources else "0"
     helpers = buildroot_shell_functions(buildroot_dir)
+    cache_root = f"{buildroot_dir}-cache"
     pkg_script = f"""
 set -euo pipefail
 {helpers}
 WORK={shlex.quote(remote_work)}
+CACHE_ROOT={shlex.quote(cache_root)}
+APT_CACHE="$CACHE_ROOT/apt-archives"
+SRC_CACHE="$CACHE_ROOT/src"
 OVL="$WORK/deb-ovl"
 UPPER="$OVL/upper"
 OWORK="$OVL/work"
@@ -739,7 +822,7 @@ MERGED="$OVL/merged"
 BUILT_DIR="$WORK/built-debs"
 
 cleanup_ovl() {{
-    for sub in work dev/pts dev proc sys run; do
+    for sub in var/cache/apt/archives cache-src work dev/pts dev proc sys run; do
         umount -lf "$MERGED/$sub" 2>/dev/null || true
     done
     umount -lf "$MERGED" 2>/dev/null || true
@@ -748,14 +831,13 @@ cleanup_ovl() {{
 }}
 trap cleanup_ovl EXIT
 cleanup_ovl
-rm -rf "$BUILT_DIR"
-mkdir -p "$OVL" "$BUILT_DIR"
+mkdir -p "$OVL" "$BUILT_DIR" "$APT_CACHE/partial" "$SRC_CACHE/resources-apt"
 mount --bind "$OVL" "$OVL"
 mount -o bind,remount,rw,exec,suid,dev "$OVL" 2>/dev/null || true
 mkdir -p "$UPPER" "$OWORK" "$MERGED"
 
 mount -t overlay overlay -o "lowerdir=$BR,upperdir=$UPPER,workdir=$OWORK" "$MERGED"
-mkdir -p "$MERGED/proc" "$MERGED/sys" "$MERGED/dev/pts" "$MERGED/run" "$MERGED/work" "$MERGED/tmp" "$MERGED/var/tmp"
+mkdir -p "$MERGED/proc" "$MERGED/sys" "$MERGED/dev/pts" "$MERGED/run" "$MERGED/work" "$MERGED/cache-src" "$MERGED/var/cache/apt/archives" "$MERGED/tmp" "$MERGED/var/tmp"
 chmod 1777 "$MERGED/tmp" "$MERGED/var/tmp"
 mount -t proc proc "$MERGED/proc"
 mount -t sysfs sys "$MERGED/sys"
@@ -763,6 +845,14 @@ mount --bind /dev "$MERGED/dev"
 mount --bind /dev/pts "$MERGED/dev/pts"
 mount -t tmpfs -o mode=0755 tmpfs "$MERGED/run"
 mount --bind "$WORK" "$MERGED/work"
+mount --bind "$SRC_CACHE" "$MERGED/cache-src"
+mount --bind "$APT_CACHE" "$MERGED/var/cache/apt/archives"
+
+mkdir -p "$MERGED/etc/apt/apt.conf.d"
+cat > "$MERGED/etc/apt/apt.conf.d/99devkit-keep-cache" << 'KEOF'
+Binary::apt::APT::Keep-Downloaded-Packages "true";
+APT::Keep-Downloaded-Packages "true";
+KEOF
 
 rm -f "$MERGED/etc/resolv.conf"
 {{
@@ -797,10 +887,14 @@ apt-get install -y --no-install-recommends dpkg-dev debhelper ca-certificates gi
 mkdir -p /tmp/pkgbuild
 chmod 1777 /tmp/pkgbuild
 
-if [ "{qva_flag}" = "1" ]; then
+if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*.deb >/dev/null 2>&1; then
     echo "[deb] Compiling qcom-va-driver from radxa-pkg/qcom-va-driver ..."
     rm -rf /tmp/pkgbuild/qva && mkdir -p /tmp/pkgbuild/qva
-    git clone --depth 1 https://github.com/radxa-pkg/qcom-va-driver.git /tmp/pkgbuild/qva/qcom-va-driver
+    if [ ! -d /cache-src/qcom-va-driver/.git ]; then
+        rm -rf /cache-src/qcom-va-driver
+        git clone --depth 1 https://github.com/radxa-pkg/qcom-va-driver.git /cache-src/qcom-va-driver
+    fi
+    cp -a /cache-src/qcom-va-driver /tmp/pkgbuild/qva/qcom-va-driver
     apt-get build-dep -y --no-install-recommends /tmp/pkgbuild/qva/qcom-va-driver
     (cd /tmp/pkgbuild/qva/qcom-va-driver && DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us)
     for d in /tmp/pkgbuild/qva/*.deb; do
@@ -808,14 +902,17 @@ if [ "{qva_flag}" = "1" ]; then
     done
 fi
 
-if [ "{res_flag}" = "1" ]; then
+if [ "{res_flag}" = "1" ] && ! ls /work/built-debs/resources_*.deb >/dev/null 2>&1; then
     echo "[deb] Compiling patched GNOME Resources (+{board}) ..."
     rm -rf /tmp/pkgbuild/res && mkdir -p /tmp/pkgbuild/res && chmod 1777 /tmp/pkgbuild/res
     apt-get build-dep -y --no-install-recommends resources
-    (cd /tmp/pkgbuild/res && apt-get -o APT::Sandbox::User=root source resources)
+    if ! ls /cache-src/resources-apt/*.dsc >/dev/null 2>&1; then
+        (cd /cache-src/resources-apt && apt-get -d -o APT::Sandbox::User=root source resources)
+    fi
+    (cd /tmp/pkgbuild/res && dpkg-source -x /cache-src/resources-apt/*.dsc)
     RDIR="$(find /tmp/pkgbuild/res -maxdepth 1 -mindepth 1 -type d -name "resources-*" | head -n 1)"
     if [ -z "$RDIR" ]; then
-        echo "ERROR: apt-get source resources did not unpack a source directory" >&2
+        echo "ERROR: dpkg-source did not unpack a resources-* directory" >&2
         exit 1
     fi
     (
@@ -916,13 +1013,24 @@ def main() -> int:
         help="Explicit 9008 signed partition source dirs/ZIPs/files (auto-discovers resources/<board>/{recovery,roms} if omitted)",
     )
     ap.add_argument(
-        "--clean-board-work",
+        "--resume",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically resume from verified stage checkpoints and cached downloads/source trees (default: enabled; pass --no-resume to rebuild all stages)",
+    )
+    ap.add_argument(
+        "--force-rebuild",
+        action="store_true",
+        help="Alias for --no-resume: ignore stage checkpoints and rebuild all unskipped stages",
+    )
+    ap.add_argument("--clean-board-work",
         action="store_true",
         help="Optionally remove /var/tmp/devkit-bundle-<board> on board after build (kept cached by default; never removes --buildroot-dir)",
     )
     ap.add_argument("--clean-temp-rootfs", action="store_true", help="Delete intermediate local ext4 rootfs image after 9008 chunking")
     ap.add_argument("--dry-run", action="store_true", help="Validate inputs and print the 6-stage build plan without executing")
     args = ap.parse_args()
+    resume = bool(args.resume) and not bool(args.force_rebuild)
 
     board = args.board
     buildroot_dir = args.buildroot_dir
@@ -1043,6 +1151,9 @@ def main() -> int:
     remote_work = f"/var/tmp/devkit-bundle-{board}"
     scratch_img_dir = REPO_ROOT / "scratch" / board / "images"
     scratch_img_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_path = scratch_img_dir / ".bundle-checkpoint.json"
+    ckpt = load_bundle_checkpoint(ckpt_path) if resume else {}
+    rel_board_dir = REPO_ROOT / "release" / board
 
     if need_buildroot:
         print(
@@ -1093,10 +1204,13 @@ def main() -> int:
         fw_sources = discover_default_firmware_sources(board)
 
     fw_stage_dir = REPO_ROOT / "firmware" / "staging" / board
+    fw_clean, fw_manifest_sha = is_firmware_staged_cleanly(board, fw_stage_dir)
     if args.skip_firmware:
         if not fw_stage_dir.is_dir():
             raise SystemExit(f"ERROR: --skip-firmware specified, but {fw_stage_dir} does not exist.")
         print(f"[1/6] Reusing existing staged firmware at {fw_stage_dir}", flush=True)
+    elif resume and fw_clean:
+        print(f"[1/6] [resume] Verified staged firmware at {fw_stage_dir} matches manifest; skipping re-extraction.", flush=True)
     else:
         print(f"[1/6] Staging {board} proprietary firmware...", flush=True)
         fw_args = ["--board", board]
@@ -1111,6 +1225,7 @@ def main() -> int:
             if args.adb_serial:
                 fw_args.extend(["--adb-serial", args.adb_serial])
         run_host_py("tools/firmware/stage_board_firmware.py", fw_args, timeout_s=300)
+        _, fw_manifest_sha = is_firmware_staged_cleanly(board, fw_stage_dir)
 
     legacy_qupv3_disable_nodes: list[str] = []
     runtime_fv04_dtb: Path | None = None
@@ -1128,24 +1243,70 @@ def main() -> int:
     # ------------------------------------------------------------------
     staged_kernel_files: list[Path] = []
     staged_overlay_files: list[Path] = []
-    built_krel = f"7.3.1-{board}"
+    built_krel = str(ckpt.get("built_krel", f"7.3.1-{board}"))
+    canon_dtb_name = Path(str(cfg["boot"]["canonical_dtb"])).name
+
+    kernel_tree_id = ""
+    kernel_diff_bytes = b""
+    kernel_fp = ""
+    if not args.skip_kernel:
+        kernel_tree_id, kernel_diff_bytes = git_tree_fingerprint(REPO_ROOT / "kernel" / "linux")
+        k_cfg_sha = hash_paths(
+            [
+                REPO_ROOT / "boards" / f"{board}.yaml",
+                REPO_ROOT / "firmware" / "manifests" / f"{board}-abl-dtbo-symbol-map.json",
+                REPO_ROOT / "tools" / "bootimg" / ("pack_android_boot_v2.py" if board == "fv04" else "pack_legacy_boot.py"),
+            ]
+        )
+        kernel_fp = hashlib.sha256(
+            f"{kernel_tree_id}|{k_cfg_sha}|{fw_manifest_sha}|{json.dumps(legacy_qupv3_disable_nodes)}".encode("utf-8")
+        ).hexdigest()
+
+    rel_kdir = rel_board_dir / "kernel"
+    expected_kver = built_krel.split("-")[0]
+    expected_rel_kernel_files = [
+        rel_kdir / f"Image-{built_krel}",
+        rel_kdir / canon_dtb_name,
+        *(
+            [rel_kdir / f"boot-fv04-{expected_kver}.img", rel_kdir / f"boot-fv04-{expected_kver}-ufs.img"]
+            if board == "fv04"
+            else [rel_kdir / f"boot-fv01-{expected_kver}.img"]
+        ),
+    ]
+    can_resume_kernel = (
+        resume
+        and not args.skip_kernel
+        and bool(kernel_fp)
+        and ckpt.get("kernel_fp") == kernel_fp
+        and all(p.is_file() for p in expected_rel_kernel_files)
+    )
 
     if args.skip_kernel:
         print(f"[2/6] Skipping kernel build; reusing release/{board}/kernel/", flush=True)
+    elif can_resume_kernel:
+        print(f"[2/6] [resume] Kernel {built_krel} & boot images match HEAD/config; reusing release/{board}/kernel/", flush=True)
     else:
-        print(f"[2/6] Streaming kernel/linux HEAD and compiling inside isolated {buildroot_dir}...", flush=True)
-        k_tar, k_diff = git_archive_with_dirty(REPO_ROOT / "kernel" / "linux", timeout_s=300)
-        transport.run_script(f"set -eu; rm -rf {shlex.quote(remote_work)}/linux-src; mkdir -p {shlex.quote(remote_work)}/linux-src", timeout_s=60, as_root=True)
-        transport.run_script(f"set -eu; chmod 0777 {shlex.quote(remote_work)} {shlex.quote(remote_work)}/linux-src", timeout_s=30, as_root=True)
-        transport.push_tar_bytes(k_tar, f"{remote_work}/linux-src", timeout_s=300)
-        if k_diff.strip():
-            pbuf = io.BytesIO()
-            with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                ti = tarfile.TarInfo(name="local.patch")
-                ti.size = len(k_diff)
-                ti.mode = 0o644
-                tf.addfile(ti, io.BytesIO(k_diff))
-            transport.push_tar_bytes(pbuf.getvalue(), f"{remote_work}/linux-src", timeout_s=60)
+        remote_k_tree = transport.run_script(
+            f"cat {shlex.quote(remote_work)}/linux-src/.devkit-tree-id 2>/dev/null || true",
+            timeout_s=20,
+            as_root=False,
+        ).strip()
+        if resume and remote_k_tree == kernel_tree_id:
+            print(f"[2/6] [resume] Kernel source tree unchanged on board; running incremental build in {buildroot_dir}...", flush=True)
+        else:
+            print(f"[2/6] Streaming kernel/linux HEAD and compiling inside isolated {buildroot_dir}...", flush=True)
+            k_tar, k_diff = git_archive_with_dirty(REPO_ROOT / "kernel" / "linux", timeout_s=300)
+            transport.run_script(f"set -eu; rm -rf {shlex.quote(remote_work)}/linux-src; mkdir -p {shlex.quote(remote_work)}/linux-src", timeout_s=60, as_root=True)
+            transport.run_script(f"set -eu; chmod 0777 {shlex.quote(remote_work)} {shlex.quote(remote_work)}/linux-src", timeout_s=30, as_root=True)
+            transport.push_tar_bytes(k_tar, f"{remote_work}/linux-src", timeout_s=300)
+            if k_diff.strip():
+                pbuf = io.BytesIO()
+                with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                    ti = tarfile.TarInfo(name="local.patch")
+                    ti.size = len(k_diff)
+                    ti.mode = 0o644
+                    tf.addfile(ti, io.BytesIO(k_diff))
+                transport.push_tar_bytes(pbuf.getvalue(), f"{remote_work}/linux-src", timeout_s=60)
 
         defcfg = str(cfg["kernel"]["defconfig"])
         frag = str(cfg["kernel"]["fragment"])
@@ -1158,6 +1319,7 @@ KSTAGE=/work/kstage
 if [ -f "$KSRC/local.patch" ]; then
     (cd "$KSRC" && git apply local.patch && rm -f local.patch)
 fi
+printf '%s\\n' {shlex.quote(kernel_tree_id)} > "$KSRC/.devkit-tree-id"
 rm -rf "$KMOD" "$KSTAGE"
 mkdir -p "$KOUT" "$KMOD" "$KSTAGE/overlays"
 make -C "$KSRC" ARCH=arm64 O="$KOUT" {shlex.quote(defcfg)} {shlex.quote(frag)}
@@ -1184,7 +1346,6 @@ echo "KERNEL_RELEASE=$KREL"
         transport.pull_tar_to_dir(f"{remote_work}/kstage", ["."], k_pull_dir, timeout_s=300)
 
         img_file = k_pull_dir / f"Image-{built_krel}"
-        canon_dtb_name = Path(str(cfg["boot"]["canonical_dtb"])).name
         canon_dtb = k_pull_dir / canon_dtb_name
         staged_kernel_files.extend([img_file, canon_dtb])
         if board == "fv01" and (k_pull_dir / "qcs6490-fv01-el2.dtb").is_file():
@@ -1235,30 +1396,80 @@ echo "KERNEL_RELEASE=$KREL"
             staged_kernel_files.extend([leg_boot, leg_boot.with_suffix(".manifest.json")])
 
         run_host_py("tools/audit/validate_board_port.py", ["--board", board, "--dtb", str(canon_dtb)], timeout_s=120)
+        k_stage_args = ["--board", board, "--skip-dtb-validation", "--kernel", *(str(p) for p in staged_kernel_files)]
+        if staged_overlay_files:
+            k_stage_args.extend(["--overlay", *(str(p) for p in staged_overlay_files)])
+        run_host_py("tools/release/stage_board_release.py", k_stage_args, timeout_s=180)
+        staged_kernel_files.clear()
+        staged_overlay_files.clear()
+        ckpt["kernel_fp"] = kernel_fp
+        ckpt["built_krel"] = built_krel
+        save_bundle_checkpoint(ckpt_path, ckpt)
 
     # ------------------------------------------------------------------
     # Stage 3: Isolated ARM64 Open-Source U-Boot 2026.10 Build
     # ------------------------------------------------------------------
     staged_bootloader_files: list[Path] = []
+    dtb_for_uboot = (
+        (scratch_img_dir / "kstage" / canon_dtb_name)
+        if (scratch_img_dir / "kstage" / canon_dtb_name).is_file()
+        else (rel_board_dir / "kernel" / canon_dtb_name)
+    )
+    uboot_tree_id = ""
+    uboot_fp = ""
+    if not args.skip_uboot:
+        uboot_tree_id, _ = git_tree_fingerprint(REPO_ROOT / "uefi" / "u-boot" / "src")
+        u_cfg_sha = hash_paths(
+            [
+                REPO_ROOT / "boards" / f"{board}.yaml",
+                REPO_ROOT / "firmware" / "manifests" / f"{board}-abl-dtbo-symbol-map.json",
+                REPO_ROOT / "tools" / "bootimg",
+                dtb_for_uboot,
+            ]
+        )
+        uboot_fp = hashlib.sha256(f"{uboot_tree_id}|{u_cfg_sha}|{args.tfa_src}|{args.optee_src}".encode("utf-8")).hexdigest()
+
+    rel_bdir = rel_board_dir / "bootloader"
+    can_resume_uboot = (
+        resume
+        and not args.skip_uboot
+        and bool(uboot_fp)
+        and ckpt.get("uboot_fp") == uboot_fp
+        and rel_bdir.is_dir()
+        and any(p.is_file() for p in rel_bdir.iterdir())
+    )
+
     if args.skip_uboot:
         print(f"[3/6] Skipping U-Boot build; reusing release/{board}/bootloader/", flush=True)
+    elif can_resume_uboot:
+        print(f"[3/6] [resume] U-Boot artifacts match HEAD/DTB fingerprint; reusing release/{board}/bootloader/", flush=True)
     else:
-        print(f"[3/6] Streaming uefi/u-boot/src and building U-Boot 2026.10 inside isolated {buildroot_dir}...", flush=True)
-        u_tar, u_diff = git_archive_with_dirty(REPO_ROOT / "uefi" / "u-boot" / "src", timeout_s=180)
         u_remote = f"{remote_work}/uboot-devkit"
-        transport.run_script(
-            f"set -eu; rm -rf {shlex.quote(u_remote)}; mkdir -p {shlex.quote(u_remote)}/uefi/u-boot/src; chmod -R 0777 {shlex.quote(remote_work)}",
-            timeout_s=60,
-            as_root=True,
-        )
-        transport.push_tar_bytes(u_tar, f"{u_remote}/uefi/u-boot/src", timeout_s=180)
+        remote_u_tree = transport.run_script(
+            f"cat {shlex.quote(u_remote)}/.devkit-tree-id 2>/dev/null || true",
+            timeout_s=20,
+            as_root=False,
+        ).strip()
+        if resume and remote_u_tree == uboot_tree_id:
+            print(f"[3/6] [resume] U-Boot source tree unchanged on board; rebuilding in {buildroot_dir}...", flush=True)
+        else:
+            print(f"[3/6] Streaming uefi/u-boot/src and building U-Boot 2026.10 inside isolated {buildroot_dir}...", flush=True)
+            u_tar, u_diff = git_archive_with_dirty(REPO_ROOT / "uefi" / "u-boot" / "src", timeout_s=180)
+            transport.run_script(
+                f"set -eu; rm -rf {shlex.quote(u_remote)}; mkdir -p {shlex.quote(u_remote)}/uefi/u-boot/src; chmod -R 0777 {shlex.quote(remote_work)}",
+                timeout_s=60,
+                as_root=True,
+            )
+            transport.push_tar_bytes(u_tar, f"{u_remote}/uefi/u-boot/src", timeout_s=180)
+            if u_diff.strip():
+                pbuf = io.BytesIO()
+                with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                    ti = tarfile.TarInfo(name="uboot-local.patch")
+                    ti.size = len(u_diff)
+                    ti.mode = 0o644
+                    tf.addfile(ti, io.BytesIO(u_diff))
+                transport.push_tar_bytes(pbuf.getvalue(), f"{u_remote}/uefi/u-boot/src", timeout_s=60)
 
-        canon_dtb_name = Path(str(cfg["boot"]["canonical_dtb"])).name
-        dtb_for_uboot = (
-            (scratch_img_dir / "kstage" / canon_dtb_name)
-            if (scratch_img_dir / "kstage" / canon_dtb_name).is_file()
-            else (REPO_ROOT / "release" / board / "kernel" / canon_dtb_name)
-        )
         helper_entries: list[tuple[Path, str]] = [
             (REPO_ROOT / "boards" / f"{board}.yaml", f"boards/{board}.yaml"),
             (REPO_ROOT / "firmware" / "manifests" / f"{board}-abl-dtbo-symbol-map.json", f"firmware/manifests/{board}-abl-dtbo-symbol-map.json"),
@@ -1267,15 +1478,6 @@ echo "KERNEL_RELEASE=$KREL"
         if dtb_for_uboot.is_file():
             helper_entries.append((dtb_for_uboot, f"scratch/{board}/images/{canon_dtb_name}"))
         transport.push_tar_bytes(build_tar_from_paths(helper_entries), u_remote, timeout_s=120)
-
-        if u_diff.strip():
-            pbuf = io.BytesIO()
-            with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                ti = tarfile.TarInfo(name="uboot-local.patch")
-                ti.size = len(u_diff)
-                ti.mode = 0o644
-                tf.addfile(ti, io.BytesIO(u_diff))
-            transport.push_tar_bytes(pbuf.getvalue(), f"{u_remote}/uefi/u-boot/src", timeout_s=60)
 
         env_extra = ""
         if args.tfa_src:
@@ -1289,10 +1491,13 @@ cd /work/uboot-devkit
 if [ -f uefi/u-boot/src/uboot-local.patch ]; then
     (cd uefi/u-boot/src && patch -p1 < uboot-local.patch && rm -f uboot-local.patch)
 fi
-git -C uefi/u-boot/src init -q
-git -C uefi/u-boot/src config user.email "devkit@local"
-git -C uefi/u-boot/src config user.name "devkit"
-git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
+if [ ! -d uefi/u-boot/src/.git ]; then
+    git -C uefi/u-boot/src init -q
+    git -C uefi/u-boot/src config user.email "devkit@local"
+    git -C uefi/u-boot/src config user.name "devkit"
+    git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
+fi
+printf '%s\\n' {shlex.quote(uboot_tree_id)} > /work/uboot-devkit/.devkit-tree-id
 {env_extra} bash tools/bootimg/build_uboot.sh --board {shlex.quote(board)}
 chmod -R a+rX scratch/{shlex.quote(board)}/images
 """
@@ -1303,6 +1508,15 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
         for uf in sorted(u_pull_dir.iterdir()):
             if uf.is_file() and uf.name != canon_dtb_name:
                 staged_bootloader_files.append(uf)
+        if staged_bootloader_files:
+            run_host_py(
+                "tools/release/stage_board_release.py",
+                ["--board", board, "--bootloader", *(str(p) for p in staged_bootloader_files)],
+                timeout_s=180,
+            )
+            staged_bootloader_files.clear()
+        ckpt["uboot_fp"] = uboot_fp
+        save_bundle_checkpoint(ckpt_path, ckpt)
 
     # ------------------------------------------------------------------
     # Stage 4: Clean Ubuntu 26.04 LTS Rootfs Build + Sparse Pull
@@ -1311,103 +1525,183 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
     if args.skip_rootfs:
         print(f"[4/6] Skipping rootfs build; reusing {rootfs_img}", flush=True)
     else:
-        print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs via isolated {buildroot_dir} ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
-        r_stage = f"{remote_work}/rootfs-devkit"
-        transport.run_script(
-            f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
-            timeout_s=60,
-            as_root=True,
+        # Refresh bundled .debs from release/<board>/packages/ so any previously staged .debs are reused automatically
+        bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
+        all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
+        need_qcom_va = (
+            not args.skip_userspace_debs
+            and board == "fv04"
+            and not any(p.name.startswith("qcom-va-driver_") for p in all_extra_debs)
+        )
+        need_resources = (
+            not args.skip_userspace_debs
+            and not any(p.name.startswith("resources_") for p in all_extra_debs)
         )
 
-        rootfs_bundle_entries: list[tuple[Path, str]] = [
-            (REPO_ROOT / "rootfs" / "common", "rootfs/common"),
-            (REPO_ROOT / "rootfs" / "board-packages" / board, f"rootfs/board-packages/{board}"),
-            (REPO_ROOT / "tools" / "rootfs", "tools/rootfs"),
-            (REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf", f"uefi/extlinux/{board}.conf"),
-            (fw_stage_dir, f"firmware/staging/{board}"),
-        ]
-        if args.skip_kernel:
-            rel_kdir = REPO_ROOT / "release" / board / "kernel"
-            if rel_kdir.is_dir():
-                rootfs_bundle_entries.append((rel_kdir, "prebuilt-kernel"))
-        if board == "fv04" and legacy_qupv3_disable_nodes:
-            if runtime_fv04_dtb is None:
-                base_dtb = REPO_ROOT / "release" / "fv04" / "kernel" / Path(str(cfg["boot"]["canonical_dtb"])).name
-                if base_dtb.is_file():
-                    patched_dtb_bytes, _ = disable_fdt_nodes(base_dtb.read_bytes(), legacy_qupv3_disable_nodes)
-                    runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
-                    runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
-            if runtime_fv04_dtb is not None and runtime_fv04_dtb.is_file():
-                rootfs_bundle_entries.append((runtime_fv04_dtb, "runtime-fv04.dtb"))
-        for deb in all_extra_debs:
-            rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
-
-        transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
-
+        r_stage = f"{remote_work}/rootfs-devkit"
         if need_qcom_va or need_resources:
-            staged_package_files.extend(
-                build_missing_userspace_debs(
-                    transport=transport,
-                    board=board,
-                    buildroot_dir=buildroot_dir,
-                    remote_work=remote_work,
-                    local_out_dir=scratch_img_dir / "debstage",
-                    build_qcom_va=need_qcom_va,
-                    build_resources=need_resources,
-                )
+            transport.run_script(
+                f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
+                timeout_s=60,
+                as_root=True,
             )
+            transport.push_tar_bytes(
+                build_tar_from_paths([(REPO_ROOT / "rootfs" / "common" / "userspace-src", "rootfs/common/userspace-src")]),
+                r_stage,
+                timeout_s=120,
+            )
+            built_debs = build_missing_userspace_debs(
+                transport=transport,
+                board=board,
+                buildroot_dir=buildroot_dir,
+                remote_work=remote_work,
+                local_out_dir=scratch_img_dir / "debstage",
+                build_qcom_va=need_qcom_va,
+                build_resources=need_resources,
+            )
+            if built_debs:
+                run_host_py(
+                    "tools/release/stage_board_release.py",
+                    ["--board", board, "--package", *(str(p) for p in built_debs)],
+                    timeout_s=180,
+                )
+            bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
+            all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
 
-        if args.ubuntu_base_tar:
-            transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
-
-        chroot_qairt = ""
+        qairt_desc = ""
         if args.qairt_src:
-            qsrc = args.qairt_src.resolve()
-            if qsrc.is_file():
-                transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
-                chroot_qairt = f"/work/{qsrc.name}"
-            else:
-                qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
-                print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
-                q_dirname = qsrc.name if qsrc.name.startswith("qairt") else f"qairt-{qsrc.name}"
-                with tarfile.open(qtar_local, mode="w") as tf:
-                    tf.add(str(qsrc), arcname=q_dirname)
-                try:
-                    transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
-                    chroot_qairt = "/work/qairt-bundle.tar"
-                finally:
-                    qtar_local.unlink(missing_ok=True)
+            qsrc_r = args.qairt_src.resolve()
+            qairt_desc = f"{qsrc_r}:{qsrc_r.stat().st_mtime_ns}"
+
+        rootfs_input_sha = hash_paths(
+            [
+                REPO_ROOT / "rootfs" / "common",
+                REPO_ROOT / "rootfs" / "board-packages" / board,
+                REPO_ROOT / "tools" / "rootfs",
+                REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf",
+                rel_kdir,
+                *all_extra_debs,
+            ]
+        )
+        rootfs_fp = hashlib.sha256(
+            f"{rootfs_input_sha}|{fw_manifest_sha}|{kernel_fp}|{sys_bytes}|"
+            f"{bool(args.install_google_chrome)}|{args.default_user}|{args.default_pass}|{qairt_desc}|"
+            f"{json.dumps(legacy_qupv3_disable_nodes)}".encode("utf-8")
+        ).hexdigest()
 
         remote_ext4 = f"{remote_work}/{board}-ubuntu2604.ext4"
-        install_chrome_flag = "1" if args.install_google_chrome else "0"
-        helpers = buildroot_shell_functions(buildroot_dir)
-        cached_ubase = f"{buildroot_dir}-cache/ubuntu-base-26.04-arm64.tar.gz"
+        remote_rootfs_fp_file = f"{remote_work}/.rootfs-ready-fp"
+        can_resume_host_rootfs = (
+            resume
+            and ckpt.get("rootfs_fp") == rootfs_fp
+            and rootfs_img.is_file()
+            and rootfs_img.stat().st_size == sys_bytes
+        )
 
-        # Reuse cached ubuntu-base from Stage 0, create/format/provision/fsck via isolated buildroot!
-        rootfs_outer_script = f"""
+        if can_resume_host_rootfs:
+            print(f"[4/6] [resume] Local ext4 rootfs image matches input fingerprint; reusing {rootfs_img}", flush=True)
+        else:
+            remote_ready_fp = ""
+            if resume:
+                remote_ready_fp = transport.run_script(
+                    f"if [ -s {shlex.quote(remote_ext4)} ] && [ -f {shlex.quote(remote_rootfs_fp_file)} ]; then cat {shlex.quote(remote_rootfs_fp_file)}; fi",
+                    timeout_s=20,
+                    as_root=False,
+                ).strip()
+
+            if resume and remote_ready_fp == rootfs_fp:
+                print(
+                    f"[4/6] [resume] Verified remote ext4 image on board matches fingerprint; resuming sparse pull -> {rootfs_img} ...",
+                    flush=True,
+                )
+            else:
+                print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs via isolated {buildroot_dir} ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
+                transport.run_script(
+                    f"set -eu; rm -rf {shlex.quote(r_stage)} {shlex.quote(remote_rootfs_fp_file)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
+                    timeout_s=60,
+                    as_root=True,
+                )
+
+                rootfs_bundle_entries: list[tuple[Path, str]] = [
+                    (REPO_ROOT / "rootfs" / "common", "rootfs/common"),
+                    (REPO_ROOT / "rootfs" / "board-packages" / board, f"rootfs/board-packages/{board}"),
+                    (REPO_ROOT / "tools" / "rootfs", "tools/rootfs"),
+                    (REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf", f"uefi/extlinux/{board}.conf"),
+                    (fw_stage_dir, f"firmware/staging/{board}"),
+                ]
+                if rel_kdir.is_dir() and any(rel_kdir.iterdir()):
+                    rootfs_bundle_entries.append((rel_kdir, "prebuilt-kernel"))
+                if board == "fv04" and legacy_qupv3_disable_nodes:
+                    if runtime_fv04_dtb is None:
+                        base_dtb = rel_kdir / canon_dtb_name
+                        if base_dtb.is_file():
+                            patched_dtb_bytes, _ = disable_fdt_nodes(base_dtb.read_bytes(), legacy_qupv3_disable_nodes)
+                            runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
+                            runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
+                    if runtime_fv04_dtb is not None and runtime_fv04_dtb.is_file():
+                        rootfs_bundle_entries.append((runtime_fv04_dtb, "runtime-fv04.dtb"))
+                for deb in all_extra_debs:
+                    rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
+
+                transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
+
+                if args.ubuntu_base_tar:
+                    transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
+
+                chroot_qairt = ""
+                if args.qairt_src:
+                    qsrc = args.qairt_src.resolve()
+                    if qsrc.is_file():
+                        transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
+                        chroot_qairt = f"/work/{qsrc.name}"
+                    else:
+                        qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
+                        print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
+                        q_dirname = qsrc.name if qsrc.name.startswith("qairt") else f"qairt-{qsrc.name}"
+                        with tarfile.open(qtar_local, mode="w") as tf:
+                            tf.add(str(qsrc), arcname=q_dirname)
+                        try:
+                            transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
+                            chroot_qairt = "/work/qairt-bundle.tar"
+                        finally:
+                            qtar_local.unlink(missing_ok=True)
+
+                install_chrome_flag = "1" if args.install_google_chrome else "0"
+                helpers = buildroot_shell_functions(buildroot_dir)
+                cache_root = f"{buildroot_dir}-cache"
+                cached_ubase = f"{cache_root}/ubuntu-base-26.04-arm64.tar.gz"
+
+                # Reuse cached ubuntu-base + persistent APT & Chrome download caches across retries!
+                rootfs_outer_script = f"""
 set -euo pipefail
 {helpers}
 WORK={shlex.quote(remote_work)}
 IMG={shlex.quote(remote_ext4)}
+CACHE_ROOT={shlex.quote(cache_root)}
 CACHE_TAR={shlex.quote(cached_ubase)}
+APT_CACHE="$CACHE_ROOT/apt-archives"
+DL_CACHE="$CACHE_ROOT/downloads"
 
 cleanup_all() {{
-    for sub in dev/pts dev proc sys run; do
+    for sub in var/cache/apt/archives dev/pts dev proc sys run; do
         umount -lf "$BR/mnt/target/$sub" 2>/dev/null || true
     done
     umount -lf "$BR/mnt/target" 2>/dev/null || true
+    umount -lf "$BR/cache" 2>/dev/null || true
     umount_buildroot
 }}
 trap cleanup_all EXIT
 cleanup_all
 
+mkdir -p "$CACHE_ROOT" "$APT_CACHE/partial" "$DL_CACHE"
 if [ ! -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ -s "$CACHE_TAR" ]; then
     cp -f "$CACHE_TAR" "$WORK/ubuntu-base-26.04-arm64.tar.gz"
 fi
 
-mkdir -p "$BR/work" "$BR/mnt/target"
+mkdir -p "$BR/work" "$BR/cache" "$BR/mnt/target"
 mount_buildroot
 mount --bind "$WORK" "$BR/work"
+mount --bind "$CACHE_ROOT" "$BR/cache"
 
 # 1. Create sparse ext4 image inside isolated Ubuntu 26.04 buildroot (modern e2fsprogs guaranteed)
 chroot "$BR" /bin/bash -c '
@@ -1416,7 +1710,9 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 UBASE=/work/ubuntu-base-26.04-arm64.tar.gz
 if [ ! -s "$UBASE" ]; then
     TNAME="$(curl -fsSL --max-time 30 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE "ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz" | head -n 1)"
-    curl -fL --retry 3 --max-time 600 -o "$UBASE" "{UBUNTU_BASE_INDEX_URL}$TNAME"
+    curl -fL -C - --retry 3 --max-time 600 -o "/cache/ubuntu-base-26.04-arm64.tar.gz.part" "{UBUNTU_BASE_INDEX_URL}$TNAME"
+    mv -f "/cache/ubuntu-base-26.04-arm64.tar.gz.part" "/cache/ubuntu-base-26.04-arm64.tar.gz"
+    cp -f "/cache/ubuntu-base-26.04-arm64.tar.gz" "$UBASE"
 fi
 rm -f /work/{board}-ubuntu2604.ext4
 truncate -s {sys_bytes} /work/{board}-ubuntu2604.ext4
@@ -1426,6 +1722,15 @@ mkfs.ext4 -F -b 4096 -O ^metadata_csum_seed -L "{board}-rootfs" /work/{board}-ub
 # 2. Loop-mount target ext4 image onto $BR/mnt/target (visible inside $BR as /mnt/target)
 mount -o loop "$IMG" "$BR/mnt/target"
 
+# Extract ubuntu-base first, then bind-mount persistent APT .deb cache onto $BR/mnt/target/var/cache/apt/archives
+tar --numeric-owner -xzpf "$WORK/ubuntu-base-26.04-arm64.tar.gz" -C "$BR/mnt/target"
+mkdir -p "$BR/mnt/target/var/cache/apt/archives" "$BR/mnt/target/etc/apt/apt.conf.d"
+mount --bind "$APT_CACHE" "$BR/mnt/target/var/cache/apt/archives"
+cat > "$BR/mnt/target/etc/apt/apt.conf.d/99devkit-keep-cache" << 'KEOF'
+Binary::apt::APT::Keep-Downloaded-Packages "true";
+APT::Keep-Downloaded-Packages "true";
+KEOF
+
 # If --skip-kernel was used and /lib/modules was only on the running board, seed it before entering $BR
 if [ ! -d "$WORK/kmod/lib/modules" ] && [ -d "/lib/modules/7.3.1-{board}" ]; then
     mkdir -p "$BR/mnt/target/lib/modules"
@@ -1433,7 +1738,7 @@ if [ ! -d "$WORK/kmod/lib/modules" ] && [ -d "/lib/modules/7.3.1-{board}" ]; the
     rm -f "$BR/mnt/target/lib/modules/7.3.1-{board}/build" "$BR/mnt/target/lib/modules/7.3.1-{board}/source"
 fi
 
-# 3. Extract ubuntu-base, stage kernel/DTB/overlays, run provision_ubuntu2604_chroot.sh + extra .debs + oem_prepare_rootfs.py inside $BR
+# 3. Stage kernel/DTB/overlays, run provision_ubuntu2604_chroot.sh + extra .debs + oem_prepare_rootfs.py inside $BR
 chroot "$BR" /bin/bash -c '
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -1441,7 +1746,6 @@ MNT=/mnt/target
 RSTAGE=/work/rootfs-devkit
 ROOT_UUID="$(blkid -s UUID -o value /work/{board}-ubuntu2604.ext4)"
 
-tar -xzpf /work/ubuntu-base-26.04-arm64.tar.gz -C "$MNT"
 mkdir -p "$MNT/boot/overlays" "$MNT/lib/modules"
 
 if [ -d /work/kmod/lib/modules ]; then
@@ -1477,6 +1781,7 @@ if [ -f "$RSTAGE/runtime-fv04.dtb" ] && [ "{board}" = "fv04" ]; then
     cp -f "$RSTAGE/runtime-fv04.dtb" "$MNT/boot/qcs8550-fv04.dtb"
 fi
 
+KEEP_APT_CACHE=1 \\
 TARGET_ROOT="$MNT" \\
 ROOT_UUID="$ROOT_UUID" \\
 QAIRT_SRC={shlex.quote(chroot_qairt)} \\
@@ -1490,7 +1795,12 @@ if [ "{install_chrome_flag}" = "1" ] || ls "$RSTAGE"/debs/*.deb >/dev/null 2>&1;
         cp -f "$RSTAGE"/debs/*.deb "$MNT/tmp/extra-debs/"
     fi
     if [ "{install_chrome_flag}" = "1" ]; then
-        curl -fL --retry 3 --max-time 300 -o "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb" {shlex.quote(GOOGLE_CHROME_ARM64_DEB_URL)}
+        CHROME_CACHE=/cache/downloads/google-chrome-stable_current_arm64.deb
+        if ! dpkg-deb -I "$CHROME_CACHE" >/dev/null 2>&1; then
+            curl -fL -C - --retry 3 --max-time 300 -o "$CHROME_CACHE.part" {shlex.quote(GOOGLE_CHROME_ARM64_DEB_URL)}
+            mv -f "$CHROME_CACHE.part" "$CHROME_CACHE"
+        fi
+        cp -f "$CHROME_CACHE" "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb"
     fi
     cat > "$MNT/usr/sbin/policy-rc.d" << "PEOF"
 #!/bin/sh
@@ -1506,13 +1816,17 @@ PEOF
     done
     rm -f "$MNT/usr/sbin/policy-rc.d"
     rm -rf "$MNT/tmp/extra-debs"
-    chroot "$MNT" apt-get clean
     ln -snf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 fi
 
-for sub in dev/pts dev proc sys run; do
+rm -f "$MNT/etc/apt/apt.conf.d/99devkit-keep-cache"
+for sub in var/cache/apt/archives dev/pts dev proc sys run; do
     umount -lf "$MNT/$sub" 2>/dev/null || true
 done
+rm -rf "$MNT/var/cache/apt/archives"/* 2>/dev/null || true
+mkdir -p "$MNT/var/cache/apt/archives/partial"
+touch "$MNT/var/cache/apt/archives/lock"
+chmod 0640 "$MNT/var/cache/apt/archives/lock"
 python3 "$RSTAGE/tools/rootfs/oem_prepare_rootfs.py" --root "$MNT" --board {shlex.quote(board)}
 '
 
@@ -1527,16 +1841,20 @@ e2fsck -fy /work/{board}-ubuntu2604.ext4 >/dev/null || [ "$?" -le 1 ]
 e2fsck -fn /work/{board}-ubuntu2604.ext4 >/dev/null
 chmod 0644 /work/{board}-ubuntu2604.ext4
 '
+printf '%s\\n' {shlex.quote(rootfs_fp)} > {shlex.quote(remote_rootfs_fp_file)}
 echo "ROOTFS_READY"
 """
-        transport.run_script(rootfs_outer_script, timeout_s=5400, as_root=True)
-        print(f"      Streaming sparse ext4 extents from board -> {rootfs_img} ...", flush=True)
-        pull_stats = transport.pull_sparse_file(remote_ext4, rootfs_img, timeout_s=1800)
-        print(
-            f"      Pulled {pull_stats['transferred_bytes'] / (1024**3):.2f} GiB across "
-            f"{pull_stats['extents']} extents (SHA-256 {str(pull_stats['extent_sha256'])[:16]}...)",
-            flush=True,
-        )
+                transport.run_script(rootfs_outer_script, timeout_s=5400, as_root=True)
+
+            print(f"      Streaming sparse ext4 extents from board -> {rootfs_img} ...", flush=True)
+            pull_stats = transport.pull_sparse_file(remote_ext4, rootfs_img, timeout_s=1800)
+            print(
+                f"      Pulled {pull_stats['transferred_bytes'] / (1024**3):.2f} GiB across "
+                f"{pull_stats['extents']} extents (SHA-256 {str(pull_stats['extent_sha256'])[:16]}...)",
+                flush=True,
+            )
+            ckpt["rootfs_fp"] = rootfs_fp
+            save_bundle_checkpoint(ckpt_path, ckpt)
 
     if need_board and args.clean_board_work:
         print(f"      Cleaning bundle workdir {remote_work} on target board (keeping {buildroot_dir} intact)...", flush=True)

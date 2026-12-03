@@ -218,18 +218,34 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool) -> dict[str, A
         builder = venv.EnvBuilder(with_pip=True)
         builder.create(str(venv_dir))
 
-    print(f"[venv] Syncing dependencies from {req_file.name} ...", flush=True)
-    run_cmd(
-        [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(req_file)],
-        cwd=REPO_ROOT,
-        timeout=240.0,
-        check=True,
-    )
+    req_sha = sha256_file(req_file) if req_file.is_file() else ""
+    req_stamp = venv_dir / ".devkit-req.sha256"
+    if req_sha and req_stamp.is_file() and req_stamp.read_text(encoding="utf-8", errors="ignore").strip() == req_sha:
+        print(f"[venv] [resume] Virtual environment up to date ({req_file.name} unchanged).", flush=True)
+    else:
+        print(f"[venv] Syncing dependencies from {req_file.name} ...", flush=True)
+        run_cmd(
+            [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(req_file)],
+            cwd=REPO_ROOT,
+            timeout=240.0,
+            check=True,
+        )
+        if req_sha:
+            req_stamp.write_text(req_sha + "\n", encoding="utf-8", newline="\n")
     return {
         "venv_dir": str(venv_dir.relative_to(REPO_ROOT)),
         "exists": True,
         "python": str(vpy),
     }
+
+
+def _subrepo_ready(dest: Path) -> bool:
+    if not (dest / ".git").exists():
+        return False
+    r_head = run_cmd(["git", "-C", str(dest), "rev-parse", "--verify", "HEAD"], timeout=10.0, check=False)
+    if r_head.returncode != 0:
+        return False
+    return any(p.name != ".git" for p in dest.iterdir())
 
 
 def ensure_subrepo(
@@ -250,7 +266,7 @@ def ensure_subrepo(
         git_prefix.extend(["-c", f"http.proxy={git_proxy}"])
 
     if check_only:
-        exists = git_dir.exists()
+        exists = _subrepo_ready(dest)
         head = None
         cur_branch = None
         autocrlf = None
@@ -273,27 +289,47 @@ def ensure_subrepo(
             "ntfs_case_sensitive": check_ntfs_case_sensitive(dest),
         }
 
-    if not git_dir.exists():
-        print(f"[repo] Cloning {label} ({repo_url} @ {branch}) -> {rel} ...", flush=True)
+    if not _subrepo_ready(dest):
+        resuming = git_dir.exists()
+        action_msg = "Resuming interrupted fetch for" if resuming else "Cloning"
+        print(f"[repo] {action_msg} {label} ({repo_url} @ {branch}) -> {rel} ...", flush=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if not dest.exists():
-            dest.mkdir(parents=True, exist_ok=True)
+        dest.mkdir(parents=True, exist_ok=True)
 
-        if os.name == "nt":
+        if os.name == "nt" and not any(dest.iterdir()):
             enable_ntfs_case_sensitive(dest)
+        elif os.name == "nt" and check_ntfs_case_sensitive(dest) is False:
+            raise RuntimeError(
+                f"Directory {dest} exists without NTFS case-sensitivity enabled; "
+                "remove it so setup_env.py can recreate it with case-sensitivity enabled."
+            )
 
-        clone_cmd = [*git_prefix, "-c", "core.autocrlf=false"]
+        if not git_dir.exists():
+            run_cmd(["git", "-C", str(dest), "init"], timeout=15.0, check=True)
+
+        run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
+        run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
         if os.name == "nt":
-            clone_cmd.extend(["-c", "core.symlinks=false"])
-        clone_cmd.extend(["clone", "-b", branch])
+            run_cmd(["git", "-C", str(dest), "config", "core.symlinks", "false"], timeout=10.0, check=True)
+
+        r_rem = run_cmd(["git", "-C", str(dest), "remote", "get-url", "origin"], timeout=10.0, check=False)
+        if r_rem.returncode == 0:
+            run_cmd(["git", "-C", str(dest), "remote", "set-url", "origin", repo_url], timeout=10.0, check=True)
+        else:
+            run_cmd(["git", "-C", str(dest), "remote", "add", "origin", repo_url], timeout=10.0, check=True)
+
+        fetch_cmd = [*git_prefix, "-C", str(dest), "fetch", "--prune"]
         if not full_clone:
-            clone_cmd.extend(["--depth", "1"])
-        clone_cmd.extend([repo_url, str(dest)])
-        run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
+            fetch_cmd.extend(["--depth", "1"])
+        fetch_cmd.extend(["origin", branch])
+        run_cmd(fetch_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
+        run_cmd(["git", "-C", str(dest), "checkout", "-f", "-B", branch, "FETCH_HEAD"], timeout=180.0, check=True)
     else:
         if update_existing:
             print(f"[repo] Fetching latest updates for {rel} ...", flush=True)
             run_cmd([*git_prefix, "-C", str(dest), "fetch", "--prune", "origin", branch], timeout=300.0, check=True)
+        else:
+            print(f"[repo] [resume] Reusing existing {rel} checkout.", flush=True)
 
     run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
     run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
@@ -562,9 +598,7 @@ def download_url_verified(
         if not expected_sha or sha256_file(dst) == expected_sha:
             return dst
 
-    req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
     tmp_dst = dst.with_name(f".{dst.name}.part")
-    tmp_dst.unlink(missing_ok=True)
 
     def _finalize(candidate: Path) -> Path:
         if expected_sha:
@@ -575,13 +609,36 @@ def download_url_verified(
         candidate.replace(dst)
         return dst
 
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp_dst.open("wb") as out_fh:
-            print(f"[host] Downloading release asset {url} -> {dst} ...", flush=True)
-            shutil.copyfileobj(resp, out_fh, length=1024 * 1024)
+    if tmp_dst.is_file() and expected_sha and tmp_dst.stat().st_size >= min_bytes and sha256_file(tmp_dst) == expected_sha:
         return _finalize(tmp_dst)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
-        tmp_dst.unlink(missing_ok=True)
+
+    existing_bytes = tmp_dst.stat().st_size if tmp_dst.is_file() else 0
+    headers = {"User-Agent": "DevKit/1.0"}
+    if existing_bytes > 0:
+        headers["Range"] = f"bytes={existing_bytes}-"
+    req = urllib.request.Request(url, headers=headers)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            status = getattr(resp, "status", 200)
+            if existing_bytes > 0 and status == 206:
+                print(
+                    f"[host] [resume] Continuing download of {fname} from byte {existing_bytes:,} -> {dst} ...",
+                    flush=True,
+                )
+                mode = "ab"
+            else:
+                if existing_bytes > 0:
+                    print(f"[host] Server returned HTTP {status}; restarting download {url} -> {dst} ...", flush=True)
+                else:
+                    print(f"[host] Downloading release asset {url} -> {dst} ...", flush=True)
+                mode = "wb"
+            with tmp_dst.open(mode) as out_fh:
+                shutil.copyfileobj(resp, out_fh, length=1024 * 1024)
+        return _finalize(tmp_dst)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416 and tmp_dst.is_file():
+            return _finalize(tmp_dst)
         # Fallback to `gh release download` if repository is private and `gh` CLI is authenticated
         if gh_match and shutil.which("gh"):
             repo_slug = gh_match.group(1)
@@ -598,7 +655,27 @@ def download_url_verified(
                 if r_gh.returncode == 0 and gh_file.is_file():
                     shutil.copy2(gh_file, tmp_dst)
                     return _finalize(tmp_dst)
-        if allow_404 and (not isinstance(exc, urllib.error.HTTPError) or exc.code in (401, 403, 404)):
+        if allow_404 and exc.code in (401, 403, 404):
+            return None
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError):
+        # Preserve `tmp_dst` on transient network interruption so the next run resumes via HTTP Range!
+        if gh_match and shutil.which("gh"):
+            repo_slug = gh_match.group(1)
+            with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
+                print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+                r_gh = subprocess.run(
+                    ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                gh_file = Path(tdir) / fname
+                if r_gh.returncode == 0 and gh_file.is_file():
+                    shutil.copy2(gh_file, tmp_dst)
+                    return _finalize(tmp_dst)
+        if allow_404:
             return None
         raise
 
@@ -658,13 +735,9 @@ def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
     if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
         return dst
     url = f"{UBUNTU_BASE_INDEX_URL}{tar_name}"
-    print(f"[host] Downloading {url} -> {dst} ...", flush=True)
-    req_tar = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
-    tmp_dst = dst.with_suffix(".part")
-    with urllib.request.urlopen(req_tar, timeout=300) as resp, tmp_dst.open("wb") as out:
-        shutil.copyfileobj(resp, out)
-    tmp_dst.replace(dst)
-    return dst
+    out = download_url_verified(url, dst, min_bytes=10 * 1024 * 1024, allow_404=False, timeout_s=300)
+    assert out is not None
+    return out
 
 
 def buildroot_shell_functions(buildroot_dir: str) -> str:
@@ -803,8 +876,14 @@ fi
         flush=True,
     )
 
-    _, state_out = run_board_root_script(
-        script=f"set -eu\nif [ -f {shlex.quote(buildroot_dir)}/etc/os-release ]; then echo EXISTING; else echo NEW; fi\n",
+    pkg_sha = hashlib.sha256(pkg_str.encode("utf-8")).hexdigest()[:16]
+    transport_chk, state_out = run_board_root_script(
+        script=(
+            f"set -eu\nBR={shlex.quote(buildroot_dir)}\n"
+            f"if [ -f \"$BR/.devkit-ready\" ] && [ \"$(cat \"$BR/.devkit-ready\" 2>/dev/null || true)\" = {shlex.quote(pkg_sha)} ]; then echo READY_FAST;\n"
+            f"elif [ -f \"$BR/etc/os-release\" ]; then echo EXISTING;\n"
+            f"else echo NEW; fi\n"
+        ),
         timeout_s=30,
         host=host,
         user=user,
@@ -812,6 +891,16 @@ fi
         adb_serial=adb_serial,
         sudo_pass=sudo_pass,
     )
+    if "READY_FAST" in state_out:
+        print(f"[board] [resume] Persistent buildroot at {buildroot_dir} already verified.", flush=True)
+        return {
+            "transport": transport_chk,
+            "mode": "reused",
+            "buildroot_dir": buildroot_dir,
+            "bootstrap_source": "persistent-cache",
+            "isolated_from_host_os": True,
+            "persistent_cache": True,
+        }
     already_initialized = "EXISTING" in state_out
     bootstrap_source = "persistent-cache"
     use_prebuilt_tar = False
@@ -934,6 +1023,7 @@ fi
 echo "BUILDROOT_OS=$PRETTY_NAME"
 gcc --version | head -n 1
 '
+printf '%s\n' {shlex.quote(pkg_sha)} > "$BR/.devkit-ready"
 """
     transport, out = run_board_root_script(
         script=install_script,

@@ -153,7 +153,9 @@ python tools/setup_env.py --prepare-board
 
 ### 3.5 端到端一键构建与组装 9008 刷机包（`build_9008_bundle.py` / `assemble_9008_package.py` / `flash_9008.py`）
 
-当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端 `/var/tmp/devkit-buildroot` 隔离沙箱内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 按阶段复用已有产物：
+当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端 `/var/tmp/devkit-buildroot` 隔离沙箱内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」。
+
+脚本默认开启**自动断点续跑与输入指纹校验（`--resume`）**：内核、U-Boot 与用户态 `.deb` 每完成一阶段即落盘归档至 `release/<board>/`，板端源码目录按 Git 树指纹免重复推送，且板端 `/var/tmp/devkit-buildroot-cache/` 持久保留 `ubuntu-base`、APT `.deb` 包缓存（装机结束在生成最终镜像前自动卸载，不占根分区空间）、`google-chrome` 安装包及用户态源码仓库；宿主机侧 `setup_env.py` 与 `assemble_9008_package.py` 的 GitHub Releases 大文件下载同步支持 `.part` HTTP `Range` 断点续传与未完成子仓原地 `git fetch` 续拉。中途因网络抖动或手动中断退出后，直接以原参数重新运行即可从中断阶段继续（如需忽略检查点强制全量重编可传 `--no-resume` 或 `--force-rebuild`；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 显式跳过指定阶段）：
 
 ```powershell
 # 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件）

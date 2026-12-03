@@ -44,7 +44,7 @@ tools/
 
 ## 2. 快速使用方法
 
-首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
+首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境；子仓拉取与 Release 大体积归档下载均支持中断后原地续传）。`build_9008_bundle.py` 默认启用断点续跑与指纹校验（`--resume`，强制全量重编可传 `--no-resume`），并在板端 `/var/tmp/devkit-buildroot-cache` 持久化缓存 APT `.deb` 归档与上游源码以避免失败重试时的重复网络拉取。随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
 # 0. 一键检查、初始化或脱敏导出开发板持久化隔离编译沙箱（支持从 release/shared/ 或 GitHub Releases 直接加载预构建沙箱包）
