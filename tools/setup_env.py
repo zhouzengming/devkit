@@ -34,12 +34,15 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 import venv
 
@@ -206,11 +209,89 @@ def enable_ntfs_case_sensitive(path: Path) -> None:
     run_cmd(["fsutil.exe", "file", "setCaseSensitiveInfo", str(path), "enable"], timeout=15.0, check=True)
 
 
+def normalize_proxy_url(raw: str) -> str:
+    """Normalize `<port>`, `<host>:<port>`, `<scheme>://<host>:<port>`, or `'none'` into a canonical proxy setting."""
+    val = raw.strip()
+    if not val:
+        return ""
+    if val.lower() in ("none", "direct", "off"):
+        return "direct"
+    if val.isdigit():
+        port_num = int(val)
+        if not (1 <= port_num <= 65535):
+            raise ValueError(f"Proxy port {val!r} out of range 1..65535")
+        return f"http://127.0.0.1:{port_num}"
+    if "://" not in val:
+        val = f"http://{val}"
+    parts = urllib.parse.urlsplit(val)
+    scheme = parts.scheme.lower()
+    if scheme == "socks5":
+        scheme = "socks5h"
+    if scheme not in ("http", "https", "socks5h", "socks4", "socks4a"):
+        raise ValueError(
+            f"Unsupported proxy scheme in {raw!r} (expected <port>, <host>:<port>, http://..., https://..., socks5h://..., or 'none')"
+        )
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid proxy port in {raw!r}: {exc}") from exc
+    if not parts.hostname or port is None or not (1 <= port <= 65535):
+        raise ValueError(
+            f"Proxy {raw!r} must include port 1..65535 (e.g. 7890, 127.0.0.1:7890, 192.168.1.10:7890, or socks5h://127.0.0.1:10808)"
+        )
+    return urllib.parse.urlunsplit((scheme, parts.netloc, parts.path, parts.query, parts.fragment))
+
+
+def verify_proxy_reachable(proxy_url: str, *, timeout: float = 3.0) -> None:
+    """Verify TCP reachability of an explicitly configured host proxy right at script startup."""
+    if not proxy_url or proxy_url == "direct":
+        return
+    parts = urllib.parse.urlsplit(proxy_url)
+    if not parts.hostname or parts.port is None:
+        raise ValueError(f"Invalid normalized proxy URL: {proxy_url!r}")
+    try:
+        with socket.create_connection((parts.hostname, parts.port), timeout=timeout):
+            pass
+    except OSError as exc:
+        raise RuntimeError(
+            f"Cannot connect to configured --proxy {proxy_url} ({exc}). "
+            f"Check that the proxy service on {parts.hostname}:{parts.port} is running and reachable."
+        ) from exc
+
+
+def open_url_with_proxy(req: urllib.request.Request, *, proxy: str = "", timeout: float = 30.0):
+    if proxy == "direct":
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    if proxy and proxy.startswith(("http://", "https://")):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch_bytes_with_proxy(url: str, *, proxy: str = "", timeout: float = 45.0) -> bytes:
+    """Fetch raw bytes over HTTP(S), honoring explicit HTTP(S)/SOCKS5 proxy or `'direct'`."""
+    norm = normalize_proxy_url(proxy) if proxy else ""
+    if norm.startswith("socks"):
+        curl_bin = shutil.which("curl")
+        if not curl_bin:
+            raise RuntimeError(f"SOCKS proxy {norm!r} requested, but `curl` is not installed in PATH.")
+        proc = run_cmd(
+            [curl_bin, "-fsSL", "-x", norm, "--max-time", str(max(5, int(timeout))), url],
+            timeout=timeout + 10.0,
+            check=True,
+        )
+        return proc.stdout
+    req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
+    with open_url_with_proxy(req, proxy=norm, timeout=timeout) as resp:
+        return resp.read()
+
+
 def venv_python_path(venv_dir: Path) -> Path:
     return venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool) -> dict[str, Any]:
+def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool, *, proxy: str = "") -> dict[str, Any]:
     vpy = venv_python_path(venv_dir)
     if check_only:
         return {
@@ -230,13 +311,18 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool) -> dict[str, A
         print(f"[venv] [resume] Virtual environment up to date ({req_file.name} unchanged).", flush=True)
     else:
         print(f"[venv] Syncing dependencies from {req_file.name} ...", flush=True)
-        # Standard venv `pip` lacks PySocks; strip `socks*` proxy env vars so `pip` does not fail with OSError
+        # Standard venv `pip` lacks PySocks; strip `socks*` (or all proxy vars when proxy=='direct'/explicit)
         pip_env = dict(os.environ)
         for k in list(pip_env.keys()):
-            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") and pip_env[k].strip().lower().startswith("socks"):
-                pip_env.pop(k, None)
+            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                if proxy or pip_env[k].strip().lower().startswith("socks"):
+                    pip_env.pop(k, None)
+        pip_cmd = [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+        if proxy and proxy.startswith(("http://", "https://")):
+            pip_cmd.extend(["--proxy", proxy])
+        pip_cmd.extend(["-r", str(req_file)])
         run_cmd(
-            [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(req_file)],
+            pip_cmd,
             cwd=REPO_ROOT,
             timeout=240.0,
             check=True,
@@ -249,6 +335,14 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool) -> dict[str, A
         "exists": True,
         "python": str(vpy),
     }
+
+
+def _git_proxy_prefix(git_proxy: str) -> list[str]:
+    if not git_proxy:
+        return ["git"]
+    if git_proxy == "direct":
+        return ["git", "-c", "http.proxy=", "-c", "https.proxy="]
+    return ["git", "-c", f"http.proxy={git_proxy}", "-c", f"https.proxy={git_proxy}"]
 
 
 def _subrepo_ready(dest: Path) -> bool:
@@ -273,9 +367,7 @@ def ensure_subrepo(
 ) -> dict[str, Any]:
     rel = dest.relative_to(REPO_ROOT).as_posix()
     git_dir = dest / ".git"
-    git_prefix = ["git"]
-    if git_proxy:
-        git_prefix.extend(["-c", f"http.proxy={git_proxy}"])
+    git_prefix = _git_proxy_prefix(git_proxy)
 
     if check_only:
         exists = _subrepo_ready(dest)
@@ -373,9 +465,7 @@ def ensure_host_git_repo(
     git_proxy: str = "",
 ) -> Path:
     """Clone or verify a lightweight userspace helper repository on the host PC (using host Git proxy/config)."""
-    git_prefix = ["git"]
-    if git_proxy:
-        git_prefix.extend(["-c", f"http.proxy={git_proxy}"])
+    git_prefix = _git_proxy_prefix(git_proxy)
 
     if not _subrepo_ready(dest):
         print(f"[repo] Fetching userspace source {label} ({repo_url}) -> {dest.relative_to(REPO_ROOT).as_posix()} ...", flush=True)
@@ -605,28 +695,41 @@ def download_url_verified(
     min_bytes: int = 20 * 1024 * 1024,
     allow_404: bool = False,
     timeout_s: int = 600,
+    proxy: str = "",
 ) -> Path | None:
     dst.parent.mkdir(parents=True, exist_ok=True)
+    norm_proxy = normalize_proxy_url(proxy) if proxy else ""
     expected_sha = expected_sha256.strip().lower()
     base_dir_url = url.rsplit("/", 1)[0]
     fname = url.rsplit("/", 1)[-1]
     gh_match = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/latest/download/([^/?#]+)$", url)
+    gh_env = dict(os.environ)
+    if norm_proxy == "direct":
+        for k in list(gh_env.keys()):
+            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                gh_env.pop(k, None)
+    elif norm_proxy:
+        gh_env["HTTPS_PROXY"] = norm_proxy
+        gh_env["HTTP_PROXY"] = norm_proxy
+        gh_env["ALL_PROXY"] = norm_proxy
 
     if not expected_sha:
         try:
-            req_sum = urllib.request.Request(f"{base_dir_url}/SHA256SUMS.txt", headers={"User-Agent": "DevKit/1.0"})
-            with urllib.request.urlopen(req_sum, timeout=15) as sresp:
-                for raw in sresp.read().decode("utf-8", errors="ignore").splitlines():
-                    parts = raw.strip().split(None, 1)
-                    if len(parts) == 2 and parts[1].lstrip("*") == fname:
-                        expected_sha = parts[0].lower()
-                        break
-        except (urllib.error.URLError, TimeoutError, OSError):
+            sum_txt = fetch_bytes_with_proxy(f"{base_dir_url}/SHA256SUMS.txt", proxy=norm_proxy, timeout=15.0).decode(
+                "utf-8", errors="ignore"
+            )
+            for raw in sum_txt.splitlines():
+                parts = raw.strip().split(None, 1)
+                if len(parts) == 2 and parts[1].lstrip("*") == fname:
+                    expected_sha = parts[0].lower()
+                    break
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
             if gh_match and shutil.which("gh"):
                 with tempfile.TemporaryDirectory(prefix="dk-gh-sum-") as tdir:
                     r_sum = subprocess.run(
                         ["gh", "release", "download", "-R", gh_match.group(1), "--pattern", "SHA256SUMS.txt", "--dir", tdir, "--clobber"],
                         capture_output=True,
+                        env=gh_env,
                         timeout=30,
                         check=False,
                     )
@@ -657,13 +760,47 @@ def download_url_verified(
         return _finalize(tmp_dst)
 
     existing_bytes = tmp_dst.stat().st_size if tmp_dst.is_file() else 0
+
+    if norm_proxy.startswith("socks"):
+        curl_bin = shutil.which("curl")
+        if curl_bin:
+            print(f"[host] Downloading {url} via proxy {norm_proxy} -> {dst} ...", flush=True)
+            r_curl = subprocess.run(
+                [curl_bin, "-fL", "-C", "-", "-x", norm_proxy, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
+                capture_output=True,
+                timeout=timeout_s + 30,
+                check=False,
+            )
+            if r_curl.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size >= min_bytes:
+                return _finalize(tmp_dst)
+            if gh_match and shutil.which("gh"):
+                repo_slug = gh_match.group(1)
+                with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
+                    print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+                    r_gh = subprocess.run(
+                        ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
+                        capture_output=True,
+                        text=True,
+                        env=gh_env,
+                        timeout=timeout_s,
+                        check=False,
+                    )
+                    gh_file = Path(tdir) / fname
+                    if r_gh.returncode == 0 and gh_file.is_file():
+                        shutil.copy2(gh_file, tmp_dst)
+                        return _finalize(tmp_dst)
+            if allow_404:
+                return None
+            err_txt = r_curl.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"curl download failed via {norm_proxy} for {url}: {err_txt}")
+
     headers = {"User-Agent": "DevKit/1.0"}
     if existing_bytes > 0:
         headers["Range"] = f"bytes={existing_bytes}-"
     req = urllib.request.Request(url, headers=headers)
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with open_url_with_proxy(req, proxy=norm_proxy, timeout=timeout_s) as resp:
             status = getattr(resp, "status", 200)
             if existing_bytes > 0 and status == 206:
                 print(
@@ -692,6 +829,7 @@ def download_url_verified(
                     ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
                     capture_output=True,
                     text=True,
+                    env=gh_env,
                     timeout=timeout_s,
                     check=False,
                 )
@@ -712,6 +850,7 @@ def download_url_verified(
                     ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
                     capture_output=True,
                     text=True,
+                    env=gh_env,
                     timeout=timeout_s,
                     check=False,
                 )
@@ -729,6 +868,7 @@ def resolve_prebuilt_buildroot_archive(
     explicit_archive: str,
     release_url: str,
     from_ubuntu_base: bool,
+    proxy: str = "",
 ) -> tuple[Path | None, str]:
     if from_ubuntu_base:
         return None, "ubuntu-base"
@@ -736,7 +876,7 @@ def resolve_prebuilt_buildroot_archive(
     if explicit_archive:
         if explicit_archive.startswith(("http://", "https://")):
             fname = explicit_archive.rsplit("/", 1)[-1] or BUILDROOT_ARCHIVE_NAME
-            dl = download_url_verified(explicit_archive, REPO_ROOT / "scratch" / "shared" / fname, allow_404=False)
+            dl = download_url_verified(explicit_archive, REPO_ROOT / "scratch" / "shared" / fname, allow_404=False, proxy=proxy)
             assert dl is not None
             return dl, f"url:{explicit_archive}"
         p = Path(explicit_archive).resolve()
@@ -759,6 +899,7 @@ def resolve_prebuilt_buildroot_archive(
             release_url,
             REPO_ROOT / "scratch" / "shared" / BUILDROOT_ARCHIVE_NAME,
             allow_404=True,
+            proxy=proxy,
         )
         if dl is not None:
             return dl, f"github-release:{release_url}"
@@ -766,11 +907,9 @@ def resolve_prebuilt_buildroot_archive(
     return None, "ubuntu-base"
 
 
-def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
+def fetch_ubuntu_base_on_host(cache_dir: Path, *, proxy: str = "") -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(UBUNTU_BASE_INDEX_URL, headers={"User-Agent": "DevKit/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        html = resp.read().decode("utf-8", errors="ignore")
+    html = fetch_bytes_with_proxy(UBUNTU_BASE_INDEX_URL, proxy=proxy, timeout=30.0).decode("utf-8", errors="ignore")
     m = re.search(r"ubuntu-base-26\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz", html)
     if not m:
         raise RuntimeError(f"Could not find Ubuntu 26.04 arm64 tarball in {UBUNTU_BASE_INDEX_URL}")
@@ -779,7 +918,7 @@ def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
     if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
         return dst
     url = f"{UBUNTU_BASE_INDEX_URL}{tar_name}"
-    out = download_url_verified(url, dst, min_bytes=10 * 1024 * 1024, allow_404=False, timeout_s=300)
+    out = download_url_verified(url, dst, min_bytes=10 * 1024 * 1024, allow_404=False, timeout_s=300, proxy=proxy)
     assert out is not None
     return out
 
@@ -1051,6 +1190,7 @@ def prepare_target_board(
     adb_serial: str,
     sudo_pass: str,
     check_only: bool,
+    proxy: str = "",
 ) -> dict[str, Any]:
     buildroot_dir = resolve_board_buildroot_dir(
         requested_dir=buildroot_dir,
@@ -1171,6 +1311,7 @@ fi
             explicit_archive=buildroot_archive,
             release_url=buildroot_release_url,
             from_ubuntu_base=from_ubuntu_base or (ubuntu_base_tar is not None),
+            proxy=proxy,
         )
         if prebuilt_tar is not None:
             bootstrap_source = prebuilt_src
@@ -1195,6 +1336,30 @@ fi
                 ssh_key=ssh_key,
                 adb_serial=adb_serial,
             )
+        elif proxy and proxy != "direct":
+            bootstrap_source = "ubuntu-base+apt"
+            _, cache_out = run_board_root_script(
+                script=(
+                    f"set -eu\nCACHE_TAR={shlex.quote(remote_tar_cache)}\nBR={shlex.quote(buildroot_dir)}\n"
+                    'if [ -f "$BR/etc/os-release" ] || [ -s "$CACHE_TAR" ]; then echo TAR_READY; else echo NEED_HOST_UPLOAD; fi\n'
+                ),
+                timeout_s=30,
+                host=host,
+                user=user,
+                ssh_key=ssh_key,
+                adb_serial=adb_serial,
+                sudo_pass=sudo_pass,
+            )
+            if "NEED_HOST_UPLOAD" in cache_out:
+                local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared", proxy=proxy)
+                push_file_to_board(
+                    local_path=local_tar,
+                    remote_path=remote_tar_cache,
+                    host=host,
+                    user=user,
+                    ssh_key=ssh_key,
+                    adb_serial=adb_serial,
+                )
         else:
             bootstrap_source = "ubuntu-base+apt"
             probe_dl_script = f"""
@@ -1232,7 +1397,7 @@ echo "NEED_HOST_UPLOAD"
                 sudo_pass=sudo_pass,
             )
             if "NEED_HOST_UPLOAD" in dl_out:
-                local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared")
+                local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared", proxy=proxy)
                 push_file_to_board(
                     local_path=local_tar,
                     remote_path=remote_tar_cache,
@@ -1506,7 +1671,12 @@ def main() -> int:
     ap.add_argument("--skip-uboot-repo", action="store_true", help="Skip cloning/checking uefi/u-boot/src")
     ap.add_argument("--full-clone", action="store_true", help="Clone full Git history instead of shallow --depth 1")
     ap.add_argument("--update-repos", action="store_true", help="Run `git fetch --prune` on already-cloned sub-repos")
-    ap.add_argument("--git-proxy", default="", help="Optional Git proxy URL (e.g. socks5h://127.0.0.1:10808)")
+    ap.add_argument(
+        "--proxy",
+        default="",
+        help="Host network proxy (<port>, <host>:<port>, <scheme>://<host>:<port>, or 'none' for direct; e.g. 7890, 192.168.1.10:7890, socks5h://127.0.0.1:10808)",
+    )
+    ap.add_argument("--git-proxy", default="", help="Alias for --proxy (backward compatibility)")
     ap.add_argument("--qpst-dir", type=Path, help="Optional directory containing QSaharaServer and fh_loader")
     ap.add_argument(
         "--prepare-board",
@@ -1553,6 +1723,16 @@ def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit(f"ERROR: Python 3.10+ required (found {sys.version.split()[0]})")
 
+    try:
+        host_proxy = normalize_proxy_url(args.proxy or args.git_proxy)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+    if host_proxy and not args.check_only:
+        try:
+            verify_proxy_reachable(host_proxy)
+        except RuntimeError as exc:
+            raise SystemExit(f"ERROR: {exc}") from exc
+
     boards = ("fv01", "fv04") if args.board == "all" else (args.board,)
     board_cfgs = {b: parse_simple_yaml(REPO_ROOT / "boards" / f"{b}.yaml") for b in boards}
 
@@ -1576,7 +1756,12 @@ def main() -> int:
 
     venv_status: dict[str, Any] | None = None
     if not args.skip_venv:
-        venv_status = ensure_venv(REPO_ROOT / ".venv", REPO_ROOT / "requirements.txt", check_only=args.check_only)
+        venv_status = ensure_venv(
+            REPO_ROOT / ".venv",
+            REPO_ROOT / "requirements.txt",
+            check_only=args.check_only,
+            proxy=host_proxy,
+        )
 
     sample_cfg = next(iter(board_cfgs.values()))
     subrepos: list[dict[str, Any]] = []
@@ -1591,7 +1776,7 @@ def main() -> int:
                 check_only=args.check_only,
                 full_clone=args.full_clone,
                 update_existing=args.update_repos,
-                git_proxy=args.git_proxy,
+                git_proxy=host_proxy,
             )
         )
     if not args.skip_uboot_repo:
@@ -1605,7 +1790,7 @@ def main() -> int:
                 check_only=args.check_only,
                 full_clone=args.full_clone,
                 update_existing=args.update_repos,
-                git_proxy=args.git_proxy,
+                git_proxy=host_proxy,
             )
         )
 
@@ -1615,14 +1800,14 @@ def main() -> int:
             dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
             repo_url=FASTRPC_PUBLIC_REPO,
             commit=FASTRPC_PUBLIC_COMMIT,
-            git_proxy=args.git_proxy,
+            git_proxy=host_proxy,
         )
         if "fv04" in boards:
             ensure_host_git_repo(
                 label="qcom-va-driver",
                 dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
                 repo_url=QCOM_VA_DRIVER_REPO,
-                git_proxy=args.git_proxy,
+                git_proxy=host_proxy,
             )
 
     board_prep: dict[str, Any] | None = None
@@ -1640,6 +1825,7 @@ def main() -> int:
             adb_serial=args.adb_serial,
             sudo_pass=args.sudo_pass,
             check_only=args.check_only,
+            proxy=host_proxy,
         )
 
     exported_buildroot: dict[str, Any] | None = None
@@ -1664,6 +1850,7 @@ def main() -> int:
     report: dict[str, Any] = {
         "mode": "check-only" if args.check_only else "setup",
         "boards": list(boards),
+        "host_proxy": host_proxy or None,
         "host_tools": host_tools,
         "venv": venv_status,
         "subrepositories": subrepos,

@@ -35,6 +35,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+if str(REPO_ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+from setup_env import fetch_bytes_with_proxy, normalize_proxy_url, verify_proxy_reachable  # noqa: E402
 
 FDT_MAGIC = 0xD00DFEED
 FDT_BEGIN_NODE = 1
@@ -59,14 +63,12 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def fetch_upstream_or_cached(rel_url: str, local_candidates: list[Path]) -> tuple[bytes, str]:
+def fetch_upstream_or_cached(rel_url: str, local_candidates: list[Path], *, proxy: str = "") -> tuple[bytes, str]:
     for cand in local_candidates:
         if cand.is_file():
             return cand.read_bytes(), f"cached:{cand.relative_to(REPO_ROOT).as_posix() if cand.is_relative_to(REPO_ROOT) else cand}"
     url = f"{LINUX_FIRMWARE_PLAIN}/{rel_url}"
-    req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        return resp.read(), url
+    return fetch_bytes_with_proxy(url, proxy=proxy, timeout=45.0), url
 
 
 # ---------------------------------------------------------------------------
@@ -575,7 +577,7 @@ def load_fv04_sources_from_backup(backup_dir: Path, prev_stage: Path, rootfs_fw_
     return mem_fs
 
 
-def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
 
     def put(rel_path: str, data: bytes, source_desc: str) -> None:
@@ -641,7 +643,7 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
         venus_mbn = mem_fs["/cached/venus.mbn"]
         venus_src = f"{LINUX_FIRMWARE_PLAIN}/qcom/vpu-2.0/venus.mbn"
     else:
-        venus_mbn, venus_src = fetch_upstream_or_cached("qcom/vpu-2.0/venus.mbn", [])
+        venus_mbn, venus_src = fetch_upstream_or_cached("qcom/vpu-2.0/venus.mbn", [], proxy=proxy)
     verify_single_file_elf(venus_mbn)
     put("qcom/vpu-2.0/venus.mbn", venus_mbn, venus_src)
 
@@ -669,7 +671,7 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
         wcn6855_b2_src = f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + FV01 /firmware/image/bdwlan.e* entries"
         added_wcn6855 = 0
     else:
-        up_11k_b2, _ = fetch_upstream_or_cached("ath11k/WCN6855/hw2.0/board-2.bin", [])
+        up_11k_b2, _ = fetch_upstream_or_cached("ath11k/WCN6855/hw2.0/board-2.bin", [], proxy=proxy)
         b2_entries_11k, b2_other_11k = parse_ath_board2(up_11k_b2, ATH_BOARD_MAGIC_11K)
         added_wcn6855 = 0
         for k, v in sorted(mem_fs.items()):
@@ -698,7 +700,7 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
     return sorted_list, meta
 
 
-def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from build_audioreach_tplg import UPSTREAM_HDK_TPLG_SHA256, build_audioreach_secondary_mi2s_tplg
 
     records: dict[str, dict[str, Any]] = {}
@@ -759,7 +761,7 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
         qup_elf = trim_partition_elf(mem_fs["/tmp/qupfw_a.bin"])
         put("qcom/qcs8550/qupv3fw.elf", qup_elf, "qupfw_a[:elf_end]")
 
-    base_tplg, _ = fetch_upstream_or_cached("qcom/sm8550/SM8550-HDK-tplg.bin", [])
+    base_tplg, _ = fetch_upstream_or_cached("qcom/sm8550/SM8550-HDK-tplg.bin", [], proxy=proxy)
     if sha256_bytes(base_tplg) != UPSTREAM_HDK_TPLG_SHA256:
         raise RuntimeError("Upstream SM8550-HDK-tplg.bin SHA-256 mismatch")
     tplg_bytes = build_audioreach_secondary_mi2s_tplg(base_tplg)
@@ -776,12 +778,12 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path) -> tuple[list[dict[st
     if "/cached/wcn7850-amss.bin" in mem_fs:
         amss_bin = mem_fs["/cached/wcn7850-amss.bin"]
     else:
-        amss_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/amss.bin", [])
+        amss_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/amss.bin", [], proxy=proxy)
     if "/cached/wcn7850-m3.bin" in mem_fs:
         m3_bin = mem_fs["/cached/wcn7850-m3.bin"]
     else:
-        m3_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/m3.bin", [])
-    up_b2, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/board-2.bin", [])
+        m3_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/m3.bin", [], proxy=proxy)
+    up_b2, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/board-2.bin", [], proxy=proxy)
 
     b2_entries, b2_other_ies = parse_ath_board2(up_b2, ATH_BOARD_MAGIC_12K)
     pci_prefix = "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107"
@@ -856,7 +858,19 @@ def main() -> int:
     )
     ap.add_argument("--out-dir", type=Path, help="Output staging directory (default: firmware/staging/<board>)")
     ap.add_argument("--manifest", type=Path, help="Output JSON manifest (default: firmware/manifests/<board>-firmware-staging.json)")
+    ap.add_argument(
+        "--proxy",
+        default="",
+        help="Host network proxy (<port>, <host>:<port>, <scheme>://<host>:<port>, or 'none' for direct) when fetching upstream linux-firmware blobs",
+    )
     args = ap.parse_args()
+
+    try:
+        host_proxy = normalize_proxy_url(args.proxy)
+        if host_proxy:
+            verify_proxy_reachable(host_proxy)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
 
     stage_root = (args.out_dir.resolve() if args.out_dir else (REPO_ROOT / "firmware" / "staging" / args.board))
     manifest_path = (args.manifest.resolve() if args.manifest else (REPO_ROOT / "firmware" / "manifests" / f"{args.board}-firmware-staging.json"))
@@ -885,9 +899,9 @@ def main() -> int:
 
     try:
         if args.board == "fv01":
-            files_list, extra_meta = stage_fv01(mem_fs, tmp_stage)
+            files_list, extra_meta = stage_fv01(mem_fs, tmp_stage, proxy=host_proxy)
         else:
-            files_list, extra_meta = stage_fv04(mem_fs, tmp_stage)
+            files_list, extra_meta = stage_fv04(mem_fs, tmp_stage, proxy=host_proxy)
     except Exception:
         shutil.rmtree(tmp_stage, ignore_errors=True)
         raise

@@ -8,7 +8,7 @@
 # 只读检查宿主机环境与板端隔离沙箱状态
 python tools/setup_env.py --check-only --prepare-board
 
-# 一键完成宿主机 .venv 初始化、子仓检出与板端 /var/tmp/devkit-buildroot 隔离编译沙箱部署
+# 一键完成宿主机 .venv 初始化、子仓检出与板端 /var/tmp/devkit-buildroot 隔离编译沙箱部署（宿主机可显式指定 --proxy 7890 / 192.168.1.10:7890 / socks5h://127.0.0.1:10808 / none）
 python tools/setup_env.py --prepare-board
 
 # 将板端已就绪的隔离编译沙箱脱敏打包导出至 release/shared/devkit-buildroot-ubuntu26.04-arm64.tar.gz（附带 manifest 与 SHA256SUMS.txt，可直接上传 GitHub Releases）
@@ -155,13 +155,13 @@ python tools/setup_env.py --prepare-board
 
 当开发板通过 USB ADB 或 SSH 在线时（兼容原厂 Ubuntu、原厂 Qualcomm Linux `LE` 及主线 Ubuntu，宿主机侧脚本均按 POSIX / BusyBox 参数规范编写），可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端持久化隔离沙箱（默认 `/var/tmp/devkit-buildroot`，`/var/tmp` 为 `tmpfs` 或小于 `16 GiB` 时自动回退至 `/overlay/devkit-buildroot`）内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」。
 
-脚本默认开启**自动断点续跑与输入指纹校验（`--resume`）**：内核、U-Boot 与用户态 `.deb` 每完成一阶段即落盘归档至 `release/<board>/`，板端源码目录按 Git 树指纹免重复推送，且板端 `/var/tmp/devkit-buildroot-cache/` 持久保留 `ubuntu-base`、APT `.deb` 包缓存（装机结束在生成最终镜像前自动卸载，不占根分区空间）、`google-chrome` 安装包及用户态源码仓库；宿主机侧 `setup_env.py` 与 `assemble_9008_package.py` 的 GitHub Releases 大文件下载同步支持 `.part` HTTP `Range` 断点续传与未完成子仓原地 `git fetch` 续拉。中途因网络抖动或手动中断退出后，直接以原参数重新运行即可从中断阶段继续（如需忽略检查点强制全量重编可传 `--no-resume` 或 `--force-rebuild`；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 显式跳过指定阶段）：
+脚本默认开启**自动断点续跑与输入指纹校验（`--resume`）**：内核、U-Boot 与用户态 `.deb` 每完成一阶段即落盘归档至 `release/<board>/`，板端源码目录按 Git 树指纹免重复推送，且板端 `/var/tmp/devkit-buildroot-cache/` 持久保留 `ubuntu-base`、APT `.deb` 包缓存（装机结束在生成最终镜像前自动卸载，不占根分区空间）、`google-chrome` 安装包及用户态源码仓库；宿主机侧 `setup_env.py`、`stage_board_firmware.py`、`assemble_9008_package.py` 与 `build_9008_bundle.py` 均支持在启动时通过 `--proxy <[协议://][地址:]端口|none>`（例如 `--proxy 7890`、`--proxy 192.168.1.10:7890`、`--proxy socks5h://127.0.0.1:10808` 或强制直连 `--proxy none`）固定宿主机外网下载通道并在启动首秒校验端口连通性（开发板侧始终保持境内镜像直连或离线，不配置代理），同时 GitHub Releases 大文件下载支持 `.part` HTTP `Range` 断点续传与未完成子仓原地 `git fetch` 续拉。中途因网络抖动或手动中断退出后，直接以原参数重新运行即可从中断阶段继续（如需忽略检查点强制全量重编可传 `--no-resume` 或 `--force-rebuild`；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 显式跳过指定阶段）：
 
 ```powershell
 # 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --dry-run
 
-# 1. 通过 USB ADB 一键从源码完整构建并产出 FV04 9008 刷机包（可选附带本地 QAIRT 与官方 Chrome）
+# 1. 通过 USB ADB 一键从源码完整构建并产出 FV04 9008 刷机包（可选附带宿主机 --proxy、本地 QAIRT 与官方 Chrome）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py `
   --board fv04 `
   --qairt-src "C:\Qualcomm\AIStack\QAIRT\2.52.0.261104" `

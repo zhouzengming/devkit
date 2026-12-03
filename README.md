@@ -50,7 +50,7 @@
 git clone https://github.com/zhouzengming/devkit.git
 cd devkit
 
-# 一键初始化宿主机 .venv 与内核/U-Boot 子仓（仅做只读体检可加 --check-only；板端在线可加 --prepare-board）
+# 一键初始化宿主机 .venv 与内核/U-Boot 子仓（仅做只读体检可加 --check-only；板端在线可加 --prepare-board；宿主机走代理可加 --proxy 7890 或 --proxy 192.168.1.10:7890）
 python tools/setup_env.py
 ```
 
@@ -115,6 +115,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度在线开发板 `/var/tmp/devkit-buildroot` 隔离沙箱完成「实机分区只读备份与固件提取 → 内核、U-Boot 与定制用户态 `.deb` 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 自动拉取 GitHub Releases 签名 9008 编程器并组装校验 6-LUN 刷机包」全流程（无需准备原厂 9008 ROM 包；默认开启阶段断点续跑与持久化包/源码缓存，中断后原命令重跑即可续传）：
 
 ```powershell
+# 宿主机需走代理拉取海外资源时可附加 --proxy <[协议://][地址:]端口>（如 --proxy 7890 或 --proxy 192.168.1.10:7890；板端保持境内直连/离线不变）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --install-google-chrome
 ```
 

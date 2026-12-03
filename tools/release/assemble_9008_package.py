@@ -40,7 +40,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from setup_env import download_url_verified  # noqa: E402
+from setup_env import download_url_verified, normalize_proxy_url, verify_proxy_reachable  # noqa: E402
 
 SECTOR_SIZE = 4096
 EXT4_SUPER_MAGIC = 0xEF53
@@ -872,6 +872,8 @@ def stage_payload_binary(
     release_dir: Path,
     firmware_sources: list[Path],
     explicit_overrides: dict[str, Path | None],
+    *,
+    proxy: str = "",
 ) -> None:
     override = explicit_overrides.get(filename)
     if override:
@@ -950,6 +952,7 @@ def stage_payload_binary(
                 min_bytes=65536,
                 allow_404=True,
                 timeout_s=180,
+                proxy=proxy,
             )
             if dl is not None and dl.is_file():
                 shutil.copy2(dl, dst)
@@ -1051,7 +1054,19 @@ def main() -> int:
         help="Merge unallocated 4 KiB gaps <= N blocks (zero-filled) between allocated runs to avoid thousands of tiny chunks (default: 256 = 1 MiB; 0 disables)",
     )
     ap.add_argument("--no-flasher", action="store_true", help="Do not copy standalone flash_9008.py into the output package")
+    ap.add_argument(
+        "--proxy",
+        default="",
+        help="Host network proxy (<port>, <host>:<port>, <scheme>://<host>:<port>, or 'none' for direct) when downloading Firehose programmer from GitHub Releases",
+    )
     args = ap.parse_args()
+
+    try:
+        host_proxy = normalize_proxy_url(args.proxy)
+        if host_proxy and not args.verify_only:
+            verify_proxy_reachable(host_proxy)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
 
     if args.verify_only:
         res = verify_package(args.verify_only.resolve(), args.board)
@@ -1122,6 +1137,7 @@ def main() -> int:
             release_dir,
             fw_sources,
             overrides,
+            proxy=host_proxy,
         )
 
     # 4. Chunk allocated blocks of --rootfs-img and render rawprogram_unsparse0.xml

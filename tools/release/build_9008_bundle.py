@@ -51,10 +51,14 @@ from setup_env import (  # noqa: E402
     FASTRPC_PUBLIC_REPO,
     QCOM_VA_DRIVER_REPO,
     buildroot_shell_functions,
+    download_url_verified,
     ensure_adb_root,
     ensure_host_git_repo,
+    fetch_ubuntu_base_on_host,
+    normalize_proxy_url,
     parse_simple_yaml,
     resolve_board_buildroot_dir,
+    verify_proxy_reachable,
 )
 
 RELEASE_DIR_PATH = str(SCRIPT_DIR)
@@ -991,6 +995,11 @@ def main() -> int:
     ap.add_argument("--adb-serial", default="", help="Explicit ADB serial when multiple boards are attached")
     ap.add_argument("--sudo-pass", default="password", help="Board sudo password if non-root (default: password)")
     ap.add_argument(
+        "--proxy",
+        default="",
+        help="Host network proxy (<port>, <host>:<port>, <scheme>://<host>:<port>, or 'none' for direct; e.g. 7890, 192.168.1.10:7890, socks5h://127.0.0.1:10808)",
+    )
+    ap.add_argument(
         "--buildroot-dir",
         default=DEFAULT_BOARD_BUILDROOT,
         help=f"Persistent isolated Ubuntu 26.04 chroot on target board (default: {DEFAULT_BOARD_BUILDROOT})",
@@ -1061,6 +1070,13 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="Validate inputs and print the 6-stage build plan without executing")
     args = ap.parse_args()
     resume = bool(args.resume) and not bool(args.force_rebuild)
+
+    try:
+        host_proxy = normalize_proxy_url(args.proxy)
+        if host_proxy and not args.dry_run:
+            verify_proxy_reachable(host_proxy)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
 
     board = args.board
     buildroot_dir = args.buildroot_dir
@@ -1148,6 +1164,7 @@ def main() -> int:
     plan = {
         "board": board,
         "soc": cfg["soc"]["part_number"],
+        "host_proxy": host_proxy or None,
         "transport": transport.describe() if need_board else "offline-only",
         "isolated_board_buildroot": buildroot_dir if need_buildroot else None,
         "persistent_board_buildroot": True,
@@ -1230,6 +1247,8 @@ def main() -> int:
                 prep_args.extend(["--ssh-key", args.ssh_key])
         elif args.adb_serial:
             prep_args.extend(["--adb-serial", args.adb_serial])
+        if host_proxy:
+            prep_args.extend(["--proxy", host_proxy])
         prep_args.extend(["--sudo-pass", args.sudo_pass])
         run_host_py("tools/setup_env.py", prep_args, timeout_s=960)
 
@@ -1271,6 +1290,8 @@ def main() -> int:
             fw_args.extend(["--adb", "--sudo-pass", args.sudo_pass])
             if args.adb_serial:
                 fw_args.extend(["--adb-serial", args.adb_serial])
+        if host_proxy:
+            fw_args.extend(["--proxy", host_proxy])
         run_host_py("tools/firmware/stage_board_firmware.py", fw_args, timeout_s=300)
         _, fw_manifest_sha = is_firmware_staged_cleanly(board, fw_stage_dir)
 
@@ -1630,6 +1651,7 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                     label="qcom-va-driver",
                     dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
                     repo_url=QCOM_VA_DRIVER_REPO,
+                    git_proxy=host_proxy,
                 )
                 deb_stage_entries.append((qva_local, "qcom-va-driver"))
             transport.run_script(
@@ -1665,6 +1687,7 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
             dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
             repo_url=FASTRPC_PUBLIC_REPO,
             commit=FASTRPC_PUBLIC_COMMIT,
+            git_proxy=host_proxy,
         )
 
         qairt_desc = ""
@@ -1742,10 +1765,47 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                 for deb in all_extra_debs:
                     rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
 
+                cache_root = f"{buildroot_dir}-cache"
+                cached_ubase = f"{cache_root}/ubuntu-base-26.04-arm64.tar.gz"
+                cached_chrome = f"{cache_root}/downloads/google-chrome-stable_current_arm64.deb"
+
+                if args.install_google_chrome and host_proxy and host_proxy != "direct":
+                    has_board_chrome = (
+                        transport.run_script(
+                            f"if [ -s {shlex.quote(cached_chrome)} ]; then echo YES; else echo NO; fi",
+                            timeout_s=20,
+                            as_root=False,
+                        ).strip()
+                        == "YES"
+                    )
+                    if not has_board_chrome:
+                        chrome_local = download_url_verified(
+                            GOOGLE_CHROME_ARM64_DEB_URL,
+                            REPO_ROOT / "scratch" / "shared" / "google-chrome-stable_current_arm64.deb",
+                            min_bytes=50 * 1024 * 1024,
+                            allow_404=False,
+                            timeout_s=300,
+                            proxy=host_proxy,
+                        )
+                        if chrome_local is not None and chrome_local.is_file():
+                            rootfs_bundle_entries.append((chrome_local, "debs/google-chrome-stable_current_arm64.deb"))
+
                 transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
 
                 if args.ubuntu_base_tar:
                     transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
+                elif host_proxy and host_proxy != "direct":
+                    has_board_ubase = (
+                        transport.run_script(
+                            f"if [ -s {shlex.quote(cached_ubase)} ]; then echo YES; else echo NO; fi",
+                            timeout_s=20,
+                            as_root=False,
+                        ).strip()
+                        == "YES"
+                    )
+                    if not has_board_ubase:
+                        local_ubase = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared", proxy=host_proxy)
+                        transport.push_file_stream(local_ubase, f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
 
                 chroot_qairt = ""
                 if args.qairt_src:
@@ -1767,8 +1827,6 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
 
                 install_chrome_flag = "1" if args.install_google_chrome else "0"
                 helpers = buildroot_shell_functions(buildroot_dir)
-                cache_root = f"{buildroot_dir}-cache"
-                cached_ubase = f"{cache_root}/ubuntu-base-26.04-arm64.tar.gz"
 
                 # Reuse cached ubuntu-base + persistent APT & Chrome download caches across retries!
                 rootfs_outer_script = f"""
@@ -1793,7 +1851,9 @@ trap cleanup_all EXIT
 cleanup_all
 
 mkdir -p "$CACHE_ROOT" "$APT_CACHE/partial" "$DL_CACHE"
-if [ ! -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ -s "$CACHE_TAR" ]; then
+if [ -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ ! -s "$CACHE_TAR" ]; then
+    cp -f "$WORK/ubuntu-base-26.04-arm64.tar.gz" "$CACHE_TAR"
+elif [ ! -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ -s "$CACHE_TAR" ]; then
     cp -f "$CACHE_TAR" "$WORK/ubuntu-base-26.04-arm64.tar.gz"
 fi
 
@@ -1910,11 +1970,17 @@ if [ "{install_chrome_flag}" = "1" ] || ls "$RSTAGE"/debs/*.deb >/dev/null 2>&1;
     fi
     if [ "{install_chrome_flag}" = "1" ]; then
         CHROME_CACHE=/cache/downloads/google-chrome-stable_current_arm64.deb
-        if ! dpkg-deb -I "$CHROME_CACHE" >/dev/null 2>&1; then
-            curl -fL -C - --retry 3 --max-time 300 -o "$CHROME_CACHE.part" {shlex.quote(GOOGLE_CHROME_ARM64_DEB_URL)}
-            mv -f "$CHROME_CACHE.part" "$CHROME_CACHE"
+        if [ -s "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb" ]; then
+            if ! dpkg-deb -I "$CHROME_CACHE" >/dev/null 2>&1; then
+                cp -f "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb" "$CHROME_CACHE"
+            fi
+        else
+            if ! dpkg-deb -I "$CHROME_CACHE" >/dev/null 2>&1; then
+                curl -fL -C - --retry 3 --max-time 300 -o "$CHROME_CACHE.part" {shlex.quote(GOOGLE_CHROME_ARM64_DEB_URL)}
+                mv -f "$CHROME_CACHE.part" "$CHROME_CACHE"
+            fi
+            cp -f "$CHROME_CACHE" "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb"
         fi
-        cp -f "$CHROME_CACHE" "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb"
     fi
     cat > "$MNT/usr/sbin/policy-rc.d" << "PEOF"
 #!/bin/sh
@@ -2008,6 +2074,8 @@ echo "ROOTFS_READY"
     ]
     if args.programmer:
         asm_args.extend(["--programmer", str(args.programmer.resolve())])
+    if host_proxy:
+        asm_args.extend(["--proxy", host_proxy])
     asm_out = run_host_py("tools/release/assemble_9008_package.py", asm_args, timeout_s=900)
 
     if args.clean_temp_rootfs and not args.skip_rootfs and rootfs_img.is_file():
