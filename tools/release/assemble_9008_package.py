@@ -514,14 +514,13 @@ def simulate_gpt_patches_and_verify(pkg_dir: Path, layout: dict[str, Any], extra
                 )
 
 
-def verify_fv04_devcfg_qupac(devcfg_path: Path) -> str:
-    """Verify FV04 Gunyah Hyp DevCfg (`/dev/buses/qupac/31`) grants HLOS FIFO access to 40-pin QUPv3 SEs.
+def inspect_fv04_devcfg_qupac(devcfg_path: Path) -> dict[str, Any]:
+    """Inspect FV04 Gunyah Hyp DevCfg (`/dev/buses/qupac/31` & `/31/02/01/00`) HLOS FIFO QUPAC entries.
 
     Early public FV04 factory ROMs (e.g. `2025-07-25` signed `A8550BF1-Ubuntu-2025112013.zip` / `LE_0730`)
-    shipped uncustomized KalamaP HDK QUPAC tables where `SE 0x09` (`i2c1`) and `SE 0x0b` (`i2c3`) are unmapped,
-    `SE 0x0a` (`uart2`) is GSI-only (`b_allow_fifo=0`), `SE 0x0e` (`spi6` CAN) belongs to `ADSP`, and `SE 0x12`
-    (`spi10`) loads UART instead of SPI firmware — causing an immediate Gunyah Stage-2 XPU Synchronous External
-    Abort when mainline `qcs8550-fv04.dtb` probes the 40-pin QUPv3 buses.
+    shipped uncustomized KalamaP HDK QUPAC tables where several 40-pin expansion QUPv3 SEs lack HLOS
+    FIFO mappings, causing a Gunyah Stage-2 XPU Synchronous External Abort when mainline
+    `qcs8550-fv04.dtb` probes those buses unless they are disabled in the runtime DTB.
     """
     data = devcfg_path.read_bytes()
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
@@ -569,16 +568,18 @@ def verify_fv04_devcfg_qupac(devcfg_path: Path) -> str:
             qupac_tables[dname] = props
 
     required = {
-        0x08: (3, "i2c0"),
-        0x09: (3, "i2c1"),
-        0x0A: (2, "uart2"),
-        0x0B: (3, "i2c3"),
-        0x0C: (2, "uart4"),
-        0x0E: (1, "spi6"),
-        0x11: (2, "uart9"),
-        0x12: (1, "spi10"),
+        0x08: (3, "i2c0", "/soc@0/geniqup@ac0000/i2c@a80000"),
+        0x09: (3, "i2c1", "/soc@0/geniqup@ac0000/i2c@a84000"),
+        0x0A: (2, "uart2", "/soc@0/geniqup@ac0000/serial@a88000"),
+        0x0B: (3, "i2c3", "/soc@0/geniqup@ac0000/i2c@a8c000"),
+        0x0C: (2, "uart4", "/soc@0/geniqup@ac0000/serial@a90000"),
+        0x0E: (1, "spi6", "/soc@0/geniqup@ac0000/spi@a98000"),
+        0x11: (2, "uart9", "/soc@0/geniqup@8c0000/serial@884000"),
+        0x12: (1, "spi10", "/soc@0/geniqup@8c0000/spi@888000"),
     }
     bad: list[str] = []
+    disable_dt_nodes: list[str] = []
+    seen_dt: set[str] = set()
     for tname in target_names:
         tprops = qupac_tables.get(tname)
         if not tprops or "qupv3_perms" not in tprops or "qupv3_perms_size" not in tprops:
@@ -592,23 +593,100 @@ def verify_fv04_devcfg_qupac(devcfg_path: Path) -> str:
             se_map[se] = (proto, mode, ac, flags)
 
         short_tbl = tname.rsplit("qupac", 1)[-1]
-        for se_id, (exp_proto, bus_label) in required.items():
+        for se_id, (exp_proto, bus_label, dt_path) in required.items():
             ent = se_map.get(se_id)
-            if ent is None:
-                bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=UNMAPPED")
-                continue
-            proto, _mode, ac, flags = ent
-            if proto != exp_proto or ac != 3 or (flags & 0x1) == 0:
-                bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=(proto={proto},ac={ac},flags=0x{flags:x})")
+            ok = ent is not None and ent[0] == exp_proto and ent[2] == 3 and (ent[3] & 0x1) != 0
+            if not ok:
+                if ent is None:
+                    bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=UNMAPPED")
+                else:
+                    bad.append(f"{short_tbl}:SE 0x{se_id:02x}({bus_label})=(proto={ent[0]},ac={ent[2]},flags=0x{ent[3]:x})")
+                if dt_path not in seen_dt:
+                    seen_dt.add(dt_path)
+                    disable_dt_nodes.append(dt_path)
 
-    if bad:
+    return {
+        "compatible_full_40pin": len(bad) == 0,
+        "bad_entries": bad,
+        "disable_dt_nodes": disable_dt_nodes,
+        "summary": (
+            "PASS (FV04 /dev/buses/qupac/31 + /31/02/01/00 HLOS FIFO verified for i2c0/i2c1/uart2/i2c3/uart4/spi6/uart9/spi10)"
+            if not bad
+            else f"LEGACY_PRE_2025_12 ({', '.join(bad)})"
+        ),
+    }
+
+
+def _import_boot_v2_fdt():
+    bootimg_dir = str(REPO_ROOT / "tools" / "bootimg")
+    if bootimg_dir not in sys.path:
+        sys.path.insert(0, bootimg_dir)
+    from pack_android_boot_v2 import parse_fdt_blob, serialize_fdt_blob  # type: ignore[import-not-found]
+
+    return parse_fdt_blob, serialize_fdt_blob
+
+
+def disable_fdt_nodes(dtb_bytes: bytes, dt_paths: list[str]) -> tuple[bytes, list[str]]:
+    """Return updated FDT blob with each existing node in `dt_paths` marked `status = \"disabled\"`."""
+    parse_fdt_blob, serialize_fdt_blob = _import_boot_v2_fdt()
+    boot_cpu, rsvmap, root = parse_fdt_blob(dtb_bytes)
+    disabled_now: list[str] = []
+    for p in dt_paths:
+        node = root.find_path(p)
+        if node is not None:
+            cur_st = node.props.get("status", b"").rstrip(b"\x00")
+            if cur_st != b"disabled":
+                node.props["status"] = b"disabled\x00"
+                disabled_now.append(p)
+    return serialize_fdt_blob(boot_cpu, rsvmap, root), disabled_now
+
+
+def find_enabled_fdt_nodes(dtb_bytes: bytes, dt_paths: list[str]) -> list[str]:
+    """Return subset of `dt_paths` present in `dtb_bytes` whose status is not explicitly `disabled`."""
+    parse_fdt_blob, _ = _import_boot_v2_fdt()
+    _, _, root = parse_fdt_blob(dtb_bytes)
+    still_enabled: list[str] = []
+    for p in dt_paths:
+        node = root.find_path(p)
+        if node is not None and node.props.get("status", b"okay\x00").rstrip(b"\x00") != b"disabled":
+            still_enabled.append(p)
+    return still_enabled
+
+
+def extract_dtb_from_android_boot(boot_img: Path) -> bytes | None:
+    """Extract embedded DTB bytes from an Android Boot Image v2 file (`ANDROID!`)."""
+    data = boot_img.read_bytes()
+    if len(data) < 1660 or not data.startswith(b"ANDROID!"):
+        return None
+    k_sz, _, r_sz, _, s_sz, _, _, page_size, hv, _ = struct.unpack_from("<10I", data, 8)
+    if hv != 2 or page_size == 0:
+        return None
+    rec_dtbo_sz = struct.unpack_from("<I", data, 1632)[0]
+    dtb_sz = struct.unpack_from("<I", data, 1648)[0]
+    if dtb_sz == 0:
+        return None
+
+    def _align(v: int) -> int:
+        return ((v + page_size - 1) // page_size) * page_size
+
+    off = page_size + _align(k_sz) + _align(r_sz) + _align(s_sz) + _align(rec_dtbo_sz)
+    if off + dtb_sz > len(data):
+        return None
+    return data[off : off + dtb_sz]
+
+
+def verify_fv04_devcfg_qupac(devcfg_path: Path) -> str:
+    """Verify FV04 Gunyah Hyp DevCfg (`/dev/buses/qupac/31`) grants HLOS FIFO access to 40-pin QUPv3 SEs."""
+    info = inspect_fv04_devcfg_qupac(devcfg_path)
+    if not info["compatible_full_40pin"]:
         raise ValueError(
-            f"FV04 {devcfg_path.name} contains legacy pre-2025-12 QUPAC permissions ({', '.join(bad)}), "
+            f"FV04 {devcfg_path.name} contains legacy pre-2025-12 QUPAC permissions ({', '.join(info['bad_entries'])}), "
             "which triggers a Gunyah Stage-2 XPU Synchronous External Abort when mainline qcs8550-fv04.dtb "
             "probes 40-pin QUPv3 buses! Pass your board's 2025-12-12+ backup directory "
-            "(e.g. resources/fv04/recovery/device-backup-*) FIRST in --firmware-source before the public ROM."
+            "(e.g. resources/fv04/recovery/device-backup-*) FIRST in --firmware-source, or build via "
+            "`tools/release/build_9008_bundle.py` to auto-disable incompatible 40-pin nodes in staged DTB & boot.img."
         )
-    return "PASS (FV04 /dev/buses/qupac/31 + /31/02/01/00 HLOS FIFO verified for i2c0/i2c1/uart2/i2c3/uart4/spi6/uart9/spi10)"
+    return str(info["summary"])
 
 
 def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
@@ -687,7 +765,21 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
         "gpt_patch_simulation": "PASS (6 LUNs nominal + grown +1024 sectors)",
     }
     if board == "fv04" and (pkg_dir / "devcfg.mbn").is_file():
-        result["fv04_qupac_audit"] = verify_fv04_devcfg_qupac(pkg_dir / "devcfg.mbn")
+        qup = inspect_fv04_devcfg_qupac(pkg_dir / "devcfg.mbn")
+        if qup["compatible_full_40pin"]:
+            result["fv04_qupac_audit"] = qup["summary"]
+        else:
+            boot_dtb = extract_dtb_from_android_boot(pkg_dir / "boot.img") if (pkg_dir / "boot.img").is_file() else None
+            still_bad = find_enabled_fdt_nodes(boot_dtb, qup["disable_dt_nodes"]) if boot_dtb else qup["disable_dt_nodes"]
+            if boot_dtb is not None and not still_bad:
+                result["fv04_qupac_audit"] = (
+                    "PASS (legacy pre-2025-12 devcfg compat: incompatible 40-pin QUPv3 nodes disabled in boot.img DTB)"
+                )
+            else:
+                raise ValueError(
+                    f"FV04 devcfg.mbn contains legacy pre-2025-12 QUPAC permissions ({', '.join(qup['bad_entries'])}), "
+                    f"and boot.img DTB still enables {still_bad}, which triggers a Gunyah Stage-2 XPU Synchronous External Abort!"
+                )
     return result
 
 

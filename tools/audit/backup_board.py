@@ -31,6 +31,12 @@ import zlib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+REQUIRES_REPO_TOOLS_PATH = REPO_ROOT / "tools"
+if str(REQUIRES_REPO_TOOLS_PATH) not in sys.path:
+    sys.path.insert(0, str(REQUIRES_REPO_TOOLS_PATH))
+
+from setup_env import ensure_adb_root  # noqa: E402
+
 DEFAULT_SKIP_PARTS = {
     "system",
     "userdata",
@@ -265,6 +271,7 @@ class AdbBackupSession:
     def __init__(self, serial: str, sudo_pw: str) -> None:
         self.serial = serial
         self.sudo_pw = sudo_pw
+        ensure_adb_root(self.serial)
         self.remote_py = f"/tmp/.dk_bkp_helper_{os.getpid()}.py"
         with tempfile.TemporaryDirectory(prefix="dk-bkp-") as tdir:
             lpy = Path(tdir) / "helper.py"

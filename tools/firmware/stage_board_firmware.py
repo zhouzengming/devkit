@@ -362,6 +362,13 @@ def pull_adb_tar_to_mem(adb_serial: str, sudo_pass: str, remote_script: str, tim
     else:
         serial = serials[0]
 
+    tools_dir = str(REPO_ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from setup_env import ensure_adb_root
+
+    ensure_adb_root(serial)
+
     # Use ADB SYNC (`adb pull`) rather than `adb exec-out` because Debian/Ubuntu adbd allocates a PTY on shell channels.
     b64 = base64.b64encode(remote_script.encode("utf-8")).decode("ascii")
     qpass = shlex.quote(sudo_pass)

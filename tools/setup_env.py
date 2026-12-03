@@ -291,15 +291,18 @@ def ensure_subrepo(
         clone_cmd.extend([repo_url, str(dest)])
         run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
     else:
-        run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
-        if os.name == "nt":
-            run_cmd(["git", "-C", str(dest), "config", "core.symlinks", "false"], timeout=10.0, check=True)
         if update_existing:
             print(f"[repo] Fetching latest updates for {rel} ...", flush=True)
             run_cmd([*git_prefix, "-C", str(dest), "fetch", "--prune", "origin", branch], timeout=300.0, check=True)
 
+    run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
+    run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
+    if os.name == "nt":
+        run_cmd(["git", "-C", str(dest), "config", "core.symlinks", "false"], timeout=10.0, check=True)
+
     r_head = run_cmd(["git", "-C", str(dest), "rev-parse", "--short", "HEAD"], timeout=10.0, check=True)
     r_br = run_cmd(["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"], timeout=10.0, check=True)
+    r_crlf = run_cmd(["git", "-C", str(dest), "config", "--get", "core.autocrlf"], timeout=10.0, check=False)
     return {
         "name": label,
         "path": rel,
@@ -308,7 +311,7 @@ def ensure_subrepo(
         "expected_branch": branch,
         "current_branch": r_br.stdout.decode("utf-8", errors="ignore").strip(),
         "head": r_head.stdout.decode("utf-8", errors="ignore").strip(),
-        "core_autocrlf": "false",
+        "core_autocrlf": r_crlf.stdout.decode("utf-8", errors="ignore").strip() or "unset",
         "ntfs_case_sensitive": check_ntfs_case_sensitive(dest),
     }
 
@@ -329,6 +332,23 @@ def resolve_adb_serial(explicit_serial: str) -> str:
     if len(serials) > 1:
         raise RuntimeError(f"Multiple ADB devices attached ({serials}); pass --adb-serial <serial> explicitly.")
     return serials[0]
+
+
+def ensure_adb_root(serial: str) -> bool:
+    """Elevate `adbd` to uid 0 via `adb root` when stock boards boot with unprivileged adbd and no passwordless sudo."""
+    r_id = run_cmd(["adb", "-s", serial, "shell", "id -u"], timeout=10.0, check=False)
+    if r_id.returncode == 0 and r_id.stdout.decode("utf-8", errors="ignore").strip() == "0":
+        return True
+    r_root = run_cmd(["adb", "-s", serial, "root"], timeout=15.0, check=False)
+    if r_root.returncode != 0:
+        return False
+    run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=15.0, check=False)
+    for _ in range(8):
+        r_chk = run_cmd(["adb", "-s", serial, "shell", "id -u"], timeout=10.0, check=False)
+        if r_chk.returncode == 0 and r_chk.stdout.decode("utf-8", errors="ignore").strip() == "0":
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def run_board_root_script(
@@ -361,6 +381,7 @@ def run_board_root_script(
         return f"ssh:{target}", proc.stdout.decode("utf-8", errors="replace")
 
     serial = resolve_adb_serial(adb_serial)
+    ensure_adb_root(serial)
     remote_sh = f"/tmp/.dk_setup_{os.getpid()}.sh"
     with tempfile.TemporaryDirectory(prefix="dk-setup-") as tdir:
         lsh = Path(tdir) / "setup.sh"

@@ -45,7 +45,17 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from setup_env import DEFAULT_BOARD_BUILDROOT, buildroot_shell_functions, parse_simple_yaml  # noqa: E402
+from setup_env import DEFAULT_BOARD_BUILDROOT, buildroot_shell_functions, ensure_adb_root, parse_simple_yaml  # noqa: E402
+
+RELEASE_DIR_PATH = str(SCRIPT_DIR)
+if RELEASE_DIR_PATH not in sys.path:
+    sys.path.insert(0, RELEASE_DIR_PATH)
+
+from assemble_9008_package import (  # noqa: E402
+    disable_fdt_nodes,
+    inspect_fv04_devcfg_qupac,
+    stage_payload_binary,
+)
 
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
 GOOGLE_CHROME_ARM64_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb"
@@ -116,6 +126,8 @@ class BoardTransport:
 
     def is_remote_root(self) -> bool:
         if self._remote_is_root is None:
+            if not self.host:
+                ensure_adb_root(self.resolve_adb())
             proc = subprocess.run(
                 [*self._base_cmd(exec_out=False), "timeout 10s id -u"],
                 capture_output=True,
@@ -620,15 +632,16 @@ def add_file_to_tar(tf: tarfile.TarFile, src: Path, arcname: str) -> None:
 
 
 def git_archive_with_dirty(repo_dir: Path, timeout_s: int = 300) -> tuple[bytes, bytes]:
-    """Return `(git_archive_tar_bytes, tracked_diff_patch_bytes)` from a local Git checkout."""
+    """Return `(git_archive_tar_bytes, tracked_diff_patch_bytes)` from a local Git checkout with strict LF endings."""
+    git_lf = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(repo_dir)]
     r_arch = subprocess.run(
-        ["git", "-C", str(repo_dir), "archive", "--format=tar", "HEAD"],
+        [*git_lf, "archive", "--format=tar", "HEAD"],
         capture_output=True,
         timeout=timeout_s,
         check=True,
     )
     r_diff = subprocess.run(
-        ["git", "-C", str(repo_dir), "diff", "--binary", "HEAD"],
+        [*git_lf, "diff", "--binary", "HEAD"],
         capture_output=True,
         timeout=60,
         check=True,
@@ -665,6 +678,30 @@ def discover_default_firmware_sources(board: str) -> list[Path]:
         for z in sorted(rom_root.rglob("*.zip")):
             sources.append(z)
     return sources
+
+
+def resolve_fv04_legacy_qupv3_nodes(fw_sources: list[Path]) -> tuple[list[str], str]:
+    """Inspect FV04 `devcfg.mbn` / `devcfg_a.bin` in `fw_sources`; return `(disable_dt_nodes, summary)`."""
+    if not fw_sources:
+        return [], ""
+    with tempfile.TemporaryDirectory(prefix="dk-devcfg-") as tdir:
+        tmp_devcfg = Path(tdir) / "devcfg.mbn"
+        try:
+            stage_payload_binary(
+                "devcfg.mbn",
+                tmp_devcfg,
+                "fv04",
+                "",
+                "",
+                "",
+                REPO_ROOT / "release" / "fv04",
+                fw_sources,
+                {},
+            )
+        except FileNotFoundError:
+            return [], ""
+        qup = inspect_fv04_devcfg_qupac(tmp_devcfg)
+        return list(qup["disable_dt_nodes"]), str(qup["summary"])
 
 
 def build_missing_userspace_debs(
@@ -1075,6 +1112,17 @@ def main() -> int:
                 fw_args.extend(["--adb-serial", args.adb_serial])
         run_host_py("tools/firmware/stage_board_firmware.py", fw_args, timeout_s=300)
 
+    legacy_qupv3_disable_nodes: list[str] = []
+    runtime_fv04_dtb: Path | None = None
+    if board == "fv04":
+        legacy_qupv3_disable_nodes, devcfg_summary = resolve_fv04_legacy_qupv3_nodes(fw_sources)
+        if legacy_qupv3_disable_nodes:
+            print(
+                f"      [compat] Detected legacy pre-2025-12 devcfg.mbn ({devcfg_summary}); "
+                f"will disable incompatible 40-pin QUPv3 nodes in runtime DTB & boot.img: {legacy_qupv3_disable_nodes}",
+                flush=True,
+            )
+
     # ------------------------------------------------------------------
     # Stage 2: Isolated ARM64 Mainline Linux Kernel Build
     # ------------------------------------------------------------------
@@ -1145,6 +1193,12 @@ echo "KERNEL_RELEASE=$KREL"
             staged_overlay_files.append(dtbo)
 
         if board == "fv04":
+            ufs_pack_dtb = canon_dtb
+            if legacy_qupv3_disable_nodes:
+                patched_dtb_bytes, _ = disable_fdt_nodes(canon_dtb.read_bytes(), legacy_qupv3_disable_nodes)
+                runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
+                runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
+                ufs_pack_dtb = runtime_fv04_dtb
             abl_boot = scratch_img_dir / f"boot-fv04-{built_krel.split('-')[0]}.img"
             ufs_boot = scratch_img_dir / f"boot-fv04-{built_krel.split('-')[0]}-ufs.img"
             run_host_py(
@@ -1162,7 +1216,7 @@ echo "KERNEL_RELEASE=$KREL"
                     "--kernel",
                     str(img_file),
                     "--dtb",
-                    str(canon_dtb),
+                    str(ufs_pack_dtb),
                     "--output",
                     str(ufs_boot),
                 ],
@@ -1276,6 +1330,15 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
             rel_kdir = REPO_ROOT / "release" / board / "kernel"
             if rel_kdir.is_dir():
                 rootfs_bundle_entries.append((rel_kdir, "prebuilt-kernel"))
+        if board == "fv04" and legacy_qupv3_disable_nodes:
+            if runtime_fv04_dtb is None:
+                base_dtb = REPO_ROOT / "release" / "fv04" / "kernel" / Path(str(cfg["boot"]["canonical_dtb"])).name
+                if base_dtb.is_file():
+                    patched_dtb_bytes, _ = disable_fdt_nodes(base_dtb.read_bytes(), legacy_qupv3_disable_nodes)
+                    runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
+                    runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
+            if runtime_fv04_dtb is not None and runtime_fv04_dtb.is_file():
+                rootfs_bundle_entries.append((runtime_fv04_dtb, "runtime-fv04.dtb"))
         for deb in all_extra_debs:
             rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
 
@@ -1409,6 +1472,9 @@ elif [ -d "$RSTAGE/prebuilt-kernel" ]; then
     for o in "$RSTAGE"/prebuilt-kernel/overlays/*.dtbo; do
         [ -f "$o" ] && cp -f "$o" "$MNT/boot/overlays/"
     done
+fi
+if [ -f "$RSTAGE/runtime-fv04.dtb" ] && [ "{board}" = "fv04" ]; then
+    cp -f "$RSTAGE/runtime-fv04.dtb" "$MNT/boot/qcs8550-fv04.dtb"
 fi
 
 TARGET_ROOT="$MNT" \\

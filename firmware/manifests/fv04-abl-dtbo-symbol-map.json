@@ -15,7 +15,10 @@
     "/soc@0/geniqup@ac0000/i2c@a84000",
     "/soc@0/geniqup@ac0000/serial@a88000",
     "/soc@0/geniqup@ac0000/i2c@a8c000",
-    "/soc@0/geniqup@ac0000/serial@a90000"
+    "/soc@0/geniqup@ac0000/serial@a90000",
+    "/soc@0/geniqup@ac0000/spi@a98000",
+    "/soc@0/geniqup@8c0000/serial@884000",
+    "/soc@0/geniqup@8c0000/spi@888000"
   ],
   "kalamap_entry_symbol_count": 197,
   "factory_boot_dtb_symbol_count": 1616,
