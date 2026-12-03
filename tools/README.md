@@ -47,9 +47,10 @@ tools/
 首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
-# 0. 一键检查或初始化宿主机环境、子仓源码与开发板隔离编译沙箱
+# 0. 一键检查、初始化或脱敏导出开发板持久化隔离编译沙箱（支持从 release/shared/ 或 GitHub Releases 直接加载预构建沙箱包）
 python tools/setup_env.py --check-only --prepare-board
 python tools/setup_env.py --prepare-board
+.\.venv\Scripts\python.exe tools\setup_env.py --skip-venv --skip-kernel-repo --skip-uboot-repo --export-buildroot
 
 # 1. 只读备份开发板引导分区与提取全量板载固件（支持 USB --adb、SSH --host 或离线 --from-backup）
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>

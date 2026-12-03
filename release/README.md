@@ -6,10 +6,14 @@
 
 ## 1. 固定目录结构
 
-`fv01` 与 `fv04` 统一采用对称的三层固定归档结构：
+`shared` 跨板公共资产与 `fv01`、`fv04` 单板产物统一采用固定归档结构：
 
 ```text
 release/
+├── shared/                            # 跨板共用定型产物（预构建 ARM64 隔离编译沙箱镜像与清单，可直接上传 GitHub Releases）
+│   ├── devkit-buildroot-ubuntu26.04-arm64.tar.gz
+│   ├── devkit-buildroot-ubuntu26.04-arm64.manifest.json
+│   └── SHA256SUMS.txt
 ├── fv01/                              # FV01 (QCS6490) 定型产物
 │   ├── kernel/                        # Image*、*.dtb、boot*.img、*.manifest.json 及 overlays/*.dtbo
 │   ├── bootloader/                    # 开源 EL2 引导链产物（bl2.mbn / fip.elf / *manifest.json）
@@ -26,9 +30,12 @@ release/
 
 ## 2. 归档生成与校验方法
 
-使用 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 收集构建产物并自动计算生成 `SHA256SUMS.txt`：
+使用 [`../tools/release/stage_board_release.py`](../tools/release/stage_board_release.py) 收集单板构建产物，或使用 [`../tools/setup_env.py`](../tools/setup_env.py) `--export-buildroot` 脱敏导出跨板共用的隔离编译沙箱镜像，自动生成对应的 `SHA256SUMS.txt`：
 
 ```powershell
+# 0. 从在线开发板脱敏导出预构建 ARM64 隔离编译沙箱镜像至 release/shared/（可直接发布至 GitHub Releases）
+.\.venv\Scripts\python.exe tools\setup_env.py --skip-venv --skip-kernel-repo --skip-uboot-repo --export-buildroot
+
 # 1. 自动从 kernel/linux/out/<board> 与 scratch/<board>/images 收集已构建产物并校验归档
 .\.venv\Scripts\python.exe tools\release\stage_board_release.py --board fv04 --from-build
 

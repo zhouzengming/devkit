@@ -44,7 +44,7 @@
 
 ### 第 1 步：一键初始化工作区环境并检出子仓源码
 
-首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可在板端 `/var/tmp/devkit-buildroot` 建立与板载主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱：
+首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可在板端 `/var/tmp/devkit-buildroot` 建立与板载主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱（优先自动加载本地 `release/shared/` 或 GitHub Releases 预构建沙箱压缩包，免去板端 `apt` 下载安装）：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
