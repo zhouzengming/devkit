@@ -106,7 +106,7 @@ sudo apt-get update && sudo apt-get build-dep -y .
 DEB_BUILD_OPTIONS="parallel=6 nocheck terse" dpkg-buildpackage -B -uc -us
 ```
 
-在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.1.0-1`），可在 Ubuntu 26.04 ARM64 板端直接编译打包：
+在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.1.0-1`）。运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 时，若本地 `release/<board>/packages/` 下缺失 `qcom-va-driver`（FV04）或打入 [`../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch`](../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch) 的定制版 `resources` 软件包，脚本会自动在板端临时 `overlayfs` 层中从源码现编并归档至 `release/<board>/packages/`（默认不现编耗时的 `ungoogled-chromium`，可加 `--install-google-chrome` 直接安装官方 Google Chrome 启用硬解）；也可在 Ubuntu 26.04 ARM64 板端手动编译打包：
 
 ```bash
 git clone https://github.com/radxa-pkg/qcom-va-driver.git

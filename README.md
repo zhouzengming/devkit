@@ -67,11 +67,11 @@ git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https:/
 
 ### 第 2 步：备份原厂分区并提取板载固件
 
-开发板运行原厂系统并连通 SSH 时，先完成只读备份与固件提取（以 `fv04` 为例，`fv01` 详见 [FV01 使用指南](docs/fv01/usage-guide.md)）：
+开发板运行原厂系统并接入 USB ADB（或连通 SSH）时，先完成只读全量分区备份与固件提取（以 `fv04` 为例，`fv01` 详见 [FV01 使用指南](docs/fv01/usage-guide.md)；若后续直接运行 `build_9008_bundle.py`，脚本在检测到无备份时也会自动先执行备份）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --host <board-ip> --user <ssh-user>
-.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <board-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 ```
 
 ### 第 3 步：编译主线内核并在内存中零刷写试跑

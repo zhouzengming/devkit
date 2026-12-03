@@ -29,18 +29,14 @@ PBL (Boot ROM)
 
 ## 2. 前置准备：备份原厂分区与提取板载固件
 
-首次连接运行原厂 Ubuntu 22.04 系统的 FV04 开发板时，先通过 SSH 完成全盘 8 个 UFS LUN 的主备 GPT 及关键固件分区备份，并提取运行主线内核所需的闭源固件：
+首次连接运行原厂 Ubuntu 22.04 系统的 FV04 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
 
 ```powershell
-# 1. 流式只读备份关键引导分区与全盘 GPT（自动执行前后二次读取 SHA-256 校验）
-.\.venv\Scripts\python.exe tools\audit\backup_board.py `
-  --board fv04 `
-  --host <fv04-ip> `
-  --user <ssh-user> `
-  --out-dir resources/fv04/recovery/device-backup
+# 1. 流式只读备份全量底层引导分区与全盘 GPT（自动执行前后二次读取 SHA-256 校验）
+.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
 
 # 2. 只读提取并合并板载闭源固件及 HDMI AudioReach 音频拓扑（输出至 firmware/staging/fv04/）
-.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 ```
 
 ---
@@ -92,8 +88,8 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **一键全链路构建 9008 刷机包**：开发板通过 USB ADB 或 SSH 在线时，可直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04` 在板端 `/var/tmp/devkit-buildroot` 隔离沙箱内自动完成固件提取、主线内核与 U-Boot 编译、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档及 6-LUN 9008 刷机包组装校验（不修改板端主系统环境，沙箱默认持久保留；详见 [`../modules/tools.md`](../modules/tools.md)）。
-- **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（组包时将 `2025-12-12` 及以后的实机备份目录 `resources/fv04/recovery/device-backup-*` 置于 `--firmware-source` 首位，脚本会自动裁切提取签名底层固件并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **一键全链路构建 9008 刷机包**：开发板通过 USB ADB 或 SSH 在线时，只需准备好单个 `xbl_s_devprg_ns.melf` 9008 编程器（放入 `resources/fv04/recovery/programmers/`、通过 `--programmer` 指定，或将未解压的原厂 `.zip` 放入 `resources/fv04/roms/`），即可直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome` 自动完成实机全量分区只读备份、固件提取、板端 `/var/tmp/devkit-buildroot` 隔离沙箱内编译主线内核与 U-Boot、临时 `overlayfs` 层自动现编 `qcom-va-driver` 硬解驱动与定制版 `resources` 监视器、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档及 6-LUN 9008 刷机包组装校验（不修改板端主系统环境，沙箱默认持久保留；详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 仅依靠实机备份目录 `resources/fv04/recovery/device-backup-*` 与 `xbl_s_devprg_ns.melf` 编程器组装不覆盖单板校准分区的 6-LUN 9008 刷机包（脚本自动从实机备份裁切全部 LUN 1..4 签名固件并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-fv04` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
   - **关机冷态按键切入（系统无法启动时）**：若从已加载过 `SHRM` 的引导阶段（如 U-Boot/UEFI）热复位进 `9008`，原厂签名编程器（`xbl_s_devprg_ns.melf`）初始化 DDR 时会自动硬复位退出；手工救砖时请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。

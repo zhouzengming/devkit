@@ -26,14 +26,10 @@ resources/
 ## 2. 生成备份与提取恢复加载器
 
 ```powershell
-# 1. 通过 SSH 流式只读备份引导分区与全盘主备 GPT（自动执行二次读取 SHA-256 校验）
-.\.venv\Scripts\python.exe tools\audit\backup_board.py `
-  --board fv04 `
-  --host <board-ip> `
-  --user <ssh-user> `
-  --out-dir resources/fv04/recovery/device-backup
+# 1. 通过 USB ADB（或 --host SSH）流式只读备份全量底层分区与全盘主备 GPT（自动执行二次读取 SHA-256 校验）
+.\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
 
-# 2. 从 resources/<board>/roms/ 提取 Firehose programmer 并核对 GPT 扇区几何一致性
+# 2. 从 resources/<board>/roms/ 下的原厂刷机包提取 Firehose 9008 programmer 并核对 GPT 扇区几何一致性
 .\.venv\Scripts\python.exe tools\audit\prepare_firehose_recovery.py `
   --board fv04 `
   --backup-dir resources/fv04/recovery/device-backup
