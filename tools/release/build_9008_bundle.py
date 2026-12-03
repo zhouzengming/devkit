@@ -161,6 +161,93 @@ class BoardTransport:
                         timeout=30,
                         check=True,
                     )
+            if timeout_s >= 120:
+                # Run long builds in an independent systemd transient unit (`systemd-run`) outside
+                # `adbd.service`'s cgroup so any transient USB ADB re-enumeration or `adbd` restart
+                # never sends SIGTERM/SIGHUP to an in-flight kernel / U-Boot / .deb / rootfs build.
+                tag = f"{os.getpid()}_{int(time.monotonic() * 1000)}"
+                unit_name = f"dk-bg-{tag}"
+                remote_runner = f"/tmp/.dk_bg_{tag}.sh"
+                remote_log = f"/var/tmp/.dk_bg_{tag}.log"
+                remote_rc = f"/var/tmp/.dk_bg_{tag}.rc"
+                inner_job = (
+                    f"timeout {timeout_s}s bash {remote_sh} >{remote_log} 2>&1; "
+                    f"rc=$?; chmod 0644 {remote_log} 2>/dev/null || true; "
+                    f"printf \"%s\\n\" \"$rc\" >{remote_rc}.tmp && chmod 0644 {remote_rc}.tmp && mv -f {remote_rc}.tmp {remote_rc}; "
+                    f"rm -f {remote_sh} {remote_runner}"
+                )
+                sudo_pfx = ""
+                auth_line = ""
+                if as_root and not self.is_remote_root():
+                    qpass = shlex.quote(self.sudo_pass)
+                    auth_line = f"(sudo -n true 2>/dev/null || printf '%s\\n' {qpass} | sudo -S -p '' -v >/dev/null 2>&1)\n"
+                    sudo_pfx = "sudo -n "
+                bg_body = (
+                    f"export PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+                    f"rm -f {remote_rc} {remote_rc}.tmp {remote_log}\n"
+                    f"{auth_line}"
+                    f"if command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n"
+                    f"    {sudo_pfx}systemd-run --quiet --no-block --collect --unit={unit_name} /bin/sh -c {shlex.quote(inner_job)}\n"
+                    f"else\n"
+                    f"    {sudo_pfx}setsid /bin/sh -c {shlex.quote(inner_job)} </dev/null >/dev/null 2>&1 &\n"
+                    f"fi\n"
+                )
+                with tempfile.TemporaryDirectory(prefix="dk-adb-bg-") as tdir:
+                    lbg = Path(tdir) / "bg.sh"
+                    lbg.write_bytes(bg_body.encode("utf-8"))
+                    subprocess.run(["adb", "-s", serial, "push", str(lbg), remote_runner], capture_output=True, timeout=30, check=True)
+                subprocess.run(["adb", "-s", serial, "shell", f"sh {remote_runner}"], capture_output=True, timeout=30, check=True)
+
+                deadline = time.monotonic() + timeout_s + 60.0
+                rc_val: int | None = None
+                inactive_streak = 0
+                while time.monotonic() < deadline:
+                    time.sleep(3.0)
+                    poll_sh = (
+                        f"if [ -f {remote_rc} ]; then echo RC=$(cat {remote_rc}); "
+                        f"elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then "
+                        f"systemctl is-active {unit_name} 2>/dev/null || true; fi"
+                    )
+                    p_poll = subprocess.run(
+                        ["adb", "-s", serial, "shell", poll_sh],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        check=False,
+                    )
+                    if p_poll.returncode != 0:
+                        subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=45, check=False)
+                        continue
+                    txt = p_poll.stdout.strip()
+                    if "RC=" in txt:
+                        for ln in txt.splitlines():
+                            if ln.strip().startswith("RC="):
+                                rc_val = int(ln.strip().split("=", 1)[1])
+                                break
+                        if rc_val is not None:
+                            break
+                    elif txt in ("inactive", "failed", "unknown"):
+                        inactive_streak += 1
+                        if inactive_streak >= 2:
+                            rc_val = 143
+                            break
+                    else:
+                        inactive_streak = 0
+
+                if rc_val is None:
+                    raise TimeoutError(f"Detached remote command timed out after {timeout_s}s on {self.describe()}")
+
+                out = ""
+                with tempfile.TemporaryDirectory(prefix="dk-adb-log-") as tdir:
+                    llog = Path(tdir) / "out.log"
+                    r_pull = subprocess.run(["adb", "-s", serial, "pull", remote_log, str(llog)], capture_output=True, timeout=120, check=False)
+                    if r_pull.returncode == 0 and llog.is_file():
+                        out = llog.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+                subprocess.run(["adb", "-s", serial, "shell", f"rm -f {remote_log} {remote_rc}"], capture_output=True, timeout=20, check=False)
+                if rc_val != 0:
+                    raise RuntimeError(f"Remote command failed (rc={rc_val}) on {self.describe()}:\n{out[-16000:]}".strip())
+                return out
+
             if not as_root or self.is_remote_root():
                 exec_line = f"timeout {timeout_s}s bash {remote_sh}; rc=$?; rm -f {remote_sh}; exit $rc"
             else:
@@ -214,7 +301,7 @@ mount_buildroot
 mount --bind "$WORK" "$BR/work"
 printf %s {inner_b64} | base64 -d > "$BR/tmp/.dk_inner.sh"
 chmod 0755 "$BR/tmp/.dk_inner.sh"
-chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin; /tmp/.dk_inner.sh; rc=$?; rm -f /tmp/.dk_inner.sh; exit $rc'
+chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 LANG=C.UTF-8; /tmp/.dk_inner.sh; rc=$?; rm -f /tmp/.dk_inner.sh; exit $rc'
 """
         return self.run_script(wrapper, timeout_s=timeout_s, as_root=True)
 
@@ -549,6 +636,16 @@ def git_archive_with_dirty(repo_dir: Path, timeout_s: int = 300) -> tuple[bytes,
     return r_arch.stdout, r_diff.stdout
 
 
+def has_device_backup(board: str) -> bool:
+    rec_root = REPO_ROOT / "resources" / board / "recovery"
+    if not rec_root.is_dir():
+        return False
+    for d in rec_root.iterdir():
+        if d.is_dir() and (d / "xbl_a.bin").is_file():
+            return True
+    return False
+
+
 def discover_default_firmware_sources(board: str) -> list[Path]:
     """Discover local backup directories FIRST (prioritizing 2025-12-12+ on FV04), then vendor ROM dirs/zips."""
     sources: list[Path] = []
@@ -562,12 +659,150 @@ def discover_default_firmware_sources(board: str) -> list[Path]:
     if rom_root.is_dir():
         # Prefer unpacked directories first, then .zip archives
         for d in sorted(rom_root.rglob("*")):
-            if d.is_dir() and any(d.glob("*.elf")) or (d.is_dir() and any(d.glob("*.mbn"))):
+            if (d.is_dir() and any(d.glob("*.elf"))) or (d.is_dir() and any(d.glob("*.mbn"))) or (d.is_dir() and any(d.glob("*.melf"))):
                 if d not in sources:
                     sources.append(d)
         for z in sorted(rom_root.rglob("*.zip")):
             sources.append(z)
     return sources
+
+
+def build_missing_userspace_debs(
+    *,
+    transport: BoardTransport,
+    board: str,
+    buildroot_dir: str,
+    remote_work: str,
+    local_out_dir: Path,
+    build_qcom_va: bool,
+    build_resources: bool,
+) -> list[Path]:
+    """Compile missing board userspace `.deb` packages (`qcom-va-driver`, `resources`) on-the-fly
+    inside an ephemeral `overlayfs` mounted over `buildroot_dir` so neither the persistent
+    buildroot nor the target rootfs is polluted with `-dev` / Rust build dependencies.
+    """
+    targets: list[str] = []
+    if build_qcom_va:
+        targets.append("qcom-va-driver")
+    if build_resources:
+        targets.append(f"resources (+{board})")
+    print(f"      Building missing userspace .deb package(s) in isolated overlayfs: {', '.join(targets)} ...", flush=True)
+
+    qva_flag = "1" if build_qcom_va else "0"
+    res_flag = "1" if build_resources else "0"
+    helpers = buildroot_shell_functions(buildroot_dir)
+    pkg_script = f"""
+set -euo pipefail
+{helpers}
+WORK={shlex.quote(remote_work)}
+OVL="$WORK/deb-ovl"
+UPPER="$OVL/upper"
+OWORK="$OVL/work"
+MERGED="$OVL/merged"
+BUILT_DIR="$WORK/built-debs"
+
+cleanup_ovl() {{
+    for sub in work dev/pts dev proc sys run; do
+        umount -lf "$MERGED/$sub" 2>/dev/null || true
+    done
+    umount -lf "$MERGED" 2>/dev/null || true
+    umount -lf "$OVL" 2>/dev/null || true
+    rm -rf "$OVL" 2>/dev/null || true
+}}
+trap cleanup_ovl EXIT
+cleanup_ovl
+rm -rf "$BUILT_DIR"
+mkdir -p "$OVL" "$BUILT_DIR"
+mount --bind "$OVL" "$OVL"
+mount -o bind,remount,rw,exec,suid,dev "$OVL" 2>/dev/null || true
+mkdir -p "$UPPER" "$OWORK" "$MERGED"
+
+mount -t overlay overlay -o "lowerdir=$BR,upperdir=$UPPER,workdir=$OWORK" "$MERGED"
+mkdir -p "$MERGED/proc" "$MERGED/sys" "$MERGED/dev/pts" "$MERGED/run" "$MERGED/work" "$MERGED/tmp" "$MERGED/var/tmp"
+chmod 1777 "$MERGED/tmp" "$MERGED/var/tmp"
+mount -t proc proc "$MERGED/proc"
+mount -t sysfs sys "$MERGED/sys"
+mount --bind /dev "$MERGED/dev"
+mount --bind /dev/pts "$MERGED/dev/pts"
+mount -t tmpfs -o mode=0755 tmpfs "$MERGED/run"
+mount --bind "$WORK" "$MERGED/work"
+
+rm -f "$MERGED/etc/resolv.conf"
+{{
+    if [ -f /run/systemd/resolve/resolv.conf ]; then
+        grep -E '^nameserver[[:space:]]+' /run/systemd/resolve/resolv.conf | grep -v '127\\.0\\.0\\.' || true
+    fi
+    if [ -f /etc/resolv.conf ]; then
+        grep -E '^nameserver[[:space:]]+' /etc/resolv.conf | grep -v '127\\.0\\.0\\.' || true
+    fi
+    echo "nameserver 223.5.5.5"
+    echo "nameserver 114.114.114.114"
+}} | awk '!seen[$0]++' > "$MERGED/etc/resolv.conf"
+
+cat > "$MERGED/usr/sbin/policy-rc.d" << 'PEOF'
+#!/bin/sh
+exit 101
+PEOF
+chmod 0755 "$MERGED/usr/sbin/policy-rc.d"
+
+chroot "$MERGED" /bin/bash -c '
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
+export DEBIAN_FRONTEND=noninteractive
+
+if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+    sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/ubuntu.sources
+fi
+apt-get update -qq
+apt-get install -y --no-install-recommends dpkg-dev debhelper ca-certificates git patch
+
+mkdir -p /tmp/pkgbuild
+chmod 1777 /tmp/pkgbuild
+
+if [ "{qva_flag}" = "1" ]; then
+    echo "[deb] Compiling qcom-va-driver from radxa-pkg/qcom-va-driver ..."
+    rm -rf /tmp/pkgbuild/qva && mkdir -p /tmp/pkgbuild/qva
+    git clone --depth 1 https://github.com/radxa-pkg/qcom-va-driver.git /tmp/pkgbuild/qva/qcom-va-driver
+    apt-get build-dep -y --no-install-recommends /tmp/pkgbuild/qva/qcom-va-driver
+    (cd /tmp/pkgbuild/qva/qcom-va-driver && DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us)
+    for d in /tmp/pkgbuild/qva/*.deb; do
+        [ -f "$d" ] && cp -f "$d" /work/built-debs/
+    done
+fi
+
+if [ "{res_flag}" = "1" ]; then
+    echo "[deb] Compiling patched GNOME Resources (+{board}) ..."
+    rm -rf /tmp/pkgbuild/res && mkdir -p /tmp/pkgbuild/res && chmod 1777 /tmp/pkgbuild/res
+    apt-get build-dep -y --no-install-recommends resources
+    (cd /tmp/pkgbuild/res && apt-get -o APT::Sandbox::User=root source resources)
+    RDIR="$(find /tmp/pkgbuild/res -maxdepth 1 -mindepth 1 -type d -name "resources-*" | head -n 1)"
+    if [ -z "$RDIR" ]; then
+        echo "ERROR: apt-get source resources did not unpack a source directory" >&2
+        exit 1
+    fi
+    (
+        cd "$RDIR"
+        patch -p1 < /work/rootfs-devkit/rootfs/common/userspace-src/qcom-fv-resources-arm64.patch
+        sed -i "1s/+qcomfv1/+{board}/" debian/changelog
+        DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck terse" dpkg-buildpackage -B -uc -us
+    )
+    for d in /tmp/pkgbuild/res/*.deb; do
+        [ -f "$d" ] && cp -f "$d" /work/built-debs/
+    done
+fi
+
+if [ -d /work/rootfs-devkit/debs ]; then
+    cp -f /work/built-debs/*.deb /work/rootfs-devkit/debs/
+fi
+chmod -R a+rX /work/built-debs
+ls -lh /work/built-debs
+'
+"""
+    transport.run_script(pkg_script, timeout_s=2400, as_root=True)
+    shutil.rmtree(local_out_dir, ignore_errors=True)
+    transport.pull_tar_to_dir(f"{remote_work}/built-debs", ["."], local_out_dir, timeout_s=180)
+    return sorted(local_out_dir.glob("*.deb"))
 
 
 def run_host_py(script_rel: str, args_list: list[str], *, timeout_s: int = 600) -> str:
@@ -607,11 +842,17 @@ def main() -> int:
         help="Bootstrap board buildroot from scratch via ubuntu-base + apt-get instead of prebuilt archive",
     )
 
+    ap.add_argument("--skip-backup", action="store_true", help="Do not auto-run backup_board.py when resources/<board>/recovery/ has no device backup")
     ap.add_argument("--skip-firmware", action="store_true", help="Reuse existing firmware/staging/<board>/")
     ap.add_argument("--firmware-from-backup", action="store_true", help="Extract firmware offline from resources/<board>/recovery/")
     ap.add_argument("--skip-kernel", action="store_true", help="Reuse existing kernel/DTB/boot.img in release/<board>/kernel/")
     ap.add_argument("--skip-uboot", action="store_true", help="Reuse existing bootloader binaries in release/<board>/bootloader/")
     ap.add_argument("--skip-rootfs", action="store_true", help="Reuse an existing ext4 image (--rootfs-img)")
+    ap.add_argument(
+        "--skip-userspace-debs",
+        action="store_true",
+        help="Skip on-the-fly compilation of missing qcom-va-driver / GNOME Resources .deb packages during Stage 4",
+    )
     ap.add_argument(
         "--rootfs-img",
         type=Path,
@@ -626,11 +867,16 @@ def main() -> int:
     ap.add_argument("--tfa-src", default="", help="Optional remote TF-A path on board when building FV01 bl2.mbn/fip.elf")
     ap.add_argument("--optee-src", default="", help="Optional remote OP-TEE path on board when building FV01 bl2.mbn/fip.elf")
     ap.add_argument(
+        "--programmer",
+        type=Path,
+        help="Optional explicit path to Firehose 9008 programmer (xbl_s_devprg_ns.melf / prog_firehose_ddr.elf)",
+    )
+    ap.add_argument(
         "--firmware-source",
         type=Path,
         nargs="*",
         default=[],
-        help="Explicit 9008 signed partition source dirs/ZIPs (auto-discovers resources/<board>/{recovery,roms} if omitted)",
+        help="Explicit 9008 signed partition source dirs/ZIPs/files (auto-discovers resources/<board>/{recovery,roms} if omitted)",
     )
     ap.add_argument(
         "--clean-board-work",
@@ -667,18 +913,27 @@ def main() -> int:
         raise SystemExit("ERROR: uefi/u-boot/src is missing. Run `python tools/setup_env.py` first or pass --skip-uboot.")
     if args.skip_rootfs and not rootfs_img.is_file():
         raise SystemExit(f"ERROR: --skip-rootfs specified, but rootfs image does not exist: {rootfs_img}")
-    if not fw_sources:
-        raise SystemExit(
-            f"ERROR: No --firmware-source provided and none found under resources/{board}/recovery/ or resources/{board}/roms/."
-        )
+    if args.programmer and not args.programmer.is_file():
+        raise SystemExit(f"ERROR: --programmer file not found: {args.programmer}")
     if args.qairt_src and not args.qairt_src.exists():
         raise SystemExit(f"ERROR: --qairt-src path does not exist: {args.qairt_src}")
     for deb in args.extra_deb:
         if not deb.is_file():
             raise SystemExit(f"ERROR: --extra-deb file not found: {deb}")
 
+    auto_backup_needed = (
+        not args.firmware_source
+        and not has_device_backup(board)
+        and not args.skip_backup
+        and not args.firmware_from_backup
+    )
+    if not fw_sources and not auto_backup_needed:
+        raise SystemExit(
+            f"ERROR: No --firmware-source provided and none found under resources/{board}/recovery/ or resources/{board}/roms/."
+        )
+
     need_buildroot = (not args.skip_kernel) or (not args.skip_uboot) or (not args.skip_rootfs)
-    need_board = need_buildroot or (not args.skip_firmware and not args.firmware_from_backup)
+    need_board = need_buildroot or auto_backup_needed or (not args.skip_firmware and not args.firmware_from_backup)
     transport = BoardTransport(
         host=args.host,
         user=args.user,
@@ -690,6 +945,17 @@ def main() -> int:
     rel_pkg_dir = REPO_ROOT / "release" / board / "packages"
     bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
     all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
+    need_qcom_va = (
+        not args.skip_rootfs
+        and not args.skip_userspace_debs
+        and board == "fv04"
+        and not any(p.name.startswith("qcom-va-driver_") for p in all_extra_debs)
+    )
+    need_resources = (
+        not args.skip_rootfs
+        and not args.skip_userspace_debs
+        and not any(p.name.startswith("resources_") for p in all_extra_debs)
+    )
 
     plan = {
         "board": board,
@@ -697,11 +963,17 @@ def main() -> int:
         "transport": transport.describe() if need_board else "offline-only",
         "isolated_board_buildroot": buildroot_dir if need_buildroot else None,
         "persistent_board_buildroot": True,
+        "auto_partition_backup": auto_backup_needed,
         "out_dir": str(out_dir),
         "rootfs_img": str(rootfs_img),
         "system_partition_bytes": sys_bytes,
         "firmware_sources": [str(p) for p in fw_sources],
+        "programmer_override": str(args.programmer.resolve()) if args.programmer else None,
         "extra_debs": [str(p) for p in all_extra_debs],
+        "build_missing_debs_on_the_fly": [
+            *(["qcom-va-driver"] if need_qcom_va else []),
+            *([f"resources (+{board})"] if need_resources else []),
+        ],
         "qairt_src": str(args.qairt_src.resolve()) if args.qairt_src else None,
         "install_google_chrome": bool(args.install_google_chrome),
         "stages": {
@@ -753,8 +1025,22 @@ def main() -> int:
         transport.run_script(f"set -eu; mkdir -p {shlex.quote(remote_work)}", timeout_s=30, as_root=False)
 
     # ------------------------------------------------------------------
-    # Stage 1: Proprietary Firmware Extraction
+    # Stage 1: Read-Only Partition Backup (if missing) & Firmware Staging
     # ------------------------------------------------------------------
+    if auto_backup_needed:
+        print(f"[1a/6] Capturing read-only partition & GPT backup from live {board} board -> resources/{board}/recovery/ ...", flush=True)
+        bkp_args = ["--board", board, "--sudo-pass", args.sudo_pass]
+        if args.host:
+            bkp_args.extend(["--host", args.host, "--user", args.user])
+            if args.ssh_key:
+                bkp_args.extend(["--ssh-key", args.ssh_key])
+        else:
+            bkp_args.append("--adb")
+            if args.adb_serial:
+                bkp_args.extend(["--adb-serial", args.adb_serial])
+        run_host_py("tools/audit/backup_board.py", bkp_args, timeout_s=1800)
+        fw_sources = discover_default_firmware_sources(board)
+
     fw_stage_dir = REPO_ROOT / "firmware" / "staging" / board
     if args.skip_firmware:
         if not fw_stage_dir.is_dir():
@@ -953,6 +1239,7 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
     # ------------------------------------------------------------------
     # Stage 4: Clean Ubuntu 26.04 LTS Rootfs Build + Sparse Pull
     # ------------------------------------------------------------------
+    staged_package_files: list[Path] = []
     if args.skip_rootfs:
         print(f"[4/6] Skipping rootfs build; reusing {rootfs_img}", flush=True)
     else:
@@ -979,6 +1266,19 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
             rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
 
         transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
+
+        if need_qcom_va or need_resources:
+            staged_package_files.extend(
+                build_missing_userspace_debs(
+                    transport=transport,
+                    board=board,
+                    buildroot_dir=buildroot_dir,
+                    remote_work=remote_work,
+                    local_out_dir=scratch_img_dir / "debstage",
+                    build_qcom_va=need_qcom_va,
+                    build_resources=need_resources,
+                )
+            )
 
         if args.ubuntu_base_tar:
             transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
@@ -1173,30 +1473,31 @@ echo "ROOTFS_READY"
         stage_args.extend(["--overlay", *(str(p) for p in staged_overlay_files)])
     if staged_bootloader_files:
         stage_args.extend(["--bootloader", *(str(p) for p in staged_bootloader_files)])
+    if staged_package_files:
+        stage_args.extend(["--package", *(str(p) for p in staged_package_files)])
     run_host_py("tools/release/stage_board_release.py", stage_args, timeout_s=180)
 
     # ------------------------------------------------------------------
     # Stage 6: Assemble & Verify 6-LUN 9008 Flash Package
     # ------------------------------------------------------------------
     print(f"[6/6] Assembling and offline-verifying 9008 package -> {out_dir} ...", flush=True)
-    asm_out = run_host_py(
-        "tools/release/assemble_9008_package.py",
-        [
-            "--board",
-            board,
-            "--rootfs-img",
-            str(rootfs_img),
-            "--firmware-source",
-            *(str(p) for p in fw_sources),
-            "--out-dir",
-            str(out_dir),
-        ],
-        timeout_s=900,
-    )
+    asm_args = [
+        "--board",
+        board,
+        "--rootfs-img",
+        str(rootfs_img),
+        "--firmware-source",
+        *(str(p) for p in fw_sources),
+        "--out-dir",
+        str(out_dir),
+    ]
+    if args.programmer:
+        asm_args.extend(["--programmer", str(args.programmer.resolve())])
+    asm_out = run_host_py("tools/release/assemble_9008_package.py", asm_args, timeout_s=900)
 
     if args.clean_temp_rootfs and not args.skip_rootfs and rootfs_img.is_file():
         rootfs_img.unlink(missing_ok=True)
-    for tmp_sub in ("kstage", "ustage"):
+    for tmp_sub in ("kstage", "ustage", "debstage"):
         shutil.rmtree(scratch_img_dir / tmp_sub, ignore_errors=True)
 
     print(asm_out, flush=True)

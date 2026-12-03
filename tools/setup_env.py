@@ -625,7 +625,7 @@ mount_buildroot() {{
     if ! mountpoint -q "$BR" 2>/dev/null; then
         mount --bind "$BR" "$BR"
     fi
-    mount -o remount,rw,exec,suid,dev "$BR" 2>/dev/null || true
+    mount -o bind,remount,rw,exec,suid,dev "$BR" 2>/dev/null || true
     mountpoint -q "$BR/proc"    || mount -t proc proc "$BR/proc"
     mountpoint -q "$BR/sys"     || mount -t sysfs sys "$BR/sys"
     mountpoint -q "$BR/dev"     || mount --bind /dev "$BR/dev"

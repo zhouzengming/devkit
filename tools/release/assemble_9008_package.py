@@ -23,7 +23,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
@@ -31,6 +31,7 @@ import sys
 from typing import Any, BinaryIO
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -80,6 +81,7 @@ PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
         "rtice.mbn": ("rtice.bin",),
         "fip.elf": ("uefi_a.bin",),
         "XblRamdump.elf": ("xbl_ramdump_a.bin",),
+        "logfs_ufs_8mb.bin": ("logfs.bin",),
     },
     "fv04": {
         "xbl_s.melf": ("xbl_a.bin",),
@@ -97,6 +99,7 @@ PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
         "km41.mbn": ("keymaster_a.bin",),
         "devcfg.mbn": ("devcfg_a.bin",),
         "qupv3fw.elf": ("qupfw_a.bin",),
+        "dtbo.img": ("dtbo_a.bin",),
         "uefi_sec.mbn": ("uefisecapp_a.bin",),
         "imagefv.elf": ("imagefv_a.bin",),
         "shrm.elf": ("shrm_a.bin",),
@@ -105,6 +108,7 @@ PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
         "XblRamdump.elf": ("xbl_ramdump_a.bin",),
         "tools.fv": ("toolsfv.bin",),
         "storsec.mbn": ("storsec.bin",),
+        "logfs_ufs_8mb.bin": ("logfs.bin",),
     },
 }
 
@@ -682,16 +686,49 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
     return result
 
 
+def _synthesize_empty_logfs_fat12() -> bytes:
+    """Synthesize a clean 16 KiB header (boot sector + 2 FAT12 tables + root dir) for an 8 MiB 4K-sector LOGFS partition."""
+    buf = bytearray(4 * SECTOR_SIZE)
+    buf[0:3] = b"\xeb\x3c\x90"
+    buf[3:11] = b"MSDOS5.0"
+    struct.pack_into("<HBHBHHBHHHII", buf, 11, SECTOR_SIZE, 1, 1, 2, 512, 2048, 0xF8, 1, 32, 64, 0, 0)
+    buf[36] = 0x80
+    buf[38] = 0x29
+    struct.pack_into("<I", buf, 39, 0x26049008)
+    buf[43:54] = b"LOGFS      "
+    buf[54:62] = b"FAT12   "
+    buf[510:512] = b"\x55\xaa"
+    buf[SECTOR_SIZE : SECTOR_SIZE + 3] = b"\xf8\xff\xff"
+    buf[2 * SECTOR_SIZE : 2 * SECTOR_SIZE + 3] = b"\xf8\xff\xff"
+    return bytes(buf)
+
+
 def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
     """Trim trailing zero-padded sectors from a raw UFS partition dump (`*_a.bin`) to its exact payload length."""
     if target_filename in ("dspso.bin", "shrm.elf"):
         return data
+
+    # Android DTBO table (dt_table_header magic 0xD7B7AB1E, big-endian total_size at +4)
+    if len(data) >= 8 and struct.unpack_from(">I", data, 0)[0] == 0xD7B7AB1E:
+        dtbo_len = struct.unpack_from(">I", data, 4)[0]
+        if 0 < dtbo_len <= len(data):
+            return data[:dtbo_len]
 
     # UEFI Firmware Volume (tools.fv)
     if len(data) >= 0x48 and data[0x28:0x2C] == b"_FVH":
         fv_len = struct.unpack_from("<Q", data, 0x20)[0]
         if 0 < fv_len <= len(data):
             return data[:fv_len]
+
+    if target_filename == "logfs_ufs_8mb.bin":
+        zero_sec = b"\x00" * SECTOR_SIZE
+        nz_end = len(data)
+        while nz_end > 4 * SECTOR_SIZE and data[nz_end - SECTOR_SIZE : nz_end] == zero_sec:
+            nz_end -= SECTOR_SIZE
+        trimmed = data[:nz_end]
+        if all(b == 0 for b in trimmed):
+            return _synthesize_empty_logfs_fat12()
+        return trimmed
 
     # Single or Multi-ELF (.elf / .mbn / .melf)
     elf_end = 0
@@ -728,36 +765,78 @@ def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
     return data
 
 
-def resolve_payload_source(
+def stage_payload_binary(
     filename: str,
+    dst: Path,
     board: str,
+    programmer_name: str,
     release_dir: Path,
     firmware_sources: list[Path],
     explicit_overrides: dict[str, Path | None],
-) -> tuple[Path, bool]:
+) -> None:
     override = explicit_overrides.get(filename)
     if override:
         if not override.is_file():
             raise FileNotFoundError(f"Explicit override for {filename} does not exist: {override}")
-        return override, False
+        if override.resolve() != dst.resolve():
+            shutil.copy2(override, dst)
+        return
 
     for rel_cand in RELEASE_ARTIFACT_CANDIDATES.get(board, {}).get(filename, ()):
         cand = release_dir / rel_cand
         if cand.is_file():
-            return cand, False
+            if cand.resolve() != dst.resolve():
+                shutil.copy2(cand, dst)
+            return
 
     backup_aliases = PARTITION_BACKUP_CANDIDATES.get(board, {}).get(filename, ())
-    for src_dir in firmware_sources:
-        direct = src_dir / filename
-        if direct.is_file():
-            return direct, False
-        matches = [p for p in src_dir.rglob(filename) if p.is_file()]
-        if matches:
-            return matches[0], False
-        for alias in backup_aliases:
-            bkp_direct = src_dir / alias
-            if bkp_direct.is_file():
-                return bkp_direct, True
+    for src_item in firmware_sources:
+        if src_item.is_file():
+            if src_item.name == filename:
+                if src_item.resolve() != dst.resolve():
+                    shutil.copy2(src_item, dst)
+                return
+            if src_item.name in backup_aliases:
+                dst.write_bytes(_trim_partition_backup_bytes(src_item.read_bytes(), filename))
+                return
+            if src_item.suffix.lower() == ".zip":
+                with zipfile.ZipFile(src_item) as zf:
+                    for member in zf.namelist():
+                        mname = PurePosixPath(member).name
+                        if mname == filename and not member.endswith("/"):
+                            with zf.open(member) as zfh, dst.open("wb") as out_fh:
+                                shutil.copyfileobj(zfh, out_fh, length=1024 * 1024)
+                            return
+                continue
+
+        if src_item.is_dir():
+            direct = src_item / filename
+            if direct.is_file():
+                if direct.resolve() != dst.resolve():
+                    shutil.copy2(direct, dst)
+                return
+            matches = [p for p in src_item.rglob(filename) if p.is_file()]
+            if matches:
+                if matches[0].resolve() != dst.resolve():
+                    shutil.copy2(matches[0], dst)
+                return
+            for alias in backup_aliases:
+                bkp_direct = src_item / alias
+                if bkp_direct.is_file():
+                    dst.write_bytes(_trim_partition_backup_bytes(bkp_direct.read_bytes(), filename))
+                    return
+
+    if filename == "logfs_ufs_8mb.bin":
+        dst.write_bytes(_synthesize_empty_logfs_fat12())
+        return
+
+    if filename == programmer_name:
+        raise FileNotFoundError(
+            f"Missing Firehose 9008 programmer {programmer_name!r}: Qualcomm Boot ROM requires this signed "
+            f"RAM loader (sw_id=0x03), which is never stored in UFS partitions. Place {programmer_name!r} under "
+            f"resources/{board}/recovery/programmers/ (or place a vendor ROM .zip under resources/{board}/roms/, "
+            f"or pass --programmer <path>)."
+        )
 
     raise FileNotFoundError(
         f"Could not locate payload binary {filename!r} in release_dir={release_dir} or --firmware-source={firmware_sources}"
@@ -905,13 +984,7 @@ def main() -> int:
         "boot.img": args.boot_img.resolve() if args.boot_img else None,
     }
     for fn in needed_binaries:
-        src, needs_trim = resolve_payload_source(fn, args.board, release_dir, fw_sources, overrides)
-        dst = out_dir / fn
-        if src.resolve() != dst.resolve():
-            if needs_trim:
-                dst.write_bytes(_trim_partition_backup_bytes(src.read_bytes(), fn))
-            else:
-                shutil.copy2(src, dst)
+        stage_payload_binary(fn, out_dir / fn, args.board, programmer_name, release_dir, fw_sources, overrides)
 
     # 4. Chunk allocated blocks of --rootfs-img and render rawprogram_unsparse0.xml
     max_chunk_blocks = (args.max_chunk_mib * 1024 * 1024) // SECTOR_SIZE
