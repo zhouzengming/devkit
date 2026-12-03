@@ -379,11 +379,15 @@ rm -rf "${TARGET_ROOT}/tmp/fastrpc-build"
 mkdir -p "${TARGET_ROOT}/tmp/fastrpc-build"
 if [[ -d "${USERSPACE_SRC_DIR}/fastrpc-public/.git" ]]; then
     git -c core.autocrlf=false clone -q --shared "${USERSPACE_SRC_DIR}/fastrpc-public" "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+    git -C "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public" checkout -q "${FASTRPC_COMMIT}"
+elif [[ -f "${USERSPACE_SRC_DIR}/fastrpc-public/configure.ac" ]]; then
+    mkdir -p "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+    cp -a "${USERSPACE_SRC_DIR}/fastrpc-public/." "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public/"
 else
     echo "  Cloning upstream ${FASTRPC_REPO} (${FASTRPC_COMMIT})..."
     timeout 180s git -c core.autocrlf=false clone -q "${FASTRPC_REPO}" "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public"
+    git -C "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public" checkout -q "${FASTRPC_COMMIT}"
 fi
-git -C "${TARGET_ROOT}/tmp/fastrpc-build/fastrpc-public" checkout -q "${FASTRPC_COMMIT}"
 cp -f "${USERSPACE_SRC_DIR}/fastrpc-public-local.patch" "${TARGET_ROOT}/tmp/fastrpc-build/"
 
 chroot "${TARGET_ROOT}" /bin/bash -c '

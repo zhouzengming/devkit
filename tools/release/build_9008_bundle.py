@@ -47,8 +47,12 @@ if str(REPO_ROOT / "tools") not in sys.path:
 
 from setup_env import (  # noqa: E402
     DEFAULT_BOARD_BUILDROOT,
+    FASTRPC_PUBLIC_COMMIT,
+    FASTRPC_PUBLIC_REPO,
+    QCOM_VA_DRIVER_REPO,
     buildroot_shell_functions,
     ensure_adb_root,
+    ensure_host_git_repo,
     parse_simple_yaml,
     resolve_board_buildroot_dir,
 )
@@ -883,6 +887,17 @@ cat > "$MERGED/usr/sbin/policy-rc.d" << 'PEOF'
 exit 101
 PEOF
 chmod 0755 "$MERGED/usr/sbin/policy-rc.d"
+FAST_MIRROR="$(chroot "$MERGED" /bin/bash -c '
+best="http://ports.ubuntu.com/ubuntu-ports/"
+best_spd=0
+for m in http://ports.ubuntu.com/ubuntu-ports/ http://mirrors.aliyun.com/ubuntu-ports/ http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports/ http://mirrors.ustc.edu.cn/ubuntu-ports/; do
+    spd="$(curl -fsSL -r 0-262143 --connect-timeout 2 --max-time 4 -o /dev/null -w "%{{speed_download}}" "${{m}}ls-lR.gz" 2>/dev/null | cut -d. -f1 || echo 0)"
+    case "$spd" in ""|*[!0-9]*) spd=0 ;; esac
+    if [ "$spd" -gt "$best_spd" ]; then best_spd="$spd"; best="$m"; fi
+done
+printf "%s" "$best"
+')"
+echo "[apt] Selected fastest Ubuntu 26.04 mirror for overlay build: $FAST_MIRROR"
 
 chroot "$MERGED" /bin/bash -c '
 set -euo pipefail
@@ -891,7 +906,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export DEBIAN_FRONTEND=noninteractive
 
 if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-    sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/ubuntu.sources
+    sed -i -e "s/^Types: deb$/Types: deb deb-src/" -e "s|^URIs: .*|URIs: '"$FAST_MIRROR"'|" /etc/apt/sources.list.d/ubuntu.sources
 fi
 apt-get update -qq
 apt-get install -y --no-install-recommends dpkg-dev debhelper ca-certificates git patch
@@ -902,7 +917,10 @@ chmod 1777 /tmp/pkgbuild
 if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*.deb >/dev/null 2>&1; then
     echo "[deb] Compiling qcom-va-driver from radxa-pkg/qcom-va-driver ..."
     rm -rf /tmp/pkgbuild/qva && mkdir -p /tmp/pkgbuild/qva
-    if [ ! -d /cache-src/qcom-va-driver/.git ]; then
+    if [ -d /work/rootfs-devkit/qcom-va-driver/debian ]; then
+        rm -rf /cache-src/qcom-va-driver
+        cp -a /work/rootfs-devkit/qcom-va-driver /cache-src/qcom-va-driver
+    elif [ ! -d /cache-src/qcom-va-driver/debian ]; then
         rm -rf /cache-src/qcom-va-driver
         git clone --depth 1 https://github.com/radxa-pkg/qcom-va-driver.git /cache-src/qcom-va-driver
     fi
@@ -1604,13 +1622,23 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
 
         r_stage = f"{remote_work}/rootfs-devkit"
         if need_qcom_va or need_resources:
+            deb_stage_entries: list[tuple[Path, str]] = [
+                (REPO_ROOT / "rootfs" / "common" / "userspace-src", "rootfs/common/userspace-src"),
+            ]
+            if need_qcom_va:
+                qva_local = ensure_host_git_repo(
+                    label="qcom-va-driver",
+                    dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
+                    repo_url=QCOM_VA_DRIVER_REPO,
+                )
+                deb_stage_entries.append((qva_local, "qcom-va-driver"))
             transport.run_script(
                 f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
                 timeout_s=60,
                 as_root=True,
             )
             transport.push_tar_bytes(
-                build_tar_from_paths([(REPO_ROOT / "rootfs" / "common" / "userspace-src", "rootfs/common/userspace-src")]),
+                build_tar_from_paths(deb_stage_entries),
                 r_stage,
                 timeout_s=120,
             )
@@ -1631,6 +1659,13 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                 )
             bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
             all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
+
+        ensure_host_git_repo(
+            label="fastrpc-public",
+            dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
+            repo_url=FASTRPC_PUBLIC_REPO,
+            commit=FASTRPC_PUBLIC_COMMIT,
+        )
 
         qairt_desc = ""
         if args.qairt_src:
@@ -1847,6 +1882,19 @@ if [ -f "$RSTAGE/runtime-fv04.dtb" ] && [ "{board}" = "fv04" ]; then
     cp -f "$RSTAGE/runtime-fv04.dtb" "$MNT/boot/qcs8550-fv04.dtb"
 fi
 
+if [ -f "$MNT/etc/apt/sources.list.d/ubuntu.sources" ]; then
+    cp -a "$MNT/etc/apt/sources.list.d/ubuntu.sources" "$MNT/etc/apt/sources.list.d/ubuntu.sources.dk_orig"
+    FAST_MIRROR="http://ports.ubuntu.com/ubuntu-ports/"
+    BEST_SPD=0
+    for m in http://ports.ubuntu.com/ubuntu-ports/ http://mirrors.aliyun.com/ubuntu-ports/ http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports/ http://mirrors.ustc.edu.cn/ubuntu-ports/; do
+        spd="$(curl -fsSL -r 0-262143 --connect-timeout 2 --max-time 4 -o /dev/null -w "%{{speed_download}}" "${{m}}ls-lR.gz" 2>/dev/null | cut -d. -f1 || echo 0)"
+        case "$spd" in ""|*[!0-9]*) spd=0 ;; esac
+        if [ "$spd" -gt "$BEST_SPD" ]; then BEST_SPD="$spd"; FAST_MIRROR="$m"; fi
+    done
+    echo "[apt] Selected fastest Ubuntu 26.04 mirror for rootfs build: $FAST_MIRROR (${{BEST_SPD}} B/s)"
+    sed -i "s|^URIs: .*|URIs: $FAST_MIRROR|" "$MNT/etc/apt/sources.list.d/ubuntu.sources"
+fi
+
 KEEP_APT_CACHE=1 \\
 TARGET_ROOT="$MNT" \\
 ROOT_UUID="$ROOT_UUID" \\
@@ -1885,6 +1933,9 @@ PEOF
     ln -snf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 fi
 
+if [ -f "$MNT/etc/apt/sources.list.d/ubuntu.sources.dk_orig" ]; then
+    mv -f "$MNT/etc/apt/sources.list.d/ubuntu.sources.dk_orig" "$MNT/etc/apt/sources.list.d/ubuntu.sources"
+fi
 rm -f "$MNT/etc/apt/apt.conf.d/99devkit-keep-cache"
 for sub in var/cache/apt/archives dev/pts dev proc sys run; do
     umount -lf "$MNT/$sub" 2>/dev/null || true

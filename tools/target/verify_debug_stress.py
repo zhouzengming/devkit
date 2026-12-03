@@ -34,8 +34,10 @@ import mmap
 import os
 from pathlib import Path
 import re
+import shlex
 import struct
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -524,7 +526,54 @@ def main() -> int:
         action="store_true",
         help="Treat M.2 NVMe slot as optional when testing a bare board without an M.2 SSD installed",
     )
+    ap.add_argument("--adb", action="store_true", help="Push and run this suite on an ADB-connected target board from the host PC")
+    ap.add_argument("--adb-serial", default="", help="Explicit ADB device serial when running from the host PC")
     args = ap.parse_args()
+
+    if sys.platform != "linux" or args.adb or args.adb_serial:
+        r_dev = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10, check=True)
+        serials = [ln.split()[0] for ln in r_dev.stdout.splitlines() if len(ln.split()) >= 2 and ln.split()[1] == "device"]
+        serial = args.adb_serial.strip()
+        if serial:
+            if serial not in serials:
+                raise SystemExit(f"ERROR: ADB device {serial!r} is not online (connected: {serials})")
+        elif len(serials) == 1:
+            serial = serials[0]
+        elif not serials:
+            raise SystemExit("ERROR: No online ADB device detected to run verify_debug_stress.py.")
+        else:
+            raise SystemExit(f"ERROR: Multiple ADB devices online ({serials}); pass --adb-serial <serial>.")
+
+        r_uid = subprocess.run(["adb", "-s", serial, "shell", "id -u"], capture_output=True, text=True, timeout=10, check=False)
+        if r_uid.stdout.strip() != "0":
+            subprocess.run(["adb", "-s", serial, "root"], capture_output=True, timeout=15, check=False)
+            subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=15, check=False)
+
+        remote_py = f"/tmp/.dk_verify_debug_stress_{os.getpid()}.py"
+        remote_rep = f"/tmp/.dk_stress_report_{os.getpid()}.json"
+        subprocess.run(["adb", "-s", serial, "push", str(Path(__file__).resolve()), remote_py], capture_output=True, timeout=20, check=True)
+        fwd_args = ["--board", args.board, "--duration", str(args.duration), "--report", remote_rep]
+        if args.allow_production_kernel:
+            fwd_args.append("--allow-production-kernel")
+        if args.allow_no_nvme:
+            fwd_args.append("--allow-no-nvme")
+        q_fwd = " ".join(shlex.quote(x) for x in fwd_args)
+        t_limit = max(180, int(args.duration) + 180)
+        remote_cmd = f"timeout {t_limit}s python3 -u {shlex.quote(remote_py)} {q_fwd}"
+        try:
+            proc = subprocess.run(["adb", "-s", serial, "shell", remote_cmd], timeout=t_limit + 30, check=False)
+            if args.report:
+                out_rep = Path(args.report).resolve()
+                out_rep.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["adb", "-s", serial, "pull", remote_rep, str(out_rep)], capture_output=True, timeout=20, check=False)
+            return proc.returncode
+        finally:
+            subprocess.run(
+                ["adb", "-s", serial, "shell", f"rm -f {shlex.quote(remote_py)} {shlex.quote(remote_rep)}"],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
 
     board = detect_board() if args.board == "auto" else args.board
     profile = BOARD_PROFILES[board]

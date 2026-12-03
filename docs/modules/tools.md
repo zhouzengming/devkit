@@ -199,10 +199,15 @@ python tools/setup_env.py --prepare-board
 
 ## 4. 板端全外设与并发压力测试（`tools/target/verify_debug_stress.py`）
 
-在运行主线内核的 FV01 或 FV04 开发板上直接执行（自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗与 Docker 容器并发测试）：
+可在运行主线内核的 FV01 或 FV04 开发板上直接执行，或在宿主机侧通过 USB ADB 直接调用（Windows 下自动识别并推送至板端运行，Linux/macOS 宿主机附加 `--adb`；自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗、虚拟化与 Docker 容器并发测试）：
+
+```powershell
+# 宿主机通过 USB ADB 直接触发 FV04 全板子系统 + Docker 并发烤机验收
+.\.venv\Scripts\python.exe tools\target\verify_debug_stress.py --board fv04 --duration 60 --allow-production-kernel
+```
 
 ```bash
-# FV04 全板子系统 + Docker 并发烤机验收（生产内核附加 --allow-production-kernel，未插 NVMe 附加 --allow-no-nvme）
+# 或在开发板本机终端直接执行（生产内核附加 --allow-production-kernel，未插 NVMe 附加 --allow-no-nvme）
 sudo python3 tools/target/verify_debug_stress.py --board fv04 --duration 300 --allow-production-kernel
 
 # FV01 全板子系统验收

@@ -54,6 +54,9 @@ DEFAULT_QPST_DIRS = (
 DEFAULT_BOARD_BUILDROOT = "/var/tmp/devkit-buildroot"
 MIN_BUILDROOT_FREE_KB = 16 * 1024 * 1024  # 16 GiB persistent space for buildroot + kernel/rootfs build
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
+FASTRPC_PUBLIC_REPO = "https://github.com/qualcomm/fastrpc.git"
+FASTRPC_PUBLIC_COMMIT = "a56e9d4"
+QCOM_VA_DRIVER_REPO = "https://github.com/radxa-pkg/qcom-va-driver.git"
 BUILDROOT_ARCHIVE_NAME = "devkit-buildroot-ubuntu26.04-arm64.tar.gz"
 DEFAULT_BUILDROOT_EXPORT_PATH = REPO_ROOT / "release" / "shared" / BUILDROOT_ARCHIVE_NAME
 DEFAULT_BUILDROOT_RELEASE_URL = (
@@ -141,11 +144,13 @@ def run_cmd(
     cwd: Path | None = None,
     check: bool = True,
     input_bytes: bytes | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     proc = subprocess.run(
         cmd,
         cwd=str(cwd) if cwd else None,
         input=input_bytes,
+        env=env,
         capture_output=True,
         timeout=timeout,
         check=False,
@@ -225,11 +230,17 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool) -> dict[str, A
         print(f"[venv] [resume] Virtual environment up to date ({req_file.name} unchanged).", flush=True)
     else:
         print(f"[venv] Syncing dependencies from {req_file.name} ...", flush=True)
+        # Standard venv `pip` lacks PySocks; strip `socks*` proxy env vars so `pip` does not fail with OSError
+        pip_env = dict(os.environ)
+        for k in list(pip_env.keys()):
+            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") and pip_env[k].strip().lower().startswith("socks"):
+                pip_env.pop(k, None)
         run_cmd(
             [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(req_file)],
             cwd=REPO_ROOT,
             timeout=240.0,
             check=True,
+            env=pip_env,
         )
         if req_sha:
             req_stamp.write_text(req_sha + "\n", encoding="utf-8", newline="\n")
@@ -351,6 +362,38 @@ def ensure_subrepo(
         "core_autocrlf": r_crlf.stdout.decode("utf-8", errors="ignore").strip() or "unset",
         "ntfs_case_sensitive": check_ntfs_case_sensitive(dest),
     }
+
+
+def ensure_host_git_repo(
+    *,
+    label: str,
+    dest: Path,
+    repo_url: str,
+    commit: str = "",
+    git_proxy: str = "",
+) -> Path:
+    """Clone or verify a lightweight userspace helper repository on the host PC (using host Git proxy/config)."""
+    git_prefix = ["git"]
+    if git_proxy:
+        git_prefix.extend(["-c", f"http.proxy={git_proxy}"])
+
+    if not _subrepo_ready(dest):
+        print(f"[repo] Fetching userspace source {label} ({repo_url}) -> {dest.relative_to(REPO_ROOT).as_posix()} ...", flush=True)
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        clone_cmd = [*git_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "-q"]
+        if not commit:
+            clone_cmd.extend(["--depth", "1"])
+        clone_cmd.extend([repo_url, str(dest)])
+        run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=300.0, check=True)
+        run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
+        run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
+
+    if commit:
+        cur = run_cmd(["git", "-C", str(dest), "rev-parse", "HEAD"], timeout=10.0, check=True).stdout.decode("utf-8", errors="ignore").strip()
+        if not cur.startswith(commit):
+            run_cmd(["git", "-c", "core.autocrlf=false", "-C", str(dest), "checkout", "-q", commit], timeout=30.0, check=True)
+    return dest
 
 
 def resolve_adb_serial(explicit_serial: str) -> str:
@@ -930,6 +973,25 @@ tar_extract_numeric() {{
     else
         tar -xzpf "$archive" -C "$dest"
     fi
+}}
+select_fastest_ubuntu_mirror() {{
+    best="http://ports.ubuntu.com/ubuntu-ports/"
+    best_spd=0
+    if command -v curl >/dev/null 2>&1; then
+        for m in \
+            http://ports.ubuntu.com/ubuntu-ports/ \
+            http://mirrors.aliyun.com/ubuntu-ports/ \
+            http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports/ \
+            http://mirrors.ustc.edu.cn/ubuntu-ports/; do
+            spd="$(curl -fsSL -r 0-262143 --connect-timeout 2 --max-time 4 -o /dev/null -w '%{{speed_download}}' "${{m}}ls-lR.gz" 2>/dev/null | cut -d. -f1 || echo 0)"
+            case "$spd" in ''|*[!0-9]*) spd=0 ;; esac
+            if [ "$spd" -gt "$best_spd" ]; then
+                best_spd="$spd"
+                best="$m"
+            fi
+        done
+    fi
+    printf '%s\\n' "$best"
 }}
 umount_buildroot() {{
     for sub in mnt/target cache work dev/pts dev proc sys run; do
@@ -1546,6 +1608,22 @@ def main() -> int:
                 git_proxy=args.git_proxy,
             )
         )
+
+    if not args.check_only and (not args.skip_kernel_repo or not args.skip_uboot_repo):
+        ensure_host_git_repo(
+            label="fastrpc-public",
+            dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
+            repo_url=FASTRPC_PUBLIC_REPO,
+            commit=FASTRPC_PUBLIC_COMMIT,
+            git_proxy=args.git_proxy,
+        )
+        if "fv04" in boards:
+            ensure_host_git_repo(
+                label="qcom-va-driver",
+                dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
+                repo_url=QCOM_VA_DRIVER_REPO,
+                git_proxy=args.git_proxy,
+            )
 
     board_prep: dict[str, Any] | None = None
     if args.prepare_board or args.clean_board_buildroot:
