@@ -92,7 +92,7 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **一键全链路构建 9008 刷机包**：开发板通过 USB ADB 或 SSH 在线时，可直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04` 自动完成固件提取、主线内核与 U-Boot 板端原生编译、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档及 6-LUN 9008 刷机包组装校验（详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **一键全链路构建 9008 刷机包**：开发板通过 USB ADB 或 SSH 在线时，可直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04` 在板端 `/var/tmp/devkit-buildroot` 隔离沙箱内自动完成固件提取、主线内核与 U-Boot 编译、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档及 6-LUN 9008 刷机包组装校验（不修改板端主系统环境，沙箱默认持久保留；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（组包时将 `2025-12-12` 及以后的实机备份目录 `resources/fv04/recovery/device-backup-*` 置于 `--firmware-source` 首位，脚本会自动裁切提取签名底层固件并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-fv04` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。

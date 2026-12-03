@@ -20,7 +20,7 @@
 
 ## 2. 检出源码与一键构建（Linux / WSL2）
 
-1. **首次检出 `zhouzengming/u-boot` 仓库**（需安装 `gcc-aarch64-linux-gnu`、`bison`、`flex`、`swig`、`dtc`、`python3-pyelftools`）：
+1. **首次检出 `zhouzengming/u-boot` 仓库**（需安装 `gcc-aarch64-linux-gnu`、`bison`、`flex`、`swig`、`dtc`、`xxd`、`python3-pyelftools`、`python3-cryptography`）：
    ```bash
    git clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src
    ```

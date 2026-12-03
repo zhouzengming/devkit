@@ -8,7 +8,7 @@
 
 ```text
 tools/
-├── setup_env.py                     # 一键初始化宿主机 .venv、NTFS 大小写敏感子仓检出及板端原生编译依赖 (--prepare-board)
+├── setup_env.py                     # 一键初始化宿主机 .venv、NTFS 大小写敏感子仓检出及板端持久化隔离编译沙箱 (--prepare-board)
 ├── audit/
 │   ├── backup_board.py              # 通过 SSH 流式只读备份关键引导分区与全盘主备 GPT（含二次读取 SHA-256 校验）
 │   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
@@ -44,11 +44,11 @@ tools/
 
 ## 2. 快速使用方法
 
-首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 安装原生编译依赖），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
+首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（板端在线时可加 `--prepare-board` 在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境），随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
-# 0. 一键检查或初始化宿主机环境、子仓源码与开发板编译依赖
-python tools/setup_env.py --check-only
+# 0. 一键检查或初始化宿主机环境、子仓源码与开发板隔离编译沙箱
+python tools/setup_env.py --check-only --prepare-board
 python tools/setup_env.py --prepare-board
 
 # 1. 只读备份开发板引导分区与提取全量板载固件（支持 USB --adb、SSH --host 或离线 --from-backup）

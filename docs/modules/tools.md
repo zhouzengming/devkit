@@ -2,13 +2,13 @@
 
 仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**分区备份与静态校验工具（`audit/`）、引导器构建与镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
 
-宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓（附加 `--prepare-board` 可通过 USB ADB 或 SSH 在在线开发板上安装原生 `aarch64` 编译依赖）：
+宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓。附加 `--prepare-board` 时，会在在线开发板的 `/var/tmp/devkit-buildroot` 下自动建立**与板端主系统完全隔离且持久保留的 Ubuntu 26.04 编译沙箱**（不修改开发板原有的 `/`、`apt/dpkg` 数据库或系统库，每次命令执行完毕仅自动卸载 `/proc`、`/sys`、`/dev` 临时挂载点，目录本身保留供后续复用；仅在显式传入 `--clean-board-buildroot` 时才会删除）：
 
 ```powershell
-# 只读检查宿主机与开发板环境就绪状态
+# 只读检查宿主机环境与板端隔离沙箱状态
 python tools/setup_env.py --check-only --prepare-board
 
-# 一键完成 .venv 初始化、子仓源码检出与板端编译包安装
+# 一键完成宿主机 .venv 初始化、子仓检出与板端 /var/tmp/devkit-buildroot 隔离编译沙箱构建
 python tools/setup_env.py --prepare-board
 ```
 
@@ -16,7 +16,7 @@ python tools/setup_env.py --prepare-board
 
 ## 1. 目录结构
 
-- `tools/setup_env.py`：一键初始化宿主机 `.venv`、Git `LF` 配置、Windows NTFS 大小写敏感子仓检出及在线开发板 `aarch64` 编译环境准备工具（支持 `--check-only` 只读审计）；
+- `tools/setup_env.py`：一键初始化宿主机 `.venv`、Git `LF` 配置、Windows NTFS 大小写敏感子仓检出及在线开发板 `/var/tmp/devkit-buildroot` 持久化隔离编译沙箱工具（支持 `--check-only` 只读审计）；
 - `tools/audit/`：
   - `backup_board.py`：从运行中的开发板流式只读备份关键引导分区与全盘主备 GPT，自动做前后二次读取 SHA-256 校验；
   - `prepare_firehose_recovery.py`：从原厂刷机包提取 Firehose programmer（`prog_firehose_*.elf` / `xbl_s_devprg_*.melf`）并核对 `rawprogram*.xml` 与实机 GPT 扇区几何一致性；
@@ -36,7 +36,7 @@ python tools/setup_env.py --prepare-board
   - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
-  - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，自动通过 USB ADB 或 SSH 在在线开发板上完成固件提取、主线内核与开源 U-Boot 原生编译、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `SEEK_DATA` 稀疏拉取、`release/<board>/` 归档及 6-LUN 9008 刷机包组装校验（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
+  - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，自动在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验（不对开发板主系统做包修改，默认保留板端沙箱与构建缓存），按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
   - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
   - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发）。
@@ -152,7 +152,7 @@ python tools/setup_env.py --prepare-board
 
 ### 3.5 端到端一键构建与组装 9008 刷机包（`build_9008_bundle.py` / `assemble_9008_package.py` / `flash_9008.py`）
 
-当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端原生编译主线内核与开源 U-Boot → 板端从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 按阶段复用已有产物：
+当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端 `/var/tmp/devkit-buildroot` 隔离沙箱内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 按阶段复用已有产物：
 
 ```powershell
 # 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件）

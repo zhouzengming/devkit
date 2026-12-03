@@ -44,7 +44,7 @@
 
 ### 第 1 步：一键初始化工作区环境并检出子仓源码
 
-首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可一并安装板端原生 `aarch64` 编译依赖：
+首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可在板端 `/var/tmp/devkit-buildroot` 建立与板载主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
@@ -112,7 +112,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 5 步：安装板级支持包或一键构建完整 9008 刷机包
 
-按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 在线调度开发板完成「固件提取 → 内核与 U-Boot 原生编译 → Ubuntu 26.04 根分区构建脱敏 → 6-LUN 9008 刷机包组装校验」全流程：
+按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度开发板 `/var/tmp/devkit-buildroot` 隔离沙箱完成「固件提取 → 内核与 U-Boot 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 6-LUN 9008 刷机包组装校验」全流程：
 
 ```powershell
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04
