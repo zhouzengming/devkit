@@ -1362,9 +1362,23 @@ echo "KERNEL_RELEASE=$KREL"
                 ufs_pack_dtb = runtime_fv04_dtb
             abl_boot = scratch_img_dir / f"boot-fv04-{built_krel.split('-')[0]}.img"
             ufs_boot = scratch_img_dir / f"boot-fv04-{built_krel.split('-')[0]}-ufs.img"
+            abl_manifest = abl_boot.with_suffix(".manifest.json")
+            ufs_manifest = ufs_boot.with_suffix(".manifest.json")
             run_host_py(
                 "tools/bootimg/pack_android_boot_v2.py",
-                ["--board", "fv04", "--gzip", "--kernel", str(img_file), "--dtb", str(canon_dtb), "--output", str(abl_boot)],
+                [
+                    "--board",
+                    "fv04",
+                    "--gzip",
+                    "--kernel",
+                    str(img_file),
+                    "--dtb",
+                    str(canon_dtb),
+                    "--output",
+                    str(abl_boot),
+                    "--manifest",
+                    str(abl_manifest),
+                ],
                 timeout_s=120,
             )
             run_host_py(
@@ -1380,20 +1394,32 @@ echo "KERNEL_RELEASE=$KREL"
                     str(ufs_pack_dtb),
                     "--output",
                     str(ufs_boot),
+                    "--manifest",
+                    str(ufs_manifest),
                 ],
                 timeout_s=120,
             )
-            staged_kernel_files.extend(
-                [abl_boot, abl_boot.with_suffix(".manifest.json"), ufs_boot, ufs_boot.with_suffix(".manifest.json")]
-            )
+            staged_kernel_files.extend([abl_boot, abl_manifest, ufs_boot, ufs_manifest])
         else:
             leg_boot = scratch_img_dir / f"boot-fv01-{built_krel.split('-')[0]}.img"
+            leg_manifest = leg_boot.with_suffix(".manifest.json")
             run_host_py(
                 "tools/bootimg/pack_legacy_boot.py",
-                ["--board", "fv01", "--kernel", str(img_file), "--dtb", str(canon_dtb), "--output", str(leg_boot)],
+                [
+                    "--board",
+                    "fv01",
+                    "--kernel",
+                    str(img_file),
+                    "--dtb",
+                    str(canon_dtb),
+                    "--output",
+                    str(leg_boot),
+                    "--manifest",
+                    str(leg_manifest),
+                ],
                 timeout_s=120,
             )
-            staged_kernel_files.extend([leg_boot, leg_boot.with_suffix(".manifest.json")])
+            staged_kernel_files.extend([leg_boot, leg_manifest])
 
         run_host_py("tools/audit/validate_board_port.py", ["--board", board, "--dtb", str(canon_dtb)], timeout_s=120)
         k_stage_args = ["--board", board, "--skip-dtb-validation", "--kernel", *(str(p) for p in staged_kernel_files)]
@@ -1522,6 +1548,15 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
     # Stage 4: Clean Ubuntu 26.04 LTS Rootfs Build + Sparse Pull
     # ------------------------------------------------------------------
     staged_package_files: list[Path] = []
+    debstage_dir = scratch_img_dir / "debstage"
+    if resume and debstage_dir.is_dir():
+        leftover_debs = sorted(debstage_dir.glob("*.deb"))
+        if leftover_debs:
+            run_host_py(
+                "tools/release/stage_board_release.py",
+                ["--board", board, "--package", *(str(p) for p in leftover_debs)],
+                timeout_s=180,
+            )
     if args.skip_rootfs:
         print(f"[4/6] Skipping rootfs build; reusing {rootfs_img}", flush=True)
     else:
