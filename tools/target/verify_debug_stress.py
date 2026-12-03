@@ -690,7 +690,16 @@ def main() -> int:
     if not spidev_found:
         any_spi = sorted(glob.glob("/dev/spidev*"))
         spidev_found = any_spi[0] if any_spi else ""
-    spi_ok = bool(spidev_found)
+    dt_spi_dirs = sorted(glob.glob("/sys/firmware/devicetree/base/soc@0/geniqup@*/spi@*"))
+    dt_spi_enabled = True
+    if dt_spi_dirs:
+        dt_spi_enabled = any(
+            (not os.path.isfile(f"{d}/status"))
+            or Path(f"{d}/status").read_bytes().rstrip(b"\x00").decode("ascii", errors="ignore") in ("okay", "ok")
+            for d in dt_spi_dirs
+        )
+    spi_ok = bool(spidev_found) if dt_spi_enabled else True
+    spidev_desc = spidev_found or ("disabled(legacy-devcfg)" if not dt_spi_enabled else "none")
 
     rtc_ok = os.path.exists("/dev/rtc0") and os.path.exists("/dev/rtc1")
     rtc0_dt = f"{read_text('/sys/class/rtc/rtc0/date')} {read_text('/sys/class/rtc/rtc0/time')}".strip()
@@ -713,7 +722,7 @@ def main() -> int:
         and wdt_ok
         and tz_cnt >= profile.min_thermal_zones,
         f"drm={drm_conns}, lt6911={'lt6911' in media_out.lower()}, pcm_dma_rc={rc_pcm}, compr_ok={compr_ok}, "
-        f"spidev={spidev_found or 'none'}, {rtc_time}, tz={tz_cnt} (peak={max_t_idle:.1f}C@{max_tz_idle})",
+        f"spidev={spidev_desc}, {rtc_time}, tz={tz_cnt} (peak={max_t_idle:.1f}C@{max_tz_idle})",
     )
 
     # B4. GPU (EGL/GLES + Turnip Vulkan + RustiCL OpenCL)
@@ -749,58 +758,87 @@ def main() -> int:
         f"h264_rc={rc_v264}, hevc_rc={rc_v265}",
     )
 
-    # B6. Hexagon ADSP/CDSP FastRPC + QAIRT HTP NPU
+    # B6. Hexagon ADSP/CDSP FastRPC + optional QAIRT HTP NPU
+    qnn_validator_bin = "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator"
+    snpe_validator_bin = "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator"
+    has_qairt = os.path.isfile(qnn_validator_bin) and os.path.isfile(snpe_validator_bin)
     qairt_env = {
         "LD_LIBRARY_PATH": "/opt/qairt/lib/aarch64-oe-linux-gcc11.2:/usr/local/lib",
         "ADSP_LIBRARY_PATH": profile.adsp_library_path,
         "DSP_LIBRARY_PATH": profile.adsp_library_path,
     }
-    qnn_work_dir = Path(f"/tmp/qnn-stress-work-{board}")
-    qnn_work_dir.mkdir(parents=True, exist_ok=True)
-    (qnn_work_dir / "Result.csv").unlink(missing_ok=True)
-    _, qnn_out, _ = run_cmd(
-        [
-            "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator",
-            "--backend",
-            "dsp",
-            "--testBackend",
-            "--targetPath",
-            str(qnn_work_dir),
-        ],
-        timeout=40,
-        env=qairt_env,
-    )
-    _, snpe_out, _ = run_cmd(
-        [
-            "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator",
-            "--runtime",
-            "dsp",
-            "--testRuntime",
-            "--unsignedPD",
-            "ON",
-        ],
-        timeout=40,
-        env=qairt_env,
-    )
-    if "Unit Test on the runtime DSP: Passed" not in snpe_out:
-        _, snpe_out, _ = run_cmd(
+    if has_qairt:
+        qnn_work_dir = Path(f"/tmp/qnn-stress-work-{board}")
+        qnn_work_dir.mkdir(parents=True, exist_ok=True)
+        (qnn_work_dir / "Result.csv").unlink(missing_ok=True)
+        _, qnn_out, _ = run_cmd(
             [
-                "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator",
-                "--runtime",
+                qnn_validator_bin,
+                "--backend",
                 "dsp",
-                "--testRuntime",
+                "--testBackend",
+                "--targetPath",
+                str(qnn_work_dir),
             ],
             timeout=40,
             env=qairt_env,
         )
-    (qnn_work_dir / "Result.csv").unlink(missing_ok=True)
-    qnn_passed = "Unit Test on the backend DSP: Passed" in qnn_out
-    snpe_passed = "Unit Test on the runtime DSP: Passed" in snpe_out
-    record(
-        f"B6. Hexagon CDSP HTP {profile.htp_arch} FastRPC + QNN & SNPE DSP unit tests",
-        qnn_passed and snpe_passed,
-        f"qnn_passed={qnn_passed}, snpe_passed={snpe_passed}",
-    )
+        _, snpe_out, _ = run_cmd(
+            [
+                snpe_validator_bin,
+                "--runtime",
+                "dsp",
+                "--testRuntime",
+                "--unsignedPD",
+                "ON",
+            ],
+            timeout=40,
+            env=qairt_env,
+        )
+        if "Unit Test on the runtime DSP: Passed" not in snpe_out:
+            _, snpe_out, _ = run_cmd(
+                [
+                    snpe_validator_bin,
+                    "--runtime",
+                    "dsp",
+                    "--testRuntime",
+                ],
+                timeout=40,
+                env=qairt_env,
+            )
+        (qnn_work_dir / "Result.csv").unlink(missing_ok=True)
+        qnn_passed = "Unit Test on the backend DSP: Passed" in qnn_out
+        snpe_passed = "Unit Test on the runtime DSP: Passed" in snpe_out
+        record(
+            f"B6. Hexagon CDSP HTP {profile.htp_arch} FastRPC + QNN & SNPE DSP unit tests",
+            qnn_passed and snpe_passed,
+            f"qnn_passed={qnn_passed}, snpe_passed={snpe_passed}",
+        )
+    else:
+        rproc_states = {
+            read_text(f"{rp}/name", os.path.basename(rp)): read_text(f"{rp}/state")
+            for rp in sorted(glob.glob("/sys/class/remoteproc/remoteproc*"))
+        }
+        cdsp_dev = "/dev/fastrpc-cdsp" if os.path.exists("/dev/fastrpc-cdsp") else "/dev/fastrpc-cdsp-secure"
+        fastrpc_open_ok = False
+        if os.path.exists(cdsp_dev) and os.path.exists("/dev/fastrpc-adsp"):
+            try:
+                fd_c = os.open(cdsp_dev, os.O_RDONLY | os.O_NONBLOCK)
+                os.close(fd_c)
+                fd_a = os.open("/dev/fastrpc-adsp", os.O_RDONLY | os.O_NONBLOCK)
+                os.close(fd_a)
+                fastrpc_open_ok = True
+            except OSError:
+                fastrpc_open_ok = False
+        _, cdsp_svc, _ = run_cmd(["systemctl", "is-active", "cdsprpcd.service"], timeout=10)
+        _, adsp_svc, _ = run_cmd(["systemctl", "is-active", "adsprpcd.service"], timeout=10)
+        rproc_ok = sum(1 for st in rproc_states.values() if st == "running") >= 2
+        b6_ok = fastrpc_open_ok and rproc_ok and cdsp_svc.strip() == "active" and adsp_svc.strip() == "active"
+        record(
+            f"B6. Hexagon ADSP/CDSP remoteproc + FastRPC ({profile.htp_arch}; optional QAIRT SDK not bundled)",
+            b6_ok,
+            f"fastrpc_open={fastrpc_open_ok}, rproc={rproc_states}, cdsprpcd={cdsp_svc.strip()}, adsprpcd={adsp_svc.strip()}",
+        )
 
     # B7. Hardware Virtualization (EL2 KVM Guest VM on FV01 / Gunyah Guest VM on FV04)
     if profile.virt_mode == "kvm":
@@ -855,12 +893,13 @@ def main() -> int:
             "/usr:/usr:ro",
             "/etc:/etc:ro",
             "/run/udev:/run/udev:ro",
-            "/opt/qairt:/opt/qairt:ro",
             "/dsp:/dsp:ro",
         ]
-        qairt_real = os.path.realpath("/opt/qairt")
-        if qairt_real != "/opt/qairt" and os.path.exists(qairt_real):
-            mounts.append(f"{qairt_real}:{qairt_real}:ro")
+        if os.path.exists("/opt/qairt"):
+            mounts.append("/opt/qairt:/opt/qairt:ro")
+            qairt_real = os.path.realpath("/opt/qairt")
+            if qairt_real != "/opt/qairt" and os.path.exists(qairt_real):
+                mounts.append(f"{qairt_real}:{qairt_real}:ro")
         if os.path.exists("/firmware"):
             mounts.append("/firmware:/firmware:ro")
         for mspec in mounts:
@@ -887,6 +926,15 @@ def main() -> int:
         return cmd
 
     docker_ready = ensure_docker_accel_image()
+    b8_qairt_tail = (
+        f"{qnn_validator_bin} --backend dsp --testBackend --targetPath /tmp/qnn-out "
+        "| grep -F 'Unit Test on the backend DSP: Passed' >/dev/null && echo DK_QNN_OK; "
+        f"({snpe_validator_bin} --runtime dsp --testRuntime --unsignedPD ON 2>&1 "
+        f"|| {snpe_validator_bin} --runtime dsp --testRuntime 2>&1) "
+        "| grep -F 'Unit Test on the runtime DSP: Passed' >/dev/null && echo DK_SNPE_OK"
+        if has_qairt
+        else "(test -e /dev/fastrpc-cdsp || test -e /dev/fastrpc-cdsp-secure) && echo DK_FASTRPC_OK"
+    )
     b8_script = (
         "set -e; "
         "test -f /.dockerenv && echo CONTAINER_ENV_OK; "
@@ -898,11 +946,7 @@ def main() -> int:
         "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink && echo DK_VPU264_OK; "
         "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
         "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink && echo DK_VPU265_OK; "
-        "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator --backend dsp --testBackend --targetPath /tmp/qnn-out "
-        "| grep -F 'Unit Test on the backend DSP: Passed' >/dev/null && echo DK_QNN_OK; "
-        "(/opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator --runtime dsp --testRuntime --unsignedPD ON 2>&1 "
-        "|| /opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator --runtime dsp --testRuntime 2>&1) "
-        "| grep -F 'Unit Test on the runtime DSP: Passed' >/dev/null && echo DK_SNPE_OK"
+        + b8_qairt_tail
     )
     rc_dk, dk_out, dk_err = (1, "", "docker image import failed")
     if docker_ready:
@@ -914,8 +958,7 @@ def main() -> int:
         "DK_EGL_OK",
         "DK_VPU264_OK",
         "DK_VPU265_OK",
-        "DK_QNN_OK",
-        "DK_SNPE_OK",
+        *(("DK_QNN_OK", "DK_SNPE_OK") if has_qairt else ("DK_FASTRPC_OK",)),
     )
     dk_ok = rc_dk == 0 and all(t in dk_out for t in dk_tags)
     record(
@@ -980,6 +1023,23 @@ def main() -> int:
                 worker_counts["vpu_runs"] += 2
 
     def npu_worker() -> None:
+        if not has_qairt:
+            cdsp_node = "/dev/fastrpc-cdsp" if os.path.exists("/dev/fastrpc-cdsp") else "/dev/fastrpc-cdsp-secure"
+            while time.time() < stress_deadline:
+                try:
+                    fd = os.open(cdsp_node, os.O_RDONLY | os.O_NONBLOCK)
+                    os.close(fd)
+                    rstates = [read_text(f"{rp}/state") for rp in glob.glob("/sys/class/remoteproc/remoteproc*")]
+                    if sum(1 for st in rstates if st == "running") < 2:
+                        worker_errors.append(f"rproc_not_running:{rstates}")
+                        break
+                    with cnt_lock:
+                        worker_counts["npu_runs"] += 1
+                except OSError as exc:
+                    worker_errors.append(f"fastrpc_open_err:{exc}")
+                    break
+                time.sleep(0.3)
+            return
         qnn_cwd = Path(f"/tmp/qnn-stress-work-{board}")
         qnn_cwd.mkdir(parents=True, exist_ok=True)
         try:
@@ -990,7 +1050,7 @@ def main() -> int:
                     (qnn_cwd / "Result.csv").unlink(missing_ok=True)
                     p = subprocess.run(
                         [
-                            "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator",
+                            qnn_validator_bin,
                             "--backend",
                             "dsp",
                             "--testBackend",
@@ -1074,6 +1134,12 @@ def main() -> int:
         if not docker_ready:
             worker_errors.append("docker_image_not_ready")
             return
+        dk_stress_qairt = (
+            f"{qnn_validator_bin} --backend dsp --testBackend --targetPath /tmp/qnn-out "
+            "| grep -F 'Unit Test on the backend DSP: Passed' >/dev/null"
+            if has_qairt
+            else "(test -e /dev/fastrpc-cdsp || test -e /dev/fastrpc-cdsp-secure)"
+        )
         dk_stress_script = (
             "set -e; mkdir -p /tmp/xdg-cache /tmp/qnn-out; "
             f"vulkaninfo --summary | grep -E '{profile.vk_gpu_regex}' >/dev/null; "
@@ -1082,8 +1148,7 @@ def main() -> int:
             "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink; "
             "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
             "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink; "
-            "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator --backend dsp --testBackend --targetPath /tmp/qnn-out "
-            "| grep -F 'Unit Test on the backend DSP: Passed' >/dev/null"
+            + dk_stress_qairt
         )
         while time.time() < stress_deadline:
             ok = False
