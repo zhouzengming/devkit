@@ -14,16 +14,20 @@ Capabilities:
      `core.autocrlf=false` + `core.symlinks=false` on Windows (`--check-only` for read-only audit).
   5. Isolated target-board `aarch64` Ubuntu 26.04 buildroot setup (`--prepare-board`, default path
      `/var/tmp/devkit-buildroot`) over USB ADB or SSH: bootstraps a standalone Ubuntu 26.04 chroot
-     and installs all kernel/U-Boot/rootfs build packages strictly inside that sandbox without
-     touching or modifying the board's host OS packages, `apt`/`dpkg` state, or libraries.
-     The sandbox is kept cached on `/var/tmp/devkit-buildroot` for reuse across builds (only
-     transient `/proc`, `/sys`, `/dev`, `/run` mounts are unmounted after each command).
+     from a prebuilt release archive (`release/shared/devkit-buildroot-ubuntu26.04-arm64.tar.gz`,
+     `--buildroot-archive <path-or-url>`, or GitHub Releases) with automatic fallback to official
+     `ubuntu-base` + `apt-get`, leaving the board's host OS packages, `apt`/`dpkg` state, and
+     libraries untouched. The sandbox is kept cached on `/var/tmp/devkit-buildroot` across builds.
+  6. Export & sanitize `/var/tmp/devkit-buildroot` into a GitHub-Release-ready `.tar.gz` archive
+     plus `.manifest.json` and `SHA256SUMS.txt` (`--export-buildroot`, saved by default under
+     `release/shared/devkit-buildroot-ubuntu26.04-arm64.tar.gz`).
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,8 +36,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from typing import Any
+import urllib.error
 import urllib.request
 import venv
 
@@ -47,6 +53,11 @@ DEFAULT_QPST_DIRS = (
 
 DEFAULT_BOARD_BUILDROOT = "/var/tmp/devkit-buildroot"
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
+BUILDROOT_ARCHIVE_NAME = "devkit-buildroot-ubuntu26.04-arm64.tar.gz"
+DEFAULT_BUILDROOT_EXPORT_PATH = REPO_ROOT / "release" / "shared" / BUILDROOT_ARCHIVE_NAME
+DEFAULT_BUILDROOT_RELEASE_URL = (
+    f"https://github.com/zhouzengming/devkit/releases/latest/download/{BUILDROOT_ARCHIVE_NAME}"
+)
 
 BOARD_BUILD_APT_PACKAGES = (
     "build-essential",
@@ -410,6 +421,167 @@ def push_file_to_board(
     run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(timeout_s), check=True)
 
 
+def pull_file_from_board(
+    *,
+    remote_path: str,
+    local_path: Path,
+    host: str,
+    user: str,
+    ssh_key: str,
+    adb_serial: str,
+    timeout_s: int = 900,
+) -> None:
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = local_path.with_name(f".{local_path.name}.part")
+    tmp_dst.unlink(missing_ok=True)
+    try:
+        if host:
+            cmd = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+            if ssh_key:
+                cmd.extend(["-i", ssh_key])
+            target = f"{user}@{host}" if user else host
+            remote_cmd = f"timeout {timeout_s}s cat {shlex.quote(remote_path)}"
+            with tmp_dst.open("wb") as out_fh:
+                proc = subprocess.run(
+                    [*cmd, target, remote_cmd],
+                    stdout=out_fh,
+                    stderr=subprocess.PIPE,
+                    timeout=timeout_s + 30,
+                    check=False,
+                )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"Failed pulling {remote_path} -> {local_path}: {proc.stderr.decode('utf-8', errors='replace')}"
+                )
+        else:
+            serial = resolve_adb_serial(adb_serial)
+            run_cmd(["adb", "-s", serial, "pull", remote_path, str(tmp_dst)], timeout=float(timeout_s), check=True)
+        tmp_dst.replace(local_path)
+    finally:
+        tmp_dst.unlink(missing_ok=True)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest_path_for_archive(archive_path: Path) -> Path:
+    if archive_path.name.endswith(".tar.gz"):
+        base = archive_path.name[:-7]
+        return archive_path.with_name(f"{base}.manifest.json")
+    return archive_path.with_suffix(".manifest.json")
+
+
+def verify_local_buildroot_archive(path: Path) -> str:
+    actual = sha256_file(path)
+    mpath = manifest_path_for_archive(path)
+    if mpath.is_file():
+        mdata = json.loads(mpath.read_text(encoding="utf-8"))
+        expected = str(mdata.get("sha256", "")).strip().lower()
+        if expected and expected != actual:
+            raise RuntimeError(f"SHA-256 mismatch for {path}: expected {expected} (from {mpath.name}), got {actual}")
+    sums_path = path.parent / "SHA256SUMS.txt"
+    if sums_path.is_file():
+        for raw in sums_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = raw.strip().split(None, 1)
+            if len(parts) == 2 and parts[1].lstrip("*") == path.name:
+                if parts[0].lower() != actual:
+                    raise RuntimeError(
+                        f"SHA-256 mismatch for {path}: expected {parts[0]} (from SHA256SUMS.txt), got {actual}"
+                    )
+    return actual
+
+
+def download_url_verified(url: str, dst: Path, *, allow_404: bool = False, timeout_s: int = 600) -> Path | None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    expected_sha = ""
+    base_dir_url = url.rsplit("/", 1)[0]
+    fname = url.rsplit("/", 1)[-1]
+    try:
+        req_sum = urllib.request.Request(f"{base_dir_url}/SHA256SUMS.txt", headers={"User-Agent": "DevKit/1.0"})
+        with urllib.request.urlopen(req_sum, timeout=15) as sresp:
+            for raw in sresp.read().decode("utf-8", errors="ignore").splitlines():
+                parts = raw.strip().split(None, 1)
+                if len(parts) == 2 and parts[1].lstrip("*") == fname:
+                    expected_sha = parts[0].lower()
+                    break
+    except (urllib.error.URLError, TimeoutError, OSError):
+        pass
+
+    if dst.is_file() and dst.stat().st_size > 20 * 1024 * 1024:
+        if not expected_sha or sha256_file(dst) == expected_sha:
+            return dst
+
+    req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
+    tmp_dst = dst.with_name(f".{dst.name}.part")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp_dst.open("wb") as out_fh:
+            print(f"[host] Downloading prebuilt buildroot {url} -> {dst} ...", flush=True)
+            shutil.copyfileobj(resp, out_fh, length=1024 * 1024)
+        if expected_sha:
+            actual = sha256_file(tmp_dst)
+            if actual != expected_sha:
+                raise RuntimeError(f"Downloaded archive SHA-256 mismatch: expected {expected_sha}, got {actual}")
+        tmp_dst.replace(dst)
+        return dst
+    except urllib.error.HTTPError as exc:
+        tmp_dst.unlink(missing_ok=True)
+        if allow_404 and exc.code == 404:
+            return None
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError):
+        tmp_dst.unlink(missing_ok=True)
+        if allow_404:
+            return None
+        raise
+
+
+def resolve_prebuilt_buildroot_archive(
+    *,
+    explicit_archive: str,
+    release_url: str,
+    from_ubuntu_base: bool,
+) -> tuple[Path | None, str]:
+    if from_ubuntu_base:
+        return None, "ubuntu-base"
+
+    if explicit_archive:
+        if explicit_archive.startswith(("http://", "https://")):
+            fname = explicit_archive.rsplit("/", 1)[-1] or BUILDROOT_ARCHIVE_NAME
+            dl = download_url_verified(explicit_archive, REPO_ROOT / "scratch" / "shared" / fname, allow_404=False)
+            assert dl is not None
+            return dl, f"url:{explicit_archive}"
+        p = Path(explicit_archive).resolve()
+        if not p.is_file():
+            raise SystemExit(f"ERROR: --buildroot-archive file not found: {p}")
+        verify_local_buildroot_archive(p)
+        return p, f"local:{p}"
+
+    for cand in (
+        REPO_ROOT / "release" / "shared" / BUILDROOT_ARCHIVE_NAME,
+        REPO_ROOT / "resources" / "shared" / BUILDROOT_ARCHIVE_NAME,
+        REPO_ROOT / "scratch" / "shared" / BUILDROOT_ARCHIVE_NAME,
+    ):
+        if cand.is_file() and cand.stat().st_size > 20 * 1024 * 1024:
+            verify_local_buildroot_archive(cand)
+            return cand, f"local:{cand}"
+
+    if release_url:
+        dl = download_url_verified(
+            release_url,
+            REPO_ROOT / "scratch" / "shared" / BUILDROOT_ARCHIVE_NAME,
+            allow_404=True,
+        )
+        if dl is not None:
+            return dl, f"github-release:{release_url}"
+
+    return None, "ubuntu-base"
+
+
 def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(UBUNTU_BASE_INDEX_URL, headers={"User-Agent": "DevKit/1.0"})
@@ -483,6 +655,9 @@ PEOF
 def prepare_target_board(
     *,
     buildroot_dir: str,
+    buildroot_archive: str,
+    buildroot_release_url: str,
+    from_ubuntu_base: bool,
     ubuntu_base_tar: Path | None,
     clean_buildroot: bool,
     host: str,
@@ -495,6 +670,7 @@ def prepare_target_board(
     pkg_str = " ".join(BOARD_BUILD_APT_PACKAGES)
     helpers = buildroot_shell_functions(buildroot_dir)
     remote_tar_cache = f"{buildroot_dir}-cache/ubuntu-base-26.04-arm64.tar.gz"
+    remote_prebuilt_tmp = f"/var/tmp/.dk_prebuilt_buildroot_{os.getpid()}.tar.gz"
 
     if clean_buildroot and not check_only:
         clean_script = f"set -eu\n{helpers}\numount_buildroot\nrm -rf {shlex.quote(buildroot_dir)}\necho CLEANED_OK\n"
@@ -563,18 +739,52 @@ fi
         f"[board] Preparing persistent isolated Ubuntu 26.04 buildroot at {buildroot_dir} (host OS untouched)...",
         flush=True,
     )
-    if ubuntu_base_tar:
-        push_file_to_board(
-            local_path=ubuntu_base_tar.resolve(),
-            remote_path=remote_tar_cache,
-            host=host,
-            user=user,
-            ssh_key=ssh_key,
-            adb_serial=adb_serial,
+
+    _, state_out = run_board_root_script(
+        script=f"set -eu\nif [ -f {shlex.quote(buildroot_dir)}/etc/os-release ]; then echo EXISTING; else echo NEW; fi\n",
+        timeout_s=30,
+        host=host,
+        user=user,
+        ssh_key=ssh_key,
+        adb_serial=adb_serial,
+        sudo_pass=sudo_pass,
+    )
+    already_initialized = "EXISTING" in state_out
+    bootstrap_source = "persistent-cache"
+    use_prebuilt_tar = False
+
+    if not already_initialized:
+        prebuilt_tar, prebuilt_src = resolve_prebuilt_buildroot_archive(
+            explicit_archive=buildroot_archive,
+            release_url=buildroot_release_url,
+            from_ubuntu_base=from_ubuntu_base or (ubuntu_base_tar is not None),
         )
-    else:
-        # Check if board already has ubuntu-base cached or can download it directly; otherwise fallback to host download
-        probe_dl_script = f"""
+        if prebuilt_tar is not None:
+            bootstrap_source = prebuilt_src
+            use_prebuilt_tar = True
+            print(f"[board] Streaming prebuilt buildroot archive ({prebuilt_tar.name}) to board...", flush=True)
+            push_file_to_board(
+                local_path=prebuilt_tar,
+                remote_path=remote_prebuilt_tmp,
+                host=host,
+                user=user,
+                ssh_key=ssh_key,
+                adb_serial=adb_serial,
+                timeout_s=900,
+            )
+        elif ubuntu_base_tar:
+            bootstrap_source = f"ubuntu-base:{ubuntu_base_tar.resolve()}"
+            push_file_to_board(
+                local_path=ubuntu_base_tar.resolve(),
+                remote_path=remote_tar_cache,
+                host=host,
+                user=user,
+                ssh_key=ssh_key,
+                adb_serial=adb_serial,
+            )
+        else:
+            bootstrap_source = "ubuntu-base+apt"
+            probe_dl_script = f"""
 set -eu
 CACHE_TAR={shlex.quote(remote_tar_cache)}
 BR={shlex.quote(buildroot_dir)}
@@ -599,42 +809,47 @@ fi
 rm -f "$CACHE_TAR"
 echo "NEED_HOST_UPLOAD"
 """
-        _, dl_out = run_board_root_script(
-            script=probe_dl_script,
-            timeout_s=360,
-            host=host,
-            user=user,
-            ssh_key=ssh_key,
-            adb_serial=adb_serial,
-            sudo_pass=sudo_pass,
-        )
-        if "NEED_HOST_UPLOAD" in dl_out:
-            local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared")
-            push_file_to_board(
-                local_path=local_tar,
-                remote_path=remote_tar_cache,
+            _, dl_out = run_board_root_script(
+                script=probe_dl_script,
+                timeout_s=360,
                 host=host,
                 user=user,
                 ssh_key=ssh_key,
                 adb_serial=adb_serial,
+                sudo_pass=sudo_pass,
             )
+            if "NEED_HOST_UPLOAD" in dl_out:
+                local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared")
+                push_file_to_board(
+                    local_path=local_tar,
+                    remote_path=remote_tar_cache,
+                    host=host,
+                    user=user,
+                    ssh_key=ssh_key,
+                    adb_serial=adb_serial,
+                )
+
+    extract_tar = remote_prebuilt_tmp if use_prebuilt_tar else remote_tar_cache
+    cleanup_prebuilt = f"rm -f {shlex.quote(remote_prebuilt_tmp)}" if use_prebuilt_tar else ":"
 
     install_script = f"""
 set -eu
 {helpers}
-CACHE_TAR={shlex.quote(remote_tar_cache)}
+EXTRACT_TAR={shlex.quote(extract_tar)}
 ARCH="$(uname -m)"
 if [ "$ARCH" != "aarch64" ]; then
+    {cleanup_prebuilt}
     echo "ERROR: Expected aarch64 target board, got $ARCH" >&2
     exit 1
 fi
 
-trap umount_buildroot EXIT
+trap '{cleanup_prebuilt}; umount_buildroot' EXIT
 umount_buildroot
 
 if [ ! -f "$BR/etc/os-release" ]; then
     mkdir -p "$BR"
-    tar -xzpf "$CACHE_TAR" -C "$BR"
+    tar --numeric-owner -xzpf "$EXTRACT_TAR" -C "$BR"
+    {cleanup_prebuilt}
 fi
 
 mount_buildroot
@@ -671,9 +886,180 @@ gcc --version | head -n 1
         "transport": transport,
         "mode": "install",
         "buildroot_dir": buildroot_dir,
+        "bootstrap_source": bootstrap_source,
         "isolated_from_host_os": True,
         "persistent_cache": True,
         "tail_output": lines[-5:],
+    }
+
+
+def export_board_buildroot(
+    *,
+    buildroot_dir: str,
+    out_archive: Path,
+    host: str,
+    user: str,
+    ssh_key: str,
+    adb_serial: str,
+    sudo_pass: str,
+) -> dict[str, Any]:
+    """Sanitize `/var/tmp/devkit-buildroot` on the board, pack a reproducible `.tar.gz`, pull & verify SHA-256."""
+    pkg_str = " ".join(BOARD_BUILD_APT_PACKAGES)
+    helpers = buildroot_shell_functions(buildroot_dir)
+    remote_tmp_tar = f"/var/tmp/.dk_buildroot_export_{os.getpid()}.tar.gz"
+    out_archive = out_archive.resolve()
+
+    print(f"[board] Sanitizing and packing isolated buildroot {buildroot_dir} -> {out_archive} ...", flush=True)
+    export_script = f"""
+set -euo pipefail
+{helpers}
+RTAR={shlex.quote(remote_tmp_tar)}
+if [ ! -f "$BR/etc/os-release" ]; then
+    echo "ERROR: Buildroot $BR is not initialized yet; run with --prepare-board first." >&2
+    exit 1
+fi
+
+umount_buildroot
+mount_buildroot
+META="$(chroot "$BR" /bin/bash -c '
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+missing=""
+for p in {pkg_str}; do
+    dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+done
+if [ -n "$missing" ]; then
+    echo "ERROR: Buildroot is missing packages:$missing" >&2
+    exit 1
+fi
+apt-get clean
+. /etc/os-release
+echo "OS_NAME=$PRETTY_NAME"
+echo "GCC_VER=$(gcc --version | head -n 1)"
+for p in {pkg_str}; do
+    ver="$(dpkg-query -W "$p" | cut -f2)"
+    echo "PKG=$p=$ver"
+done
+')"
+umount_buildroot
+
+if grep -qF "$BR" /proc/mounts; then
+    echo "ERROR: Refusing to archive $BR while submounts remain active in /proc/mounts!" >&2
+    exit 1
+fi
+
+# Sanitize transient caches, apt index lists, logs, and host/network identifiers before archiving
+rm -rf "$BR/var/cache/apt/archives"/*.deb "$BR/var/cache/apt/archives/partial"/* "$BR/var/cache/apt"/*.bin 2>/dev/null || true
+rm -rf "$BR/var/lib/apt/lists"/* 2>/dev/null || true
+mkdir -p "$BR/var/lib/apt/lists/partial"
+rm -rf "$BR/tmp"/* "$BR/tmp"/.[!.]* "$BR/var/tmp"/* "$BR/var/tmp"/.[!.]* "$BR/root/.bash_history" "$BR/work" "$BR/mnt/target" 2>/dev/null || true
+find "$BR/var/log" -type f -exec truncate -s 0 {{}} + 2>/dev/null || true
+: > "$BR/etc/machine-id"
+[ -f "$BR/var/lib/dbus/machine-id" ] && : > "$BR/var/lib/dbus/machine-id" || true
+printf 'devkit-buildroot\\n' > "$BR/etc/hostname"
+printf 'nameserver 223.5.5.5\\nnameserver 114.114.114.114\\n' > "$BR/etc/resolv.conf"
+mkdir -p "$BR/proc" "$BR/sys" "$BR/dev/pts" "$BR/run" "$BR/tmp" "$BR/var/tmp"
+chmod 1777 "$BR/tmp" "$BR/var/tmp"
+
+UNCOMPRESSED_BYTES="$(du -sb "$BR" | awk '{{print $1}}')"
+rm -f "$RTAR"
+GZIP=-9 tar --one-file-system --numeric-owner -czpf "$RTAR" -C "$BR" .
+chmod 0644 "$RTAR"
+REMOTE_SHA="$(sha256sum "$RTAR" | awk '{{print $1}}')"
+printf '%s\\n' "$META"
+echo "UNCOMPRESSED_BYTES=$UNCOMPRESSED_BYTES"
+echo "REMOTE_SHA256=$REMOTE_SHA"
+"""
+    try:
+        transport, out = run_board_root_script(
+            script=export_script,
+            timeout_s=900,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            sudo_pass=sudo_pass,
+        )
+        os_name = "Ubuntu 26.04 LTS"
+        gcc_ver = ""
+        uncompressed_bytes = 0
+        remote_sha = ""
+        pkgs: list[str] = []
+        for raw in out.splitlines():
+            ln = raw.strip()
+            if ln.startswith("OS_NAME="):
+                os_name = ln.split("=", 1)[1]
+            elif ln.startswith("GCC_VER="):
+                gcc_ver = ln.split("=", 1)[1]
+            elif ln.startswith("UNCOMPRESSED_BYTES="):
+                uncompressed_bytes = int(ln.split("=", 1)[1])
+            elif ln.startswith("REMOTE_SHA256="):
+                remote_sha = ln.split("=", 1)[1].lower()
+            elif ln.startswith("PKG="):
+                pkgs.append(ln.split("=", 1)[1])
+
+        pull_file_from_board(
+            remote_path=remote_tmp_tar,
+            local_path=out_archive,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            timeout_s=900,
+        )
+    finally:
+        run_board_root_script(
+            script=f"rm -f {shlex.quote(remote_tmp_tar)}",
+            timeout_s=30,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            sudo_pass=sudo_pass,
+        )
+
+    local_sha = sha256_file(out_archive)
+    if remote_sha and local_sha != remote_sha:
+        out_archive.unlink(missing_ok=True)
+        raise RuntimeError(f"Exported archive SHA-256 mismatch: board={remote_sha} vs host={local_sha}")
+
+    with tarfile.open(out_archive, mode="r:gz") as tf:
+        member_count = sum(1 for _ in tf)
+
+    manifest_path = manifest_path_for_archive(out_archive)
+    manifest = {
+        "filename": out_archive.name,
+        "arch": "aarch64",
+        "distro": os_name,
+        "gcc_version": gcc_ver,
+        "size_bytes": out_archive.stat().st_size,
+        "uncompressed_bytes": uncompressed_bytes,
+        "member_count": member_count,
+        "sha256": local_sha,
+        "github_release_asset_url": DEFAULT_BUILDROOT_RELEASE_URL,
+        "installed_packages": pkgs,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    sums_lines: list[str] = []
+    for f in sorted(out_archive.parent.iterdir()):
+        if not f.is_file() or f.name == "SHA256SUMS.txt" or f.name.startswith("."):
+            continue
+        sums_lines.append(f"{sha256_file(f)}  {f.name}")
+    sums_path = out_archive.parent / "SHA256SUMS.txt"
+    sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8", newline="\n")
+
+    return {
+        "transport": transport,
+        "archive_path": str(out_archive),
+        "manifest_path": str(manifest_path),
+        "sha256sums_path": str(sums_path),
+        "size_bytes": manifest["size_bytes"],
+        "uncompressed_bytes": uncompressed_bytes,
+        "member_count": member_count,
+        "sha256": local_sha,
+        "distro": os_name,
+        "gcc_version": gcc_ver,
     }
 
 
@@ -698,12 +1084,35 @@ def main() -> int:
         default=DEFAULT_BOARD_BUILDROOT,
         help=f"Isolated chroot directory on target board (default: {DEFAULT_BOARD_BUILDROOT}; kept cached across runs)",
     )
-    ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz for offline board bootstrap")
+    ap.add_argument(
+        "--buildroot-archive",
+        default="",
+        help="Local path or HTTP(S) URL to prebuilt devkit-buildroot-ubuntu26.04-arm64.tar.gz (auto-detects release/shared/ or GitHub Releases if omitted)",
+    )
+    ap.add_argument(
+        "--buildroot-release-url",
+        default=DEFAULT_BUILDROOT_RELEASE_URL,
+        help=f"GitHub Release URL probed when initializing a fresh board buildroot (default: {DEFAULT_BUILDROOT_RELEASE_URL})",
+    )
+    ap.add_argument(
+        "--from-ubuntu-base",
+        action="store_true",
+        help="Bootstrap board buildroot from scratch via official ubuntu-base + apt-get instead of prebuilt archive",
+    )
+    ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz for fresh base bootstrap")
+    ap.add_argument(
+        "--export-buildroot",
+        nargs="?",
+        const=str(DEFAULT_BUILDROOT_EXPORT_PATH),
+        default="",
+        metavar="OUT_TAR_GZ",
+        help=f"Sanitize and export board buildroot to a GitHub-Release-ready .tar.gz + SHA256SUMS.txt (default: {DEFAULT_BUILDROOT_EXPORT_PATH})",
+    )
     ap.add_argument("--clean-board-buildroot", action="store_true", help="Explicitly unmount and remove --buildroot-dir on target board")
-    ap.add_argument("--host", default="", help="Target board SSH IP/hostname for --prepare-board (uses ADB if omitted)")
-    ap.add_argument("--user", default="ubuntu", help="SSH username for --prepare-board (default: ubuntu)")
-    ap.add_argument("--ssh-key", default="", help="Optional SSH private key path for --prepare-board")
-    ap.add_argument("--adb-serial", default="", help="Explicit ADB serial for --prepare-board when multiple boards are attached")
+    ap.add_argument("--host", default="", help="Target board SSH IP/hostname for board operations (uses ADB if omitted)")
+    ap.add_argument("--user", default="ubuntu", help="SSH username for board operations (default: ubuntu)")
+    ap.add_argument("--ssh-key", default="", help="Optional SSH private key path for board operations")
+    ap.add_argument("--adb-serial", default="", help="Explicit ADB serial when multiple boards are attached")
     ap.add_argument("--sudo-pass", default="password", help="Board sudo password when ADB/SSH user is non-root (default: password)")
     args = ap.parse_args()
 
@@ -770,6 +1179,9 @@ def main() -> int:
     if args.prepare_board or args.clean_board_buildroot:
         board_prep = prepare_target_board(
             buildroot_dir=args.buildroot_dir,
+            buildroot_archive=args.buildroot_archive,
+            buildroot_release_url=args.buildroot_release_url,
+            from_ubuntu_base=args.from_ubuntu_base,
             ubuntu_base_tar=args.ubuntu_base_tar,
             clean_buildroot=args.clean_board_buildroot,
             host=args.host,
@@ -780,6 +1192,18 @@ def main() -> int:
             check_only=args.check_only,
         )
 
+    exported_buildroot: dict[str, Any] | None = None
+    if args.export_buildroot and not args.check_only:
+        exported_buildroot = export_board_buildroot(
+            buildroot_dir=args.buildroot_dir,
+            out_archive=Path(args.export_buildroot),
+            host=args.host,
+            user=args.user,
+            ssh_key=args.ssh_key,
+            adb_serial=args.adb_serial,
+            sudo_pass=args.sudo_pass,
+        )
+
     warnings: list[str] = []
     for tname in ("adb", "fastboot"):
         if not host_tools[tname]:
@@ -787,7 +1211,7 @@ def main() -> int:
     if os.name == "nt" and (not host_tools["qsaharaserver"] or not host_tools["fh_loader"]):
         warnings.append("Qualcomm QPST (`QSaharaServer.exe` / `fh_loader.exe`) not found (needed for 9008 flashing).")
 
-    report = {
+    report: dict[str, Any] = {
         "mode": "check-only" if args.check_only else "setup",
         "boards": list(boards),
         "host_tools": host_tools,
@@ -796,6 +1220,8 @@ def main() -> int:
         "board_build_env": board_prep,
         "warnings": warnings,
     }
+    if exported_buildroot is not None:
+        report["exported_buildroot"] = exported_buildroot
     print(json.dumps(report, indent=2), flush=True)
     return 0
 

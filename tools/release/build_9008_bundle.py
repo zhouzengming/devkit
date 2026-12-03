@@ -596,6 +596,16 @@ def main() -> int:
         default=DEFAULT_BOARD_BUILDROOT,
         help=f"Persistent isolated Ubuntu 26.04 chroot on target board (default: {DEFAULT_BOARD_BUILDROOT})",
     )
+    ap.add_argument(
+        "--buildroot-archive",
+        default="",
+        help="Optional local path or URL to prebuilt devkit-buildroot-ubuntu26.04-arm64.tar.gz (auto-detects release/shared/ or GitHub Releases if omitted)",
+    )
+    ap.add_argument(
+        "--from-ubuntu-base",
+        action="store_true",
+        help="Bootstrap board buildroot from scratch via ubuntu-base + apt-get instead of prebuilt archive",
+    )
 
     ap.add_argument("--skip-firmware", action="store_true", help="Reuse existing firmware/staging/<board>/")
     ap.add_argument("--firmware-from-backup", action="store_true", help="Extract firmware offline from resources/<board>/recovery/")
@@ -726,6 +736,10 @@ def main() -> int:
             "--buildroot-dir",
             buildroot_dir,
         ]
+        if args.buildroot_archive:
+            prep_args.extend(["--buildroot-archive", args.buildroot_archive])
+        if args.from_ubuntu_base:
+            prep_args.append("--from-ubuntu-base")
         if args.ubuntu_base_tar:
             prep_args.extend(["--ubuntu-base-tar", str(args.ubuntu_base_tar.resolve())])
         if args.host:
