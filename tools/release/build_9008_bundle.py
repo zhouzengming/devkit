@@ -45,7 +45,13 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from setup_env import DEFAULT_BOARD_BUILDROOT, buildroot_shell_functions, ensure_adb_root, parse_simple_yaml  # noqa: E402
+from setup_env import (  # noqa: E402
+    DEFAULT_BOARD_BUILDROOT,
+    buildroot_shell_functions,
+    ensure_adb_root,
+    parse_simple_yaml,
+    resolve_board_buildroot_dir,
+)
 
 RELEASE_DIR_PATH = str(SCRIPT_DIR)
 if RELEASE_DIR_PATH not in sys.path:
@@ -82,6 +88,7 @@ class BoardTransport:
         self.sudo_pass = sudo_pass
         self._resolved_adb: str | None = None
         self._remote_is_root: bool | None = None
+        self.remote_tmp_dir: str = "/tmp"
 
     @property
     def mode(self) -> str:
@@ -180,8 +187,8 @@ class BoardTransport:
                 tag = f"{os.getpid()}_{int(time.monotonic() * 1000)}"
                 unit_name = f"dk-bg-{tag}"
                 remote_runner = f"/tmp/.dk_bg_{tag}.sh"
-                remote_log = f"/var/tmp/.dk_bg_{tag}.log"
-                remote_rc = f"/var/tmp/.dk_bg_{tag}.rc"
+                remote_log = f"{self.remote_tmp_dir}/.dk_bg_{tag}.log"
+                remote_rc = f"{self.remote_tmp_dir}/.dk_bg_{tag}.rc"
                 inner_job = (
                     f"timeout {timeout_s}s bash {remote_sh} >{remote_log} 2>&1; "
                     f"rc=$?; chmod 0644 {remote_log} 2>/dev/null || true; "
@@ -306,11 +313,13 @@ class BoardTransport:
 set -euo pipefail
 {helpers}
 WORK={shlex.quote(work_dir)}
+ensure_exec_mount "$WORK"
 mkdir -p "$WORK" "$BR/work"
 trap umount_buildroot EXIT
 umount_buildroot
 mount_buildroot
 mount --bind "$WORK" "$BR/work"
+mount -o bind,remount,rw,exec,suid,dev "$BR/work" 2>/dev/null || true
 printf %s {inner_b64} | base64 -d > "$BR/tmp/.dk_inner.sh"
 chmod 0755 "$BR/tmp/.dk_inner.sh"
 chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 LANG=C.UTF-8; /tmp/.dk_inner.sh; rc=$?; rm -f /tmp/.dk_inner.sh; exit $rc'
@@ -320,7 +329,7 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
     def push_tar_bytes(self, tar_bytes: bytes, remote_dir: str, *, timeout_s: int = 300) -> None:
         self.run_script(f"set -eu; mkdir -p {shlex.quote(remote_dir)}", timeout_s=30, as_root=False)
         if not self.host:
-            remote_tar = f"/var/tmp/.dk_push_{os.getpid()}.tar"
+            remote_tar = f"{self.remote_tmp_dir}/.dk_push_{os.getpid()}.tar"
             with tempfile.TemporaryDirectory(prefix="dk-adb-push-") as tdir:
                 ltar = Path(tdir) / "payload.tar"
                 ltar.write_bytes(tar_bytes)
@@ -373,7 +382,7 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
         quoted_items = " ".join(shlex.quote(x) for x in rel_items)
         if not self.host:
             serial = self.resolve_adb()
-            remote_tar = f"/var/tmp/.dk_pull_{os.getpid()}.tar"
+            remote_tar = f"{self.remote_tmp_dir}/.dk_pull_{os.getpid()}.tar"
             self.run_script(
                 f"set -eu; tar -cf {shlex.quote(remote_tar)} -C {shlex.quote(remote_base)} {quoted_items}",
                 timeout_s=timeout_s,
@@ -831,12 +840,15 @@ cleanup_ovl() {{
 }}
 trap cleanup_ovl EXIT
 cleanup_ovl
+ensure_exec_mount "$BR"
+ensure_exec_mount "$WORK"
 mkdir -p "$OVL" "$BUILT_DIR" "$APT_CACHE/partial" "$SRC_CACHE/resources-apt"
 mount --bind "$OVL" "$OVL"
 mount -o bind,remount,rw,exec,suid,dev "$OVL" 2>/dev/null || true
 mkdir -p "$UPPER" "$OWORK" "$MERGED"
 
 mount -t overlay overlay -o "lowerdir=$BR,upperdir=$UPPER,workdir=$OWORK" "$MERGED"
+mount -o remount,rw,exec,suid,dev "$MERGED" 2>/dev/null || true
 mkdir -p "$MERGED/proc" "$MERGED/sys" "$MERGED/dev/pts" "$MERGED/run" "$MERGED/work" "$MERGED/cache-src" "$MERGED/var/cache/apt/archives" "$MERGED/tmp" "$MERGED/var/tmp"
 chmod 1777 "$MERGED/tmp" "$MERGED/var/tmp"
 mount -t proc proc "$MERGED/proc"
@@ -1148,7 +1160,19 @@ def main() -> int:
         print(json.dumps({"dry_run": True, "plan": plan}, indent=2), flush=True)
         return 0
 
-    remote_work = f"/var/tmp/devkit-bundle-{board}"
+    if (need_buildroot or args.clean_board_work) and buildroot_dir == DEFAULT_BOARD_BUILDROOT:
+        buildroot_dir = resolve_board_buildroot_dir(
+            requested_dir=buildroot_dir,
+            host=args.host,
+            user=args.user,
+            ssh_key=args.ssh_key,
+            adb_serial=args.adb_serial,
+            sudo_pass=args.sudo_pass,
+            remount_rw_exec=need_buildroot,
+        )
+
+    storage_base = Path(buildroot_dir).parent.as_posix().rstrip("/") or "/var/tmp"
+    remote_work = f"{storage_base}/devkit-bundle-{board}"
     scratch_img_dir = REPO_ROOT / "scratch" / board / "images"
     scratch_img_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = scratch_img_dir / ".bundle-checkpoint.json"
@@ -1156,6 +1180,12 @@ def main() -> int:
     rel_board_dir = REPO_ROOT / "release" / board
 
     if need_buildroot:
+        transport.run_script(
+            f"set -eu; mkdir -p {shlex.quote(remote_work)}; chmod 0777 {shlex.quote(remote_work)}",
+            timeout_s=30,
+            as_root=True,
+        )
+        transport.remote_tmp_dir = remote_work
         print(
             f"[0/6] Ensuring persistent isolated ARM64 buildroot at {buildroot_dir} on board ({transport.describe()})...",
             flush=True,
@@ -1184,7 +1214,6 @@ def main() -> int:
             prep_args.extend(["--adb-serial", args.adb_serial])
         prep_args.extend(["--sudo-pass", args.sudo_pass])
         run_host_py("tools/setup_env.py", prep_args, timeout_s=960)
-        transport.run_script(f"set -eu; mkdir -p {shlex.quote(remote_work)}", timeout_s=30, as_root=False)
 
     # ------------------------------------------------------------------
     # Stage 1: Read-Only Partition Backup (if missing) & Firmware Staging
@@ -1733,9 +1762,11 @@ if [ ! -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ -s "$CACHE_TAR" ]; then
     cp -f "$CACHE_TAR" "$WORK/ubuntu-base-26.04-arm64.tar.gz"
 fi
 
+ensure_exec_mount "$WORK"
 mkdir -p "$BR/work" "$BR/cache" "$BR/mnt/target"
 mount_buildroot
 mount --bind "$WORK" "$BR/work"
+mount -o bind,remount,rw,exec,suid,dev "$BR/work" 2>/dev/null || true
 mount --bind "$CACHE_ROOT" "$BR/cache"
 
 # 1. Create sparse ext4 image inside isolated Ubuntu 26.04 buildroot (modern e2fsprogs guaranteed)
@@ -1755,10 +1786,10 @@ mkfs.ext4 -F -b 4096 -O ^metadata_csum_seed -L "{board}-rootfs" /work/{board}-ub
 '
 
 # 2. Loop-mount target ext4 image onto $BR/mnt/target (visible inside $BR as /mnt/target)
-mount -o loop "$IMG" "$BR/mnt/target"
+mount -o loop,rw,exec,suid,dev "$IMG" "$BR/mnt/target"
 
-# Extract ubuntu-base first, then bind-mount persistent APT .deb cache onto $BR/mnt/target/var/cache/apt/archives
-tar --numeric-owner -xzpf "$WORK/ubuntu-base-26.04-arm64.tar.gz" -C "$BR/mnt/target"
+# Extract ubuntu-base via GNU tar inside $BR, then bind-mount persistent APT .deb cache onto $BR/mnt/target/var/cache/apt/archives
+chroot "$BR" tar --numeric-owner -xzpf /work/ubuntu-base-26.04-arm64.tar.gz -C /mnt/target
 mkdir -p "$BR/mnt/target/var/cache/apt/archives" "$BR/mnt/target/etc/apt/apt.conf.d"
 mount --bind "$APT_CACHE" "$BR/mnt/target/var/cache/apt/archives"
 cat > "$BR/mnt/target/etc/apt/apt.conf.d/99devkit-keep-cache" << 'KEOF'

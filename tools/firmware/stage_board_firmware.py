@@ -423,9 +423,10 @@ if [ ! -d /bt_firmware/image ] && [ -e /dev/disk/by-partlabel/bluetooth_a ]; the
   cleanup_mounts="$cleanup_mounts /bt_firmware"
 fi
 if [ -e /dev/disk/by-partlabel/qupfw_a ]; then
-  dd if=/dev/disk/by-partlabel/qupfw_a of=/tmp/qupfw_a.bin bs=4096 status=none
+  dd if=/dev/disk/by-partlabel/qupfw_a of=/tmp/qupfw_a.bin bs=4096 >/dev/null 2>&1
 fi
-tar -cf - --ignore-failed-read \
+set --
+for p in \
   /lib/firmware/a660_sqe.fw /lib/firmware/qcom/a660_sqe.fw \
   /lib/firmware/a660_gmu.bin /lib/firmware/qcom/a660_gmu.bin \
   /lib/firmware/a660_zap.elf /lib/firmware/qcom/fv01/a660_zap.elf \
@@ -439,7 +440,14 @@ tar -cf - --ignore-failed-read \
   /firmware/image/adspr.jsn /firmware/image/adsps.jsn /firmware/image/adspua.jsn /firmware/image/battmgr.jsn /firmware/image/cdspr.jsn \
   /firmware/image/amss20.bin /firmware/image/m3.bin /firmware/image/regdb.bin \
   /bt_firmware/image \
-  /tmp/qupfw_a.bin
+  /tmp/qupfw_a.bin; do
+  [ -e "$p" ] && set -- "$@" "$p"
+done
+if [ "$#" -eq 0 ]; then
+  echo "ERROR: No FV01 firmware files found on target board" >&2
+  exit 1
+fi
+tar -cf - "$@"
 """
 
 FV04_REMOTE_TAR_SCRIPT = r"""
@@ -457,9 +465,10 @@ if [ ! -d /bt_firmware/image ] && [ -e /dev/disk/by-partlabel/bluetooth_a ]; the
   cleanup_mounts="$cleanup_mounts /bt_firmware"
 fi
 if [ -e /dev/disk/by-partlabel/qupfw_a ]; then
-  dd if=/dev/disk/by-partlabel/qupfw_a of=/tmp/qupfw_a.bin bs=4096 status=none
+  dd if=/dev/disk/by-partlabel/qupfw_a of=/tmp/qupfw_a.bin bs=4096 >/dev/null 2>&1
 fi
-tar -cf - --ignore-failed-read \
+set --
+for p in \
   /lib/firmware/a740_sqe.fw /lib/firmware/qcom/a740_sqe.fw \
   /lib/firmware/gmu_gen70200.bin /lib/firmware/qcom/gmu_gen70200.bin \
   /lib/firmware/a740_zap.mbn /lib/firmware/qcom/qcs8550/a740_zap.mbn \
@@ -475,7 +484,14 @@ tar -cf - --ignore-failed-read \
   /firmware/image/ipa_fws.mdt /firmware/image/ipa_fws.b* \
   /firmware/image/kiwi \
   /bt_firmware/image \
-  /tmp/qupfw_a.bin
+  /tmp/qupfw_a.bin; do
+  [ -e "$p" ] && set -- "$@" "$p"
+done
+if [ "$#" -eq 0 ]; then
+  echo "ERROR: No FV04 firmware files found on target board" >&2
+  exit 1
+fi
+tar -cf - "$@"
 """
 
 

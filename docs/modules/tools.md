@@ -2,7 +2,7 @@
 
 仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**分区备份与静态校验工具（`audit/`）、引导器构建与镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
 
-宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓。附加 `--prepare-board` 时，会在在线开发板的 `/var/tmp/devkit-buildroot` 下建立**与板端主系统完全隔离且持久保留的 Ubuntu 26.04 编译沙箱**（按「`--buildroot-archive` 显式路径/URL → 本地 `release/shared/` 或 `resources/shared/` → GitHub Releases 最新预构建包 `devkit-buildroot-ubuntu26.04-arm64.tar.gz` → 官方 `ubuntu-base` + `apt-get`」顺序自动解析，使用预构建包时即使开发板未联网也能直接完成部署并启动内核与 U-Boot 编译；不修改开发板原有的 `/`、`apt/dpkg` 数据库或系统库，每次命令执行完毕仅自动卸载 `/proc`、`/sys`、`/dev` 临时挂载点，目录本身保留供后续复用；仅在显式传入 `--clean-board-buildroot` 时才会删除）：
+宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓。附加 `--prepare-board` 时，会在在线开发板的 `/var/tmp/devkit-buildroot` 下建立**与板端主系统完全隔离且持久保留的 Ubuntu 26.04 编译沙箱**（当目标板运行原厂 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区可用空间小于 `16 GiB` 的系统时，自动切换至大容量持久化分区 `/overlay/devkit-buildroot` 或 `/data/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`；按「`--buildroot-archive` 显式路径/URL → 本地 `release/shared/` 或 `resources/shared/` → GitHub Releases 最新预构建包 `devkit-buildroot-ubuntu26.04-arm64.tar.gz` → 官方 `ubuntu-base` + `apt-get`」顺序自动解析，使用预构建包时即使开发板未联网也能直接完成部署并启动内核与 U-Boot 编译；不修改开发板原有的 `/`、`apt/dpkg` 数据库或系统库，每次命令执行完毕仅自动卸载 `/proc`、`/sys`、`/dev` 临时挂载点，目录本身保留供后续复用；仅在显式传入 `--clean-board-buildroot` 时才会删除）：
 
 ```powershell
 # 只读检查宿主机环境与板端隔离沙箱状态
@@ -153,7 +153,7 @@ python tools/setup_env.py --prepare-board
 
 ### 3.5 端到端一键构建与组装 9008 刷机包（`build_9008_bundle.py` / `assemble_9008_package.py` / `flash_9008.py`）
 
-当开发板通过 USB ADB 或 SSH 在线时，可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端 `/var/tmp/devkit-buildroot` 隔离沙箱内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」。
+当开发板通过 USB ADB 或 SSH 在线时（兼容原厂 Ubuntu、原厂 Qualcomm Linux `LE` 及主线 Ubuntu，宿主机侧脚本均按 POSIX / BusyBox 参数规范编写），可使用 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 一键串行完成「板载固件提取 → 板端持久化隔离沙箱（默认 `/var/tmp/devkit-buildroot`，`/var/tmp` 为 `tmpfs` 或小于 `16 GiB` 时自动回退至 `/overlay/devkit-buildroot`）内编译主线内核与开源 U-Boot → 隔离沙箱内从零构建并脱敏 Ubuntu 26.04 `ext4` 根分区（仅按 `SEEK_DATA` 拉取实际已分配区间，板端沙箱持久保留不自动删除）→ 归档更新 `release/<board>/` → 组装并通过离线校验的 6-LUN 9008 刷机包」。
 
 脚本默认开启**自动断点续跑与输入指纹校验（`--resume`）**：内核、U-Boot 与用户态 `.deb` 每完成一阶段即落盘归档至 `release/<board>/`，板端源码目录按 Git 树指纹免重复推送，且板端 `/var/tmp/devkit-buildroot-cache/` 持久保留 `ubuntu-base`、APT `.deb` 包缓存（装机结束在生成最终镜像前自动卸载，不占根分区空间）、`google-chrome` 安装包及用户态源码仓库；宿主机侧 `setup_env.py` 与 `assemble_9008_package.py` 的 GitHub Releases 大文件下载同步支持 `.part` HTTP `Range` 断点续传与未完成子仓原地 `git fetch` 续拉。中途因网络抖动或手动中断退出后，直接以原参数重新运行即可从中断阶段继续（如需忽略检查点强制全量重编可传 `--no-resume` 或 `--force-rebuild`；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 显式跳过指定阶段）：
 

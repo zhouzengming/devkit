@@ -52,6 +52,7 @@ DEFAULT_QPST_DIRS = (
 )
 
 DEFAULT_BOARD_BUILDROOT = "/var/tmp/devkit-buildroot"
+MIN_BUILDROOT_FREE_KB = 16 * 1024 * 1024  # 16 GiB persistent space for buildroot + kernel/rootfs build
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
 BUILDROOT_ARCHIVE_NAME = "devkit-buildroot-ubuntu26.04-arm64.tar.gz"
 DEFAULT_BUILDROOT_EXPORT_PATH = REPO_ROOT / "release" / "shared" / BUILDROOT_ARCHIVE_NAME
@@ -740,13 +741,198 @@ def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
     return out
 
 
+def build_storage_probe_script(*, min_free_kb: int = MIN_BUILDROOT_FREE_KB, remount_rw_exec: bool = True) -> str:
+    """Build a POSIX/BusyBox-portable root shell script to pick a persistent >=16 GiB storage base."""
+    remount_flag = "1" if remount_rw_exec else "0"
+    return f"""
+set -eu
+MIN_KB={int(min_free_kb)}
+REMOUNT={remount_flag}
+
+probe_dir() {{
+    d="$1"
+    [ -d "$d" ] || return 1
+    ls "$d/." >/dev/null 2>&1 || true
+    set -- $(df -Pk "$d/." 2>/dev/null | awk 'NR==2 {{print $4, $6}}')
+    [ "$#" -ge 2 ] || return 1
+    avail="$1"
+    mnt="$2"
+    fstype="$(awk -v m="$mnt" '$2 == m {{t=$3}} END {{print t}}' /proc/mounts)"
+    case "$fstype" in
+        ""|tmpfs|ramfs|devtmpfs|autofs|squashfs|erofs|iso9660|overlay) return 1 ;;
+    esac
+    printf '%s %s %s\\n' "$avail" "$mnt" "$fstype"
+}}
+
+ensure_rw_exec() {{
+    mnt="$1"
+    [ "$REMOUNT" = "1" ] || return 0
+    if [ -n "$mnt" ] && [ "$mnt" != "/" ]; then
+        if awk -v m="$mnt" '$2 == m {{opts=$4}} END {{exit !(opts ~ /(^|,)(ro|noexec|nosuid|nodev)(,|$)/)}}' /proc/mounts; then
+            mount -o remount,rw,exec,suid,dev "$mnt" 2>/dev/null || true
+        fi
+    fi
+}}
+
+mkdir -p /var/tmp 2>/dev/null || true
+if [ -f "/var/tmp/devkit-buildroot/etc/os-release" ]; then
+    if info="$(probe_dir /var/tmp)"; then
+        set -- $info
+        ensure_rw_exec "$2"
+        echo "SELECTED_BUILDROOT=/var/tmp/devkit-buildroot"
+        echo "SELECTED_REASON=existing-default:$2:$3:${{1}}KB"
+        exit 0
+    fi
+fi
+
+for cand in /overlay /data /mnt/userdata; do
+    if [ -d "$cand" ]; then
+        ls "$cand/." >/dev/null 2>&1 || true
+        if [ -f "$cand/devkit-buildroot/etc/os-release" ]; then
+            if info="$(probe_dir "$cand")"; then
+                set -- $info
+                ensure_rw_exec "$2"
+                echo "SELECTED_BUILDROOT=$cand/devkit-buildroot"
+                echo "SELECTED_REASON=existing-alt:$2:$3:${{1}}KB"
+                exit 0
+            fi
+        fi
+    fi
+done
+
+if info="$(probe_dir /var/tmp)"; then
+    set -- $info
+    if [ "$1" -ge "$MIN_KB" ]; then
+        ensure_rw_exec "$2"
+        echo "SELECTED_BUILDROOT=/var/tmp/devkit-buildroot"
+        echo "SELECTED_REASON=default-ok:$2:$3:${{1}}KB"
+        exit 0
+    fi
+    DEF_STATUS="$2:$3:${{1}}KB"
+else
+    def_mnt="$(df -Pk /var/tmp/. 2>/dev/null | awk 'NR==2 {{print $6}}')"
+    def_fs="$(awk -v m="$def_mnt" '$2 == m {{t=$3}} END {{print t}}' /proc/mounts)"
+    def_av="$(df -Pk /var/tmp/. 2>/dev/null | awk 'NR==2 {{print $4}}')"
+    DEF_STATUS="${{def_mnt:-/var/tmp}}:${{def_fs:-unknown}}:${{def_av:-0}}KB"
+fi
+
+EXTRA_CAND=""
+if [ -e /dev/disk/by-partlabel/userdata ]; then
+    UD_DEV="$(readlink -f /dev/disk/by-partlabel/userdata 2>/dev/null || echo /dev/disk/by-partlabel/userdata)"
+    UD_MNT="$(awk -v d="$UD_DEV" '$1 == d {{m=$2}} END {{print m}}' /proc/mounts)"
+    if [ -n "$UD_MNT" ]; then
+        EXTRA_CAND="$UD_MNT"
+    elif [ "$REMOUNT" = "1" ]; then
+        if [ -d /overlay ]; then
+            ls /overlay/. >/dev/null 2>&1 || true
+            UD_MNT="$(awk -v d="$UD_DEV" '$1 == d {{m=$2}} END {{print m}}' /proc/mounts)"
+        fi
+        if [ -z "$UD_MNT" ] && command -v blkid >/dev/null 2>&1; then
+            UD_FS="$(blkid -s TYPE -o value "$UD_DEV" 2>/dev/null || true)"
+            case "$UD_FS" in
+                ext4|f2fs|xfs|btrfs)
+                    mkdir -p /overlay
+                    mount -t "$UD_FS" -o rw,exec,suid,dev "$UD_DEV" /overlay 2>/dev/null || true
+                    ;;
+            esac
+        fi
+    fi
+fi
+
+for cand in /overlay $EXTRA_CAND /data /mnt/userdata; do
+    [ -n "$cand" ] && [ -d "$cand" ] || continue
+    if [ "$REMOUNT" = "1" ] && [ "$cand" = "/overlay" ]; then
+        for _ in 1 2 3 4; do
+            if info="$(probe_dir "$cand")"; then
+                set -- $info
+                [ "$1" -ge "$MIN_KB" ] && break
+            fi
+            sleep 1
+        done
+    fi
+    if info="$(probe_dir "$cand")"; then
+        set -- $info
+        if [ "$1" -ge "$MIN_KB" ]; then
+            ensure_rw_exec "$2"
+            echo "SELECTED_BUILDROOT=$cand/devkit-buildroot"
+            echo "SELECTED_REASON=fallback_from(${{DEF_STATUS}})_to($2:$3:${{1}}KB)"
+            exit 0
+        fi
+    fi
+done
+
+echo "SELECTED_BUILDROOT=/var/tmp/devkit-buildroot"
+echo "SELECTED_REASON=unmatched(${{DEF_STATUS}})"
+"""
+
+
+def resolve_board_buildroot_dir(
+    *,
+    requested_dir: str,
+    host: str,
+    user: str,
+    ssh_key: str,
+    adb_serial: str,
+    sudo_pass: str,
+    remount_rw_exec: bool = True,
+    quiet: bool = False,
+) -> str:
+    """Resolve `/var/tmp/devkit-buildroot` to `/overlay/devkit-buildroot` (or `/data`) when `/var/tmp` is tmpfs/small."""
+    if requested_dir != DEFAULT_BOARD_BUILDROOT:
+        return requested_dir
+
+    _, out = run_board_root_script(
+        script=build_storage_probe_script(min_free_kb=MIN_BUILDROOT_FREE_KB, remount_rw_exec=remount_rw_exec),
+        timeout_s=30,
+        host=host,
+        user=user,
+        ssh_key=ssh_key,
+        adb_serial=adb_serial,
+        sudo_pass=sudo_pass,
+    )
+    selected = requested_dir
+    reason = ""
+    for raw in out.splitlines():
+        ln = raw.strip()
+        if ln.startswith("SELECTED_BUILDROOT="):
+            selected = ln.split("=", 1)[1].strip() or requested_dir
+        elif ln.startswith("SELECTED_REASON="):
+            reason = ln.split("=", 1)[1].strip()
+
+    if selected != requested_dir and not quiet:
+        print(
+            f"[board] Auto-selected persistent board storage {selected} ({reason}).",
+            flush=True,
+        )
+    return selected
+
+
 def buildroot_shell_functions(buildroot_dir: str) -> str:
     """Reusable shell helpers to mount/unmount the isolated Ubuntu 26.04 chroot cleanly without deleting it."""
     qbr = shlex.quote(buildroot_dir)
     return f"""
 BR={qbr}
+ensure_exec_mount() {{
+    target_dir="$1"
+    mkdir -p "$target_dir"
+    mnt_pt="$(df -Pk "$target_dir/." 2>/dev/null | awk 'NR==2 {{print $6}}')"
+    if [ -n "$mnt_pt" ] && [ "$mnt_pt" != "/" ]; then
+        if awk -v m="$mnt_pt" '$2 == m {{opts=$4}} END {{exit !(opts ~ /(^|,)(ro|noexec|nosuid|nodev)(,|$)/)}}' /proc/mounts; then
+            mount -o remount,rw,exec,suid,dev "$mnt_pt" 2>/dev/null || true
+        fi
+    fi
+}}
+tar_extract_numeric() {{
+    archive="$1"
+    dest="$2"
+    if tar --help 2>&1 | grep -q -- '--numeric-owner'; then
+        tar --numeric-owner -xzpf "$archive" -C "$dest"
+    else
+        tar -xzpf "$archive" -C "$dest"
+    fi
+}}
 umount_buildroot() {{
-    for sub in mnt/target work dev/pts dev proc sys run; do
+    for sub in mnt/target cache work dev/pts dev proc sys run; do
         if [ -e "$BR/$sub" ]; then
             umount -lf "$BR/$sub" 2>/dev/null || true
         fi
@@ -756,6 +942,7 @@ umount_buildroot() {{
     fi
 }}
 mount_buildroot() {{
+    ensure_exec_mount "$BR"
     mkdir -p "$BR/proc" "$BR/sys" "$BR/dev/pts" "$BR/run" "$BR/tmp" "$BR/var/tmp"
     chmod 1777 "$BR/tmp" "$BR/var/tmp"
     if ! mountpoint -q "$BR" 2>/dev/null; then
@@ -803,10 +990,21 @@ def prepare_target_board(
     sudo_pass: str,
     check_only: bool,
 ) -> dict[str, Any]:
+    buildroot_dir = resolve_board_buildroot_dir(
+        requested_dir=buildroot_dir,
+        host=host,
+        user=user,
+        ssh_key=ssh_key,
+        adb_serial=adb_serial,
+        sudo_pass=sudo_pass,
+        remount_rw_exec=not check_only,
+        quiet=check_only,
+    )
     pkg_str = " ".join(BOARD_BUILD_APT_PACKAGES)
     helpers = buildroot_shell_functions(buildroot_dir)
-    remote_tar_cache = f"{buildroot_dir}-cache/ubuntu-base-26.04-arm64.tar.gz"
-    remote_prebuilt_tmp = f"/var/tmp/.dk_prebuilt_buildroot_{os.getpid()}.tar.gz"
+    cache_dir = f"{buildroot_dir}-cache"
+    remote_tar_cache = f"{cache_dir}/ubuntu-base-26.04-arm64.tar.gz"
+    remote_prebuilt_tmp = f"{cache_dir}/.dk_prebuilt_buildroot_{os.getpid()}.tar.gz"
 
     if clean_buildroot and not check_only:
         clean_script = f"set -eu\n{helpers}\numount_buildroot\nrm -rf {shlex.quote(buildroot_dir)}\necho CLEANED_OK\n"
@@ -879,7 +1077,8 @@ fi
     pkg_sha = hashlib.sha256(pkg_str.encode("utf-8")).hexdigest()[:16]
     transport_chk, state_out = run_board_root_script(
         script=(
-            f"set -eu\nBR={shlex.quote(buildroot_dir)}\n"
+            f"set -eu\nBR={shlex.quote(buildroot_dir)}\nCACHE_DIR={shlex.quote(cache_dir)}\n"
+            f"mkdir -p \"$CACHE_DIR\" && chmod 1777 \"$CACHE_DIR\"\n"
             f"if [ -f \"$BR/.devkit-ready\" ] && [ \"$(cat \"$BR/.devkit-ready\" 2>/dev/null || true)\" = {shlex.quote(pkg_sha)} ]; then echo READY_FAST;\n"
             f"elif [ -f \"$BR/etc/os-release\" ]; then echo EXISTING;\n"
             f"else echo NEW; fi\n"
@@ -1000,7 +1199,7 @@ umount_buildroot
 
 if [ ! -f "$BR/etc/os-release" ]; then
     mkdir -p "$BR"
-    tar --numeric-owner -xzpf "$EXTRACT_TAR" -C "$BR"
+    tar_extract_numeric "$EXTRACT_TAR" "$BR"
     {cleanup_prebuilt}
 fi
 
@@ -1056,17 +1255,29 @@ def export_board_buildroot(
     adb_serial: str,
     sudo_pass: str,
 ) -> dict[str, Any]:
-    """Sanitize `/var/tmp/devkit-buildroot` on the board, pack a reproducible `.tar.gz`, pull & verify SHA-256."""
+    """Sanitize the persistent board buildroot, pack a reproducible `.tar.gz`, pull & verify SHA-256."""
+    buildroot_dir = resolve_board_buildroot_dir(
+        requested_dir=buildroot_dir,
+        host=host,
+        user=user,
+        ssh_key=ssh_key,
+        adb_serial=adb_serial,
+        sudo_pass=sudo_pass,
+        remount_rw_exec=True,
+    )
     pkg_str = " ".join(BOARD_BUILD_APT_PACKAGES)
     helpers = buildroot_shell_functions(buildroot_dir)
-    remote_tmp_tar = f"/var/tmp/.dk_buildroot_export_{os.getpid()}.tar.gz"
+    cache_dir = f"{buildroot_dir}-cache"
+    remote_tmp_tar = f"{cache_dir}/.dk_buildroot_export_{os.getpid()}.tar.gz"
     out_archive = out_archive.resolve()
 
     print(f"[board] Sanitizing and packing isolated buildroot {buildroot_dir} -> {out_archive} ...", flush=True)
     export_script = f"""
 set -euo pipefail
 {helpers}
+CACHE_DIR={shlex.quote(cache_dir)}
 RTAR={shlex.quote(remote_tmp_tar)}
+mkdir -p "$CACHE_DIR" && chmod 1777 "$CACHE_DIR"
 if [ ! -f "$BR/etc/os-release" ]; then
     echo "ERROR: Buildroot $BR is not initialized yet; run with --prepare-board first." >&2
     exit 1
@@ -1114,9 +1325,17 @@ printf 'nameserver 223.5.5.5\\nnameserver 114.114.114.114\\n' > "$BR/etc/resolv.
 mkdir -p "$BR/proc" "$BR/sys" "$BR/dev/pts" "$BR/run" "$BR/tmp" "$BR/var/tmp"
 chmod 1777 "$BR/tmp" "$BR/var/tmp"
 
-UNCOMPRESSED_BYTES="$(du -sb "$BR" | awk '{{print $1}}')"
+if du -sb "$BR" >/dev/null 2>&1; then
+    UNCOMPRESSED_BYTES="$(du -sb "$BR" | awk '{{print $1}}')"
+else
+    UNCOMPRESSED_BYTES="$(du -sk "$BR" | awk '{{print $1 * 1024}}')"
+fi
 rm -f "$RTAR"
-GZIP=-9 tar --one-file-system --numeric-owner -czpf "$RTAR" -C "$BR" .
+if tar --help 2>&1 | grep -q -- '--numeric-owner'; then
+    GZIP=-9 tar --one-file-system --numeric-owner -czpf "$RTAR" -C "$BR" .
+else
+    GZIP=-9 tar --one-file-system -czpf "$RTAR" -C "$BR" .
+fi
 chmod 0644 "$RTAR"
 REMOTE_SHA="$(sha256sum "$RTAR" | awk '{{print $1}}')"
 printf '%s\\n' "$META"
