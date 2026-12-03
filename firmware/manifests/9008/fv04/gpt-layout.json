@@ -2,6 +2,8 @@
   "board": "fv04",
   "sector_size_bytes": 4096,
   "programmer": "xbl_s_devprg_ns.melf",
+  "programmer_sha256": "6e7dd6857dfa23fa0a988e03c5dbc1037e34c77a6c4d0d74cf122d3b45faa9f8",
+  "programmer_release_url": "https://github.com/zhouzengming/devkit/releases/latest/download/xbl_s_devprg_ns.melf",
   "expected_lun4_blocks": 1048576,
   "system_partition": {
     "lun": 0,

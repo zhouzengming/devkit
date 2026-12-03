@@ -2,6 +2,8 @@
   "board": "fv01",
   "sector_size_bytes": 4096,
   "programmer": "prog_firehose_ddr.elf",
+  "programmer_sha256": "ca97ed7ac5932805300bd5f9976cf2b999e97db4ef744c811b16a53b400b78f5",
+  "programmer_release_url": "https://github.com/zhouzengming/devkit/releases/latest/download/prog_firehose_ddr.elf",
   "expected_lun4_blocks": 786432,
   "system_partition": {
     "lun": 0,

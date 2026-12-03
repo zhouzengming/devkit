@@ -496,46 +496,88 @@ def verify_local_buildroot_archive(path: Path) -> str:
     return actual
 
 
-def download_url_verified(url: str, dst: Path, *, allow_404: bool = False, timeout_s: int = 600) -> Path | None:
+def download_url_verified(
+    url: str,
+    dst: Path,
+    *,
+    expected_sha256: str = "",
+    min_bytes: int = 20 * 1024 * 1024,
+    allow_404: bool = False,
+    timeout_s: int = 600,
+) -> Path | None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    expected_sha = ""
+    expected_sha = expected_sha256.strip().lower()
     base_dir_url = url.rsplit("/", 1)[0]
     fname = url.rsplit("/", 1)[-1]
-    try:
-        req_sum = urllib.request.Request(f"{base_dir_url}/SHA256SUMS.txt", headers={"User-Agent": "DevKit/1.0"})
-        with urllib.request.urlopen(req_sum, timeout=15) as sresp:
-            for raw in sresp.read().decode("utf-8", errors="ignore").splitlines():
-                parts = raw.strip().split(None, 1)
-                if len(parts) == 2 and parts[1].lstrip("*") == fname:
-                    expected_sha = parts[0].lower()
-                    break
-    except (urllib.error.URLError, TimeoutError, OSError):
-        pass
+    gh_match = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/latest/download/([^/?#]+)$", url)
 
-    if dst.is_file() and dst.stat().st_size > 20 * 1024 * 1024:
+    if not expected_sha:
+        try:
+            req_sum = urllib.request.Request(f"{base_dir_url}/SHA256SUMS.txt", headers={"User-Agent": "DevKit/1.0"})
+            with urllib.request.urlopen(req_sum, timeout=15) as sresp:
+                for raw in sresp.read().decode("utf-8", errors="ignore").splitlines():
+                    parts = raw.strip().split(None, 1)
+                    if len(parts) == 2 and parts[1].lstrip("*") == fname:
+                        expected_sha = parts[0].lower()
+                        break
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if gh_match and shutil.which("gh"):
+                with tempfile.TemporaryDirectory(prefix="dk-gh-sum-") as tdir:
+                    r_sum = subprocess.run(
+                        ["gh", "release", "download", "-R", gh_match.group(1), "--pattern", "SHA256SUMS.txt", "--dir", tdir, "--clobber"],
+                        capture_output=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    sfile = Path(tdir) / "SHA256SUMS.txt"
+                    if r_sum.returncode == 0 and sfile.is_file():
+                        for raw in sfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            parts = raw.strip().split(None, 1)
+                            if len(parts) == 2 and parts[1].lstrip("*") == fname:
+                                expected_sha = parts[0].lower()
+                                break
+
+    if dst.is_file() and dst.stat().st_size >= min_bytes:
         if not expected_sha or sha256_file(dst) == expected_sha:
             return dst
 
     req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
     tmp_dst = dst.with_name(f".{dst.name}.part")
+    tmp_dst.unlink(missing_ok=True)
+
+    def _finalize(candidate: Path) -> Path:
+        if expected_sha:
+            actual = sha256_file(candidate)
+            if actual != expected_sha:
+                candidate.unlink(missing_ok=True)
+                raise RuntimeError(f"Downloaded asset {fname} SHA-256 mismatch: expected {expected_sha}, got {actual}")
+        candidate.replace(dst)
+        return dst
+
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp_dst.open("wb") as out_fh:
-            print(f"[host] Downloading prebuilt buildroot {url} -> {dst} ...", flush=True)
+            print(f"[host] Downloading release asset {url} -> {dst} ...", flush=True)
             shutil.copyfileobj(resp, out_fh, length=1024 * 1024)
-        if expected_sha:
-            actual = sha256_file(tmp_dst)
-            if actual != expected_sha:
-                raise RuntimeError(f"Downloaded archive SHA-256 mismatch: expected {expected_sha}, got {actual}")
-        tmp_dst.replace(dst)
-        return dst
-    except urllib.error.HTTPError as exc:
+        return _finalize(tmp_dst)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
         tmp_dst.unlink(missing_ok=True)
-        if allow_404 and exc.code == 404:
-            return None
-        raise
-    except (urllib.error.URLError, TimeoutError, OSError):
-        tmp_dst.unlink(missing_ok=True)
-        if allow_404:
+        # Fallback to `gh release download` if repository is private and `gh` CLI is authenticated
+        if gh_match and shutil.which("gh"):
+            repo_slug = gh_match.group(1)
+            with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
+                print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+                r_gh = subprocess.run(
+                    ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                gh_file = Path(tdir) / fname
+                if r_gh.returncode == 0 and gh_file.is_file():
+                    shutil.copy2(gh_file, tmp_dst)
+                    return _finalize(tmp_dst)
+        if allow_404 and (not isinstance(exc, urllib.error.HTTPError) or exc.code in (401, 403, 404)):
             return None
         raise
 

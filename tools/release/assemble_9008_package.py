@@ -11,7 +11,8 @@ Capabilities:
      in pure Python, export allocated 4 KiB block runs into `<= --max-chunk-mib` `system_1..N.ext4`
      files, and populate `rawprogram_unsparse0.xml` while keeping all single-board calibration/identity
      partitions (`persist`, `factory`, `cdt`, `ddr`, `modemst1/2`, `fsg`, `secdata`, ...) empty (`filename=""`).
-  3. Stage Firehose programmer, OpenFW bootloaders, kernel boot image (FV04), and underlying SoC boot/modem
+  3. Stage Firehose programmer (auto-resolved from `release/shared/`, `--firmware-source`, or GitHub Releases
+     with SHA-256 verification), OpenFW bootloaders, kernel boot image (FV04), and underlying SoC boot/modem
      binaries from `release/<board>/` and `--firmware-source` directories, copy `flash_9008.py`, generate
      LF `SHA256SUMS.txt`, and run an offline Firehose `<patch>` + GPT CRC32 + partition-boundary audit
      (also available standalone via `--verify-only <pkg_dir>`).
@@ -36,6 +37,10 @@ import zlib
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(REPO_ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+from setup_env import download_url_verified  # noqa: E402
 
 SECTOR_SIZE = 4096
 EXT4_SUPER_MAGIC = 0xEF53
@@ -770,6 +775,8 @@ def stage_payload_binary(
     dst: Path,
     board: str,
     programmer_name: str,
+    programmer_sha256: str,
+    programmer_release_url: str,
     release_dir: Path,
     firmware_sources: list[Path],
     explicit_overrides: dict[str, Path | None],
@@ -781,6 +788,18 @@ def stage_payload_binary(
         if override.resolve() != dst.resolve():
             shutil.copy2(override, dst)
         return
+
+    if filename == programmer_name:
+        for shared_cand in (
+            REPO_ROOT / "release" / "shared" / programmer_name,
+            REPO_ROOT / "resources" / "shared" / programmer_name,
+            REPO_ROOT / "scratch" / "shared" / programmer_name,
+        ):
+            if shared_cand.is_file():
+                if not programmer_sha256 or sha256_file(shared_cand) == programmer_sha256.lower():
+                    if shared_cand.resolve() != dst.resolve():
+                        shutil.copy2(shared_cand, dst)
+                    return
 
     for rel_cand in RELEASE_ARTIFACT_CANDIDATES.get(board, {}).get(filename, ()):
         cand = release_dir / rel_cand
@@ -831,11 +850,22 @@ def stage_payload_binary(
         return
 
     if filename == programmer_name:
+        if programmer_release_url:
+            dl = download_url_verified(
+                programmer_release_url,
+                REPO_ROOT / "scratch" / "shared" / programmer_name,
+                expected_sha256=programmer_sha256,
+                min_bytes=65536,
+                allow_404=True,
+                timeout_s=180,
+            )
+            if dl is not None and dl.is_file():
+                shutil.copy2(dl, dst)
+                return
         raise FileNotFoundError(
-            f"Missing Firehose 9008 programmer {programmer_name!r}: Qualcomm Boot ROM requires this signed "
-            f"RAM loader (sw_id=0x03), which is never stored in UFS partitions. Place {programmer_name!r} under "
-            f"resources/{board}/recovery/programmers/ (or place a vendor ROM .zip under resources/{board}/roms/, "
-            f"or pass --programmer <path>)."
+            f"Missing Firehose 9008 programmer {programmer_name!r}: could not find it locally or download from "
+            f"{programmer_release_url or 'GitHub Releases'}. Place {programmer_name!r} under release/shared/ or "
+            f"resources/{board}/recovery/programmers/, or pass --programmer <path>."
         )
 
     raise FileNotFoundError(
@@ -915,7 +945,11 @@ def main() -> int:
         default=[],
         help="One or more local vendor ROM / baseline directories providing programmer and SoC boot/modem binaries",
     )
-    ap.add_argument("--programmer", type=Path, help="Explicit override path for Firehose programmer (.elf / .melf)")
+    ap.add_argument(
+        "--programmer",
+        type=Path,
+        help="Optional override path for Firehose programmer (.elf / .melf; auto-resolves from release/shared/ or GitHub Releases if omitted)",
+    )
     ap.add_argument("--boot-img", type=Path, help="Explicit override path for boot.img (FV04)")
     ap.add_argument("--max-chunk-mib", type=int, default=64, help="Maximum size per system_*.ext4 chunk in MiB (default: 64)")
     ap.add_argument(
@@ -942,6 +976,8 @@ def main() -> int:
     manifest_dir = REPO_ROOT / "firmware" / "manifests" / "9008" / args.board
     layout = json.loads((manifest_dir / "gpt-layout.json").read_text(encoding="utf-8"))
     programmer_name = str(layout["programmer"])
+    programmer_sha256 = str(layout.get("programmer_sha256", "")).strip()
+    programmer_release_url = str(layout.get("programmer_release_url", "")).strip()
     sys_info = layout["system_partition"]
     sys_start = int(sys_info["start_sector"])
     sys_sectors = int(sys_info["num_partition_sectors"])
@@ -984,7 +1020,17 @@ def main() -> int:
         "boot.img": args.boot_img.resolve() if args.boot_img else None,
     }
     for fn in needed_binaries:
-        stage_payload_binary(fn, out_dir / fn, args.board, programmer_name, release_dir, fw_sources, overrides)
+        stage_payload_binary(
+            fn,
+            out_dir / fn,
+            args.board,
+            programmer_name,
+            programmer_sha256,
+            programmer_release_url,
+            release_dir,
+            fw_sources,
+            overrides,
+        )
 
     # 4. Chunk allocated blocks of --rootfs-img and render rawprogram_unsparse0.xml
     max_chunk_blocks = (args.max_chunk_mib * 1024 * 1024) // SECTOR_SIZE

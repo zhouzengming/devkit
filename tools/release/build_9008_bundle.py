@@ -869,7 +869,7 @@ def main() -> int:
     ap.add_argument(
         "--programmer",
         type=Path,
-        help="Optional explicit path to Firehose 9008 programmer (xbl_s_devprg_ns.melf / prog_firehose_ddr.elf)",
+        help="Optional explicit path to Firehose 9008 programmer (auto-resolves from release/shared/ or GitHub Releases if omitted)",
     )
     ap.add_argument(
         "--firmware-source",
@@ -957,6 +957,19 @@ def main() -> int:
         and not any(p.name.startswith("resources_") for p in all_extra_debs)
     )
 
+    prog_name = str(gpt_layout["programmer"])
+    prog_url = str(gpt_layout.get("programmer_release_url", "")).strip()
+    if args.programmer:
+        prog_source = f"override:{args.programmer.resolve()}"
+    elif (REPO_ROOT / "release" / "shared" / prog_name).is_file():
+        prog_source = f"local:release/shared/{prog_name}"
+    elif (REPO_ROOT / "resources" / board / "recovery" / "programmers" / prog_name).is_file():
+        prog_source = f"local:resources/{board}/recovery/programmers/{prog_name}"
+    elif prog_url:
+        prog_source = f"github-release:{prog_url}"
+    else:
+        prog_source = "firmware_sources"
+
     plan = {
         "board": board,
         "soc": cfg["soc"]["part_number"],
@@ -968,6 +981,7 @@ def main() -> int:
         "rootfs_img": str(rootfs_img),
         "system_partition_bytes": sys_bytes,
         "firmware_sources": [str(p) for p in fw_sources],
+        "programmer_source": prog_source,
         "programmer_override": str(args.programmer.resolve()) if args.programmer else None,
         "extra_debs": [str(p) for p in all_extra_debs],
         "build_missing_debs_on_the_fly": [
