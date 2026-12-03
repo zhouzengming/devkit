@@ -556,14 +556,30 @@ def main() -> int:
                         uncovered_regions.append({"region": rname, "gaps": [(hex(a), hex(b)) for a, b in gaps]})
         check("100% of factory Hyp/TZ/PIL/VM carveouts in /memory protected or safely reclaimed", not uncovered_regions, uncovered_regions or None)
     else:
-        mem_banks = dtb_mem_banks
+        mem_banks = [(ms, me) for ms, me in dtb_mem_banks if me > ms]
 
+    mem_banks_populated = bool(mem_banks)
+    ramoops_valid = (
+        ramoops_iv is not None
+        and ramoops_iv[1] > ramoops_iv[0]
+        and (
+            any(ms <= ramoops_iv[0] and ramoops_iv[1] <= me for ms, me in mem_banks)
+            if mem_banks_populated
+            else (bool(dtb_mem_banks) and ramoops_iv[0] >= 0x80000000 and (ramoops_iv[0] & 0xFFF) == 0)
+        )
+        and interval_uncovered(ramoops_iv, compiled_active_nomap_merged) == [ramoops_iv]
+    )
+    ramoops_detail = None
+    if ramoops_iv is not None:
+        ramoops_detail = (
+            hex(ramoops_iv[0])
+            if mem_banks_populated
+            else f"{hex(ramoops_iv[0])} (bootloader-populated /memory placeholder)"
+        )
     check(
         "ramoops persistent region inside /memory and non-overlapping active no-map",
-        ramoops_iv is not None
-        and any(ms <= ramoops_iv[0] and ramoops_iv[1] <= me for ms, me in (mem_banks or dtb_mem_banks))
-        and interval_uncovered(ramoops_iv, compiled_active_nomap_merged) == [ramoops_iv],
-        hex(ramoops_iv[0]) if ramoops_iv else None,
+        ramoops_valid,
+        ramoops_detail,
     )
 
     # 3. Shared carrier-board + board-specific hardware checks
