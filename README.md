@@ -112,10 +112,10 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 5 步：安装板级支持包或一键构建完整 9008 刷机包
 
-按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度开发板 `/var/tmp/devkit-buildroot` 隔离沙箱完成「固件提取 → 内核与 U-Boot 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 6-LUN 9008 刷机包组装校验」全流程：
+按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度在线开发板 `/var/tmp/devkit-buildroot` 隔离沙箱完成「实机分区只读备份与固件提取 → 内核、U-Boot 与定制用户态 `.deb` 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 自动拉取 GitHub Releases 签名 9008 编程器并组装校验 6-LUN 刷机包」全流程（无需准备原厂 9008 ROM 包）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --install-google-chrome
 ```
 
 ---

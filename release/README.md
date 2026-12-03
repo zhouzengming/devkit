@@ -10,9 +10,11 @@
 
 ```text
 release/
-├── shared/                            # 跨板共用定型产物（预构建 ARM64 隔离编译沙箱镜像与清单，可直接上传 GitHub Releases）
+├── shared/                            # 跨板与 GitHub Releases 公共发布资产（脚本缺失时自动从 GitHub Releases 下载并校验 SHA-256）
 │   ├── devkit-buildroot-ubuntu26.04-arm64.tar.gz
 │   ├── devkit-buildroot-ubuntu26.04-arm64.manifest.json
+│   ├── prog_firehose_ddr.elf          # FV01 (QCS6490) 9008 Sahara/Firehose 签名编程器
+│   ├── xbl_s_devprg_ns.melf           # FV04 (QCS8550) 9008 Sahara/Firehose 签名编程器
 │   └── SHA256SUMS.txt
 ├── fv01/                              # FV01 (QCS6490) 定型产物
 │   ├── kernel/                        # Image*、*.dtb、boot*.img、*.manifest.json 及 overlays/*.dtbo

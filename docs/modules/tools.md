@@ -41,7 +41,7 @@ python tools/setup_env.py --prepare-board
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
   - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
-  - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、从实机备份（`*_a.bin` / `logfs.bin`）直接裁切提取全量底层分区镜像（支持直接从 `.zip` 或 `--programmer` 读取唯一的签名 RAM 编程器 `xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf`，摆脱对解压多 GB 原厂 ROM 目录的依赖）、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
+  - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、从实机备份（`*_a.bin` / `logfs.bin`）直接裁切提取全量底层分区镜像、按清单锁定的 SHA-256 自动从本地 `release/shared/` 或 GitHub Releases 获取 9008 签名 RAM 编程器（`xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf`，也支持 `--programmer` 离线覆盖，无需下载解压多 GB 原厂 ROM 目录）、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
   - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发）。
 - `tools/target/`：
   - `serial_capture.py` / `serial_control.py` / `serial_upload.py`：单进程独占串口日志捕获与原子队列命令注入、SysRq 触发及小文件 Base64 校验传输套件；
@@ -167,15 +167,14 @@ python tools/setup_env.py --prepare-board
   --clean-temp-rootfs
 ```
 
-若已单独准备好脱敏 `ext4` 根分区镜像，也可直接调用 `assemble_9008_package.py` 结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单组装 6-LUN Firehose 9008 刷机包（支持直接从 `resources/<board>/recovery/device-backup-*` 下的 `*_a.bin` / `logfs.bin` 原始分区备份自动裁切提取全部底层固件，仅需额外提供单个签名 RAM 编程器 `xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf` 或未解压的原厂 `.zip`；默认通过 `--coalesce-gap-blocks 256` 将不超过 `1 MiB` 的相邻空闲块间隙全零填充合并；所有校准/身份分区自动强制 `filename=""`，模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32，并在 FV04 上自动校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表）：
+若已单独准备好脱敏 `ext4` 根分区镜像，也可直接调用 `assemble_9008_package.py` 结合 [`../../firmware/manifests/9008/`](../../firmware/manifests/9008/) 下的双板纯文本 XML/GPT 清单组装 6-LUN Firehose 9008 刷机包（直接从 `resources/<board>/recovery/device-backup-*` 下的 `*_a.bin` / `logfs.bin` 原始分区备份自动裁切提取全部底层固件，并按 `gpt-layout.json` 锁定的 SHA-256 自动从本地 `release/shared/` 或 GitHub Releases 获取签名 RAM 编程器 `xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf`，离线环境也可通过 `--programmer` 显式指定；默认通过 `--coalesce-gap-blocks 256` 将不超过 `1 MiB` 的相邻空闲块间隙全零填充合并；所有校准/身份分区自动强制 `filename=""`，模拟 Firehose `patch0..5.xml` 校验主备 GPT CRC32，并在 FV04 上自动校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表）：
 
 ```powershell
-# 2. 仅依靠实机分区备份与 9008 编程器单独组装完整 9008 刷机包（零多 GB 原厂 ROM 目录依赖）
+# 2. 仅依靠实机分区备份单独组装完整 9008 刷机包（编程器自动从 release/shared/ 或 GitHub Releases 校验获取）
 .\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
   --board fv04 `
   --rootfs-img scratch/fv04/images/fv04-ubuntu2604.ext4 `
   --firmware-source resources/fv04/recovery/<device-backup-dir> `
-  --programmer resources/fv04/recovery/programmers/xbl_s_devprg_ns.melf `
   --out-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 
 # 2. 对任意已有 9008 刷机包单独运行离线安全、边界与 GPT 补丁仿真审计
