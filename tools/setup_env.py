@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""One-command workspace & target-board environment setup for DevKit (FV01 & FV04).
+"""One-command workspace & isolated target-board buildroot setup for DevKit (FV01 & FV04).
 
 Uses only the Python standard library so it can be executed directly with a fresh
 system Python (`python tools/setup_env.py`) before `.venv` exists.
@@ -8,17 +8,22 @@ system Python (`python tools/setup_env.py`) before `.venv` exists.
 Capabilities:
   1. Host toolchain check (`python`, `git`, `adb`, `fastboot`, Qualcomm QPST `QSaharaServer`/`fh_loader`).
   2. Top-level Git line-ending hygiene (`core.autocrlf=false`).
-  3. Isolated `.venv` creation and `requirements.txt` installation (`--skip-venv` to bypass).
+  3. Isolated host `.venv` creation and `requirements.txt` installation (`--skip-venv` to bypass).
   4. Sub-repository checkout (`kernel/linux` and `uefi/u-boot/src`) driven by `boards/<board>.yaml`,
      automatically enabling Windows NTFS per-directory case-sensitivity (`fsutil.exe`) and setting
      `core.autocrlf=false` + `core.symlinks=false` on Windows (`--check-only` for read-only audit).
-  5. Optional target-board native `aarch64` build-dependency installation (`--prepare-board`) over
-     ADB or SSH (`dpkg --configure -a` + kernel/U-Boot/rootfs build packages).
+  5. Isolated target-board `aarch64` Ubuntu 26.04 buildroot setup (`--prepare-board`, default path
+     `/var/tmp/devkit-buildroot`) over USB ADB or SSH: bootstraps a standalone Ubuntu 26.04 chroot
+     and installs all kernel/U-Boot/rootfs build packages strictly inside that sandbox without
+     touching or modifying the board's host OS packages, `apt`/`dpkg` state, or libraries.
+     The sandbox is kept cached on `/var/tmp/devkit-buildroot` for reuse across builds (only
+     transient `/proc`, `/sys`, `/dev`, `/run` mounts are unmounted after each command).
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -27,7 +32,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
+import urllib.request
 import venv
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -38,26 +45,41 @@ DEFAULT_QPST_DIRS = (
     r"C:\Program Files\Qualcomm\QPST\bin",
 )
 
+DEFAULT_BOARD_BUILDROOT = "/var/tmp/devkit-buildroot"
+UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
+
 BOARD_BUILD_APT_PACKAGES = (
     "build-essential",
+    "pkg-config",
     "bc",
     "bison",
     "flex",
     "libssl-dev",
     "libelf-dev",
+    "libgnutls28-dev",
+    "uuid-dev",
     "dwarves",
     "swig",
     "device-tree-compiler",
+    "kmod",
+    "xxd",
+    "file",
+    "gawk",
     "python3",
     "python3-dev",
     "python3-setuptools",
     "python3-pyelftools",
+    "python3-cryptography",
+    "python3-yaml",
     "u-boot-tools",
     "cpio",
+    "bzip2",
+    "lz4",
     "xz-utils",
     "zstd",
     "rsync",
     "git",
+    "mount",
     "parted",
     "gdisk",
     "e2fsprogs",
@@ -243,10 +265,7 @@ def ensure_subrepo(
     if not git_dir.exists():
         print(f"[repo] Cloning {label} ({repo_url} @ {branch}) -> {rel} ...", flush=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Clean stray empty dir before enabling NTFS case sensitivity on Windows
-        if dest.exists() and not any(dest.iterdir()):
-            pass
-        elif not dest.exists():
+        if not dest.exists():
             dest.mkdir(parents=True, exist_ok=True)
 
         if os.name == "nt":
@@ -301,8 +320,171 @@ def resolve_adb_serial(explicit_serial: str) -> str:
     return serials[0]
 
 
+def run_board_root_script(
+    *,
+    script: str,
+    timeout_s: int,
+    host: str,
+    user: str,
+    ssh_key: str,
+    adb_serial: str,
+    sudo_pass: str,
+) -> tuple[str, str]:
+    """Execute a bash script as root on the target board via ADB or SSH with explicit timeouts."""
+    qpass = shlex.quote(sudo_pass)
+    if host:
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if ssh_key:
+            cmd.extend(["-i", ssh_key])
+        target = f"{user}@{host}" if user else host
+        remote_cmd = (
+            f"timeout {timeout_s}s sh -c "
+            + shlex.quote(
+                "if [ \"$(id -u)\" = \"0\" ]; then exec bash -s; "
+                f"else (sudo -n true 2>/dev/null || printf '%s\\n' {qpass} | sudo -S -p '' -v >/dev/null 2>&1); "
+                "exec sudo -n bash -s; fi"
+            )
+        )
+        cmd.extend([target, remote_cmd])
+        proc = run_cmd(cmd, timeout=float(timeout_s + 30), check=True, input_bytes=script.encode("utf-8"))
+        return f"ssh:{target}", proc.stdout.decode("utf-8", errors="replace")
+
+    serial = resolve_adb_serial(adb_serial)
+    remote_sh = f"/tmp/.dk_setup_{os.getpid()}.sh"
+    with tempfile.TemporaryDirectory(prefix="dk-setup-") as tdir:
+        lsh = Path(tdir) / "setup.sh"
+        lsh.write_bytes(script.encode("utf-8"))
+        r_push = run_cmd(["adb", "-s", serial, "push", str(lsh), remote_sh], timeout=30.0, check=False)
+        if r_push.returncode != 0:
+            b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+            run_cmd(
+                ["adb", "-s", serial, "shell", f"printf %s {b64} | base64 -d > {remote_sh}"],
+                timeout=30.0,
+                check=True,
+            )
+
+    exec_line = (
+        f"timeout {timeout_s}s sh -c "
+        + shlex.quote(
+            "if [ \"$(id -u)\" = \"0\" ]; then bash " + remote_sh + "; rc=$?; "
+            f"else (sudo -n true 2>/dev/null || printf '%s\\n' {qpass} | sudo -S -p '' -v >/dev/null 2>&1); "
+            f"sudo -n bash {remote_sh}; rc=$?; fi; rm -f {remote_sh}; exit $rc"
+        )
+    )
+    proc = run_cmd(["adb", "-s", serial, "shell", exec_line], timeout=float(timeout_s + 30), check=True)
+    return f"adb:{serial}", proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def push_file_to_board(
+    *,
+    local_path: Path,
+    remote_path: str,
+    host: str,
+    user: str,
+    ssh_key: str,
+    adb_serial: str,
+    timeout_s: int = 600,
+) -> None:
+    if host:
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if ssh_key:
+            cmd.extend(["-i", ssh_key])
+        target = f"{user}@{host}" if user else host
+        parent = str(Path(remote_path).parent.as_posix())
+        remote_cmd = f"timeout {timeout_s}s sh -c {shlex.quote(f'mkdir -p {shlex.quote(parent)} && cat > {shlex.quote(remote_path)}')}"
+        with local_path.open("rb") as fh:
+            proc = subprocess.run(
+                [*cmd, target, remote_cmd],
+                stdin=fh,
+                capture_output=True,
+                timeout=timeout_s + 30,
+                check=False,
+            )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed uploading {local_path} -> {remote_path}: {proc.stderr.decode('utf-8', errors='replace')}")
+        return
+
+    serial = resolve_adb_serial(adb_serial)
+    parent = str(Path(remote_path).parent.as_posix())
+    run_cmd(["adb", "-s", serial, "shell", f"mkdir -p {shlex.quote(parent)}"], timeout=20.0, check=True)
+    run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(timeout_s), check=True)
+
+
+def fetch_ubuntu_base_on_host(cache_dir: Path) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(UBUNTU_BASE_INDEX_URL, headers={"User-Agent": "DevKit/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read().decode("utf-8", errors="ignore")
+    m = re.search(r"ubuntu-base-26\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz", html)
+    if not m:
+        raise RuntimeError(f"Could not find Ubuntu 26.04 arm64 tarball in {UBUNTU_BASE_INDEX_URL}")
+    tar_name = m.group(0)
+    dst = cache_dir / tar_name
+    if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
+        return dst
+    url = f"{UBUNTU_BASE_INDEX_URL}{tar_name}"
+    print(f"[host] Downloading {url} -> {dst} ...", flush=True)
+    req_tar = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
+    tmp_dst = dst.with_suffix(".part")
+    with urllib.request.urlopen(req_tar, timeout=300) as resp, tmp_dst.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    tmp_dst.replace(dst)
+    return dst
+
+
+def buildroot_shell_functions(buildroot_dir: str) -> str:
+    """Reusable shell helpers to mount/unmount the isolated Ubuntu 26.04 chroot cleanly without deleting it."""
+    qbr = shlex.quote(buildroot_dir)
+    return f"""
+BR={qbr}
+umount_buildroot() {{
+    for sub in mnt/target work dev/pts dev proc sys run; do
+        if [ -e "$BR/$sub" ]; then
+            umount -lf "$BR/$sub" 2>/dev/null || true
+        fi
+    done
+    if mountpoint -q "$BR" 2>/dev/null; then
+        umount -lf "$BR" 2>/dev/null || true
+    fi
+}}
+mount_buildroot() {{
+    mkdir -p "$BR/proc" "$BR/sys" "$BR/dev/pts" "$BR/run" "$BR/tmp" "$BR/var/tmp"
+    chmod 1777 "$BR/tmp" "$BR/var/tmp"
+    if ! mountpoint -q "$BR" 2>/dev/null; then
+        mount --bind "$BR" "$BR"
+    fi
+    mount -o remount,rw,exec,suid,dev "$BR" 2>/dev/null || true
+    mountpoint -q "$BR/proc"    || mount -t proc proc "$BR/proc"
+    mountpoint -q "$BR/sys"     || mount -t sysfs sys "$BR/sys"
+    mountpoint -q "$BR/dev"     || mount --bind /dev "$BR/dev"
+    mountpoint -q "$BR/dev/pts" || mount --bind /dev/pts "$BR/dev/pts"
+    mountpoint -q "$BR/run"     || mount -t tmpfs -o mode=0755 tmpfs "$BR/run"
+    rm -f "$BR/etc/resolv.conf"
+    {{
+        if [ -f /run/systemd/resolve/resolv.conf ]; then
+            grep -E '^nameserver[[:space:]]+' /run/systemd/resolve/resolv.conf | grep -v '127\\.0\\.0\\.' || true
+        fi
+        if [ -f /etc/resolv.conf ]; then
+            grep -E '^nameserver[[:space:]]+' /etc/resolv.conf | grep -v '127\\.0\\.0\\.' || true
+        fi
+        echo "nameserver 223.5.5.5"
+        echo "nameserver 114.114.114.114"
+    }} | awk '!seen[$0]++' > "$BR/etc/resolv.conf"
+    mkdir -p "$BR/usr/sbin"
+    cat > "$BR/usr/sbin/policy-rc.d" << 'PEOF'
+#!/bin/sh
+exit 101
+PEOF
+    chmod 0755 "$BR/usr/sbin/policy-rc.d"
+}}
+"""
+
+
 def prepare_target_board(
     *,
+    buildroot_dir: str,
+    ubuntu_base_tar: Path | None,
+    clean_buildroot: bool,
     host: str,
     user: str,
     ssh_key: str,
@@ -311,48 +493,186 @@ def prepare_target_board(
     check_only: bool,
 ) -> dict[str, Any]:
     pkg_str = " ".join(BOARD_BUILD_APT_PACKAGES)
+    helpers = buildroot_shell_functions(buildroot_dir)
+    remote_tar_cache = f"{buildroot_dir}-cache/ubuntu-base-26.04-arm64.tar.gz"
+
+    if clean_buildroot and not check_only:
+        clean_script = f"set -eu\n{helpers}\numount_buildroot\nrm -rf {shlex.quote(buildroot_dir)}\necho CLEANED_OK\n"
+        transport, _ = run_board_root_script(
+            script=clean_script,
+            timeout_s=120,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            sudo_pass=sudo_pass,
+        )
+        return {
+            "transport": transport,
+            "mode": "cleaned",
+            "buildroot_dir": buildroot_dir,
+            "isolated_from_host_os": True,
+        }
+
     if check_only:
-        remote_body = (
-            "set -eu; uname -m; uname -r; "
-            f"missing=''; for p in {pkg_str}; do dpkg -s \"$p\" >/dev/null 2>&1 || missing=\"$missing $p\"; done; "
-            "echo \"MISSING_PKGS:${missing}\""
+        check_script = f"""
+set -eu
+{helpers}
+uname -m
+uname -r
+if [ ! -f "$BR/etc/os-release" ]; then
+    echo "BUILDROOT_STATE=not_initialized"
+    exit 0
+fi
+trap umount_buildroot EXIT
+mount_buildroot
+chroot "$BR" /bin/bash -c '
+set -eu
+. /etc/os-release
+echo "BUILDROOT_OS=$PRETTY_NAME"
+missing=""
+for p in {pkg_str}; do
+    dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+done
+echo "MISSING_PKGS:$missing"
+if command -v gcc >/dev/null 2>&1; then
+    gcc --version | head -n 1
+fi
+'
+"""
+        transport, out = run_board_root_script(
+            script=check_script,
+            timeout_s=60,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            sudo_pass=sudo_pass,
         )
-        timeout_s = 30
-    else:
-        sudo_setup = (
-            "run_root() { if [ \"$(id -u)\" = \"0\" ]; then \"$@\"; "
-            "elif sudo -n true 2>/dev/null; then sudo \"$@\"; "
-            f"else printf '%s\\n' {shlex.quote(sudo_pass)} | sudo -S -p '' \"$@\"; fi; }}"
-        )
-        remote_body = (
-            f"set -eu; {sudo_setup}; "
-            "export DEBIAN_FRONTEND=noninteractive; "
-            "run_root dpkg --configure -a; "
-            "run_root apt-get update -qq; "
-            f"run_root apt-get install -y {pkg_str}; "
-            "uname -m; gcc --version | head -n 1"
-        )
-        timeout_s = 600
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        return {
+            "transport": transport,
+            "mode": "check",
+            "buildroot_dir": buildroot_dir,
+            "isolated_from_host_os": True,
+            "persistent_cache": True,
+            "details": lines,
+        }
 
-    wrapped = f"timeout {timeout_s}s bash -c {shlex.quote(remote_body)}"
-    if host:
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-        if ssh_key:
-            cmd.extend(["-i", ssh_key])
-        target = f"{user}@{host}" if user else host
-        cmd.extend([target, wrapped])
-        transport = f"ssh:{target}"
+    print(
+        f"[board] Preparing persistent isolated Ubuntu 26.04 buildroot at {buildroot_dir} (host OS untouched)...",
+        flush=True,
+    )
+    if ubuntu_base_tar:
+        push_file_to_board(
+            local_path=ubuntu_base_tar.resolve(),
+            remote_path=remote_tar_cache,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+        )
     else:
-        serial = resolve_adb_serial(adb_serial)
-        cmd = ["adb", "-s", serial, "shell", wrapped]
-        transport = f"adb:{serial}"
+        # Check if board already has ubuntu-base cached or can download it directly; otherwise fallback to host download
+        probe_dl_script = f"""
+set -eu
+CACHE_TAR={shlex.quote(remote_tar_cache)}
+BR={shlex.quote(buildroot_dir)}
+if [ -f "$BR/etc/os-release" ] || [ -s "$CACHE_TAR" ]; then
+    echo "TAR_READY"
+    exit 0
+fi
+mkdir -p "$(dirname "$CACHE_TAR")"
+if command -v curl >/dev/null 2>&1; then
+    TNAME="$(curl -fsSL --max-time 25 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE 'ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz' | head -n 1 || true)"
+    if [ -n "$TNAME" ] && curl -fL --retry 2 --max-time 300 -o "$CACHE_TAR" "{UBUNTU_BASE_INDEX_URL}$TNAME"; then
+        echo "TAR_READY"
+        exit 0
+    fi
+elif command -v wget >/dev/null 2>&1; then
+    TNAME="$(wget -qO- --timeout=25 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE 'ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz' | head -n 1 || true)"
+    if [ -n "$TNAME" ] && wget -q --timeout=300 -O "$CACHE_TAR" "{UBUNTU_BASE_INDEX_URL}$TNAME"; then
+        echo "TAR_READY"
+        exit 0
+    fi
+fi
+rm -f "$CACHE_TAR"
+echo "NEED_HOST_UPLOAD"
+"""
+        _, dl_out = run_board_root_script(
+            script=probe_dl_script,
+            timeout_s=360,
+            host=host,
+            user=user,
+            ssh_key=ssh_key,
+            adb_serial=adb_serial,
+            sudo_pass=sudo_pass,
+        )
+        if "NEED_HOST_UPLOAD" in dl_out:
+            local_tar = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared")
+            push_file_to_board(
+                local_path=local_tar,
+                remote_path=remote_tar_cache,
+                host=host,
+                user=user,
+                ssh_key=ssh_key,
+                adb_serial=adb_serial,
+            )
 
-    print(f"[board] {'Checking' if check_only else 'Installing'} native build dependencies via {transport} ...", flush=True)
-    proc = run_cmd(cmd, timeout=float(timeout_s + 30), check=True)
-    lines = [ln.strip() for ln in proc.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    install_script = f"""
+set -eu
+{helpers}
+CACHE_TAR={shlex.quote(remote_tar_cache)}
+ARCH="$(uname -m)"
+if [ "$ARCH" != "aarch64" ]; then
+    echo "ERROR: Expected aarch64 target board, got $ARCH" >&2
+    exit 1
+fi
+
+trap umount_buildroot EXIT
+umount_buildroot
+
+if [ ! -f "$BR/etc/os-release" ]; then
+    mkdir -p "$BR"
+    tar -xzpf "$CACHE_TAR" -C "$BR"
+fi
+
+mount_buildroot
+chroot "$BR" /bin/bash -c '
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+missing=""
+for p in {pkg_str}; do
+    dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+done
+if [ -n "$missing" ]; then
+    dpkg --configure -a
+    apt-get update -qq
+    apt-get install -y --no-install-recommends {pkg_str}
+    apt-get clean
+fi
+. /etc/os-release
+echo "BUILDROOT_OS=$PRETTY_NAME"
+gcc --version | head -n 1
+'
+"""
+    transport, out = run_board_root_script(
+        script=install_script,
+        timeout_s=900,
+        host=host,
+        user=user,
+        ssh_key=ssh_key,
+        adb_serial=adb_serial,
+        sudo_pass=sudo_pass,
+    )
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
     return {
         "transport": transport,
-        "mode": "check" if check_only else "install",
+        "mode": "install",
+        "buildroot_dir": buildroot_dir,
+        "isolated_from_host_os": True,
+        "persistent_cache": True,
         "tail_output": lines[-5:],
     }
 
@@ -360,7 +680,7 @@ def prepare_target_board(
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--board", choices=("all", "fv01", "fv04"), default="all", help="Board config(s) to read (default: all)")
-    ap.add_argument("--check-only", action="store_true", help="Audit host tools, .venv, and sub-repos without modifying files")
+    ap.add_argument("--check-only", action="store_true", help="Audit host tools, .venv, sub-repos, and board buildroot without modifying files")
     ap.add_argument("--skip-venv", action="store_true", help="Skip creating/updating .venv")
     ap.add_argument("--skip-kernel-repo", action="store_true", help="Skip cloning/checking kernel/linux")
     ap.add_argument("--skip-uboot-repo", action="store_true", help="Skip cloning/checking uefi/u-boot/src")
@@ -368,7 +688,18 @@ def main() -> int:
     ap.add_argument("--update-repos", action="store_true", help="Run `git fetch --prune` on already-cloned sub-repos")
     ap.add_argument("--git-proxy", default="", help="Optional Git proxy URL (e.g. socks5h://127.0.0.1:10808)")
     ap.add_argument("--qpst-dir", type=Path, help="Optional directory containing QSaharaServer and fh_loader")
-    ap.add_argument("--prepare-board", action="store_true", help="Check or install native ARM64 build packages on an online board")
+    ap.add_argument(
+        "--prepare-board",
+        action="store_true",
+        help="Check or bootstrap the persistent isolated ARM64 Ubuntu 26.04 buildroot on the connected board",
+    )
+    ap.add_argument(
+        "--buildroot-dir",
+        default=DEFAULT_BOARD_BUILDROOT,
+        help=f"Isolated chroot directory on target board (default: {DEFAULT_BOARD_BUILDROOT}; kept cached across runs)",
+    )
+    ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz for offline board bootstrap")
+    ap.add_argument("--clean-board-buildroot", action="store_true", help="Explicitly unmount and remove --buildroot-dir on target board")
     ap.add_argument("--host", default="", help="Target board SSH IP/hostname for --prepare-board (uses ADB if omitted)")
     ap.add_argument("--user", default="ubuntu", help="SSH username for --prepare-board (default: ubuntu)")
     ap.add_argument("--ssh-key", default="", help="Optional SSH private key path for --prepare-board")
@@ -436,8 +767,11 @@ def main() -> int:
         )
 
     board_prep: dict[str, Any] | None = None
-    if args.prepare_board:
+    if args.prepare_board or args.clean_board_buildroot:
         board_prep = prepare_target_board(
+            buildroot_dir=args.buildroot_dir,
+            ubuntu_base_tar=args.ubuntu_base_tar,
+            clean_buildroot=args.clean_board_buildroot,
             host=args.host,
             user=args.user,
             ssh_key=args.ssh_key,

@@ -3,12 +3,14 @@
 """End-to-end 6-LUN 9008 flash bundle builder for FV01 (QCS6490) and FV04 (QCS8550).
 
 Orchestrates the complete build pipeline from clean sources to an offline-verified
-Qualcomm Firehose 9008 package while executing all heavy ARM64 compilation and chroot
-provisioning natively on an online development board (over USB ADB or SSH):
+Qualcomm Firehose 9008 package while executing all ARM64 compilation and chroot
+provisioning inside a persistent isolated Ubuntu 26.04 chroot (`/var/tmp/devkit-buildroot`)
+on an online development board (over USB ADB or SSH), leaving the board's host OS
+packages, `apt`/`dpkg` database, and system libraries completely untouched:
 
   Stage 1: Proprietary firmware extraction (`tools/firmware/stage_board_firmware.py`)
-  Stage 2: Native ARM64 mainline Linux kernel + DTB/DTBO + modules build on target board
-  Stage 3: Native ARM64 open-source U-Boot 2026.10 build (`tools/bootimg/build_uboot.sh`)
+  Stage 2: Isolated ARM64 mainline Linux kernel + DTB/DTBO + modules build in buildroot
+  Stage 3: Isolated ARM64 open-source U-Boot 2026.10 build in buildroot (`build_uboot.sh`)
   Stage 4: Clean Ubuntu 26.04 LTS ext4 rootfs provisioning + OEM sanitization (`SEEK_DATA` sparse pull)
   Stage 5: Golden artifact staging (`tools/release/stage_board_release.py` -> `release/<board>/`)
   Stage 6: Calibration-safe 6-LUN 9008 package assembly & verification (`assemble_9008_package.py`)
@@ -43,7 +45,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from setup_env import parse_simple_yaml  # noqa: E402
+from setup_env import DEFAULT_BOARD_BUILDROOT, buildroot_shell_functions, parse_simple_yaml  # noqa: E402
 
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
 GOOGLE_CHROME_ARM64_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb"
@@ -196,6 +198,25 @@ class BoardTransport:
         if proc.returncode != 0:
             raise RuntimeError(f"Remote command failed (rc={proc.returncode}) on {self.describe()}:\n{out}\n{err}".strip())
         return out
+
+    def run_in_buildroot(self, buildroot_dir: str, work_dir: str, inner_script: str, *, timeout_s: int) -> str:
+        """Execute `inner_script` inside the isolated `buildroot_dir` chroot with `work_dir` mounted at `/work`."""
+        helpers = buildroot_shell_functions(buildroot_dir)
+        inner_b64 = base64.b64encode(inner_script.encode("utf-8")).decode("ascii")
+        wrapper = f"""
+set -euo pipefail
+{helpers}
+WORK={shlex.quote(work_dir)}
+mkdir -p "$WORK" "$BR/work"
+trap umount_buildroot EXIT
+umount_buildroot
+mount_buildroot
+mount --bind "$WORK" "$BR/work"
+printf %s {inner_b64} | base64 -d > "$BR/tmp/.dk_inner.sh"
+chmod 0755 "$BR/tmp/.dk_inner.sh"
+chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin; /tmp/.dk_inner.sh; rc=$?; rm -f /tmp/.dk_inner.sh; exit $rc'
+"""
+        return self.run_script(wrapper, timeout_s=timeout_s, as_root=True)
 
     def push_tar_bytes(self, tar_bytes: bytes, remote_dir: str, *, timeout_s: int = 300) -> None:
         self.run_script(f"set -eu; mkdir -p {shlex.quote(remote_dir)}", timeout_s=30, as_root=False)
@@ -570,6 +591,11 @@ def main() -> int:
     ap.add_argument("--ssh-key", default="", help="Optional SSH private key path")
     ap.add_argument("--adb-serial", default="", help="Explicit ADB serial when multiple boards are attached")
     ap.add_argument("--sudo-pass", default="password", help="Board sudo password if non-root (default: password)")
+    ap.add_argument(
+        "--buildroot-dir",
+        default=DEFAULT_BOARD_BUILDROOT,
+        help=f"Persistent isolated Ubuntu 26.04 chroot on target board (default: {DEFAULT_BOARD_BUILDROOT})",
+    )
 
     ap.add_argument("--skip-firmware", action="store_true", help="Reuse existing firmware/staging/<board>/")
     ap.add_argument("--firmware-from-backup", action="store_true", help="Extract firmware offline from resources/<board>/recovery/")
@@ -596,12 +622,17 @@ def main() -> int:
         default=[],
         help="Explicit 9008 signed partition source dirs/ZIPs (auto-discovers resources/<board>/{recovery,roms} if omitted)",
     )
-    ap.add_argument("--keep-board-work", action="store_true", help="Keep /var/tmp/devkit-bundle-<board> on target board after build")
-    ap.add_argument("--clean-temp-rootfs", action="store_true", help="Delete intermediate ext4 rootfs image after 9008 chunking")
+    ap.add_argument(
+        "--clean-board-work",
+        action="store_true",
+        help="Optionally remove /var/tmp/devkit-bundle-<board> on board after build (kept cached by default; never removes --buildroot-dir)",
+    )
+    ap.add_argument("--clean-temp-rootfs", action="store_true", help="Delete intermediate local ext4 rootfs image after 9008 chunking")
     ap.add_argument("--dry-run", action="store_true", help="Validate inputs and print the 6-stage build plan without executing")
     args = ap.parse_args()
 
     board = args.board
+    buildroot_dir = args.buildroot_dir
     cfg = parse_simple_yaml(REPO_ROOT / "boards" / f"{board}.yaml")
     gpt_layout_path = REPO_ROOT / "firmware" / "manifests" / "9008" / board / "gpt-layout.json"
     gpt_layout = json.loads(gpt_layout_path.read_text(encoding="utf-8"))
@@ -636,12 +667,8 @@ def main() -> int:
         if not deb.is_file():
             raise SystemExit(f"ERROR: --extra-deb file not found: {deb}")
 
-    need_board = (
-        (not args.skip_firmware and not args.firmware_from_backup)
-        or (not args.skip_kernel)
-        or (not args.skip_uboot)
-        or (not args.skip_rootfs)
-    )
+    need_buildroot = (not args.skip_kernel) or (not args.skip_uboot) or (not args.skip_rootfs)
+    need_board = need_buildroot or (not args.skip_firmware and not args.firmware_from_backup)
     transport = BoardTransport(
         host=args.host,
         user=args.user,
@@ -658,6 +685,8 @@ def main() -> int:
         "board": board,
         "soc": cfg["soc"]["part_number"],
         "transport": transport.describe() if need_board else "offline-only",
+        "isolated_board_buildroot": buildroot_dir if need_buildroot else None,
+        "persistent_board_buildroot": True,
         "out_dir": str(out_dir),
         "rootfs_img": str(rootfs_img),
         "system_partition_bytes": sys_bytes,
@@ -667,9 +696,9 @@ def main() -> int:
         "install_google_chrome": bool(args.install_google_chrome),
         "stages": {
             "1_firmware": "skip" if args.skip_firmware else ("from-backup" if args.firmware_from_backup else f"live ({transport.mode})"),
-            "2_kernel": "skip (reuse release/)" if args.skip_kernel else "build natively on board",
-            "3_uboot": "skip (reuse release/)" if args.skip_uboot else "build natively on board",
-            "4_rootfs": "skip (reuse --rootfs-img)" if args.skip_rootfs else "provision Ubuntu 26.04 chroot on board",
+            "2_kernel": "skip (reuse release/)" if args.skip_kernel else f"build inside isolated {buildroot_dir}",
+            "3_uboot": "skip (reuse release/)" if args.skip_uboot else f"build inside isolated {buildroot_dir}",
+            "4_rootfs": "skip (reuse --rootfs-img)" if args.skip_rootfs else f"provision Ubuntu 26.04 via isolated {buildroot_dir}",
             "5_stage_release": f"release/{board}/SHA256SUMS.txt",
             "6_assemble_9008": str(out_dir),
         },
@@ -682,9 +711,23 @@ def main() -> int:
     scratch_img_dir = REPO_ROOT / "scratch" / board / "images"
     scratch_img_dir.mkdir(parents=True, exist_ok=True)
 
-    if need_board:
-        print(f"[0/6] Ensuring native ARM64 build packages on target board ({transport.describe()})...", flush=True)
-        prep_args = ["--board", board, "--skip-venv", "--skip-kernel-repo", "--skip-uboot-repo", "--prepare-board"]
+    if need_buildroot:
+        print(
+            f"[0/6] Ensuring persistent isolated ARM64 buildroot at {buildroot_dir} on board ({transport.describe()})...",
+            flush=True,
+        )
+        prep_args = [
+            "--board",
+            board,
+            "--skip-venv",
+            "--skip-kernel-repo",
+            "--skip-uboot-repo",
+            "--prepare-board",
+            "--buildroot-dir",
+            buildroot_dir,
+        ]
+        if args.ubuntu_base_tar:
+            prep_args.extend(["--ubuntu-base-tar", str(args.ubuntu_base_tar.resolve())])
         if args.host:
             prep_args.extend(["--host", args.host, "--user", args.user])
             if args.ssh_key:
@@ -692,7 +735,7 @@ def main() -> int:
         elif args.adb_serial:
             prep_args.extend(["--adb-serial", args.adb_serial])
         prep_args.extend(["--sudo-pass", args.sudo_pass])
-        run_host_py("tools/setup_env.py", prep_args, timeout_s=660)
+        run_host_py("tools/setup_env.py", prep_args, timeout_s=960)
         transport.run_script(f"set -eu; mkdir -p {shlex.quote(remote_work)}", timeout_s=30, as_root=False)
 
     # ------------------------------------------------------------------
@@ -719,7 +762,7 @@ def main() -> int:
         run_host_py("tools/firmware/stage_board_firmware.py", fw_args, timeout_s=300)
 
     # ------------------------------------------------------------------
-    # Stage 2: Native ARM64 Mainline Linux Kernel Build
+    # Stage 2: Isolated ARM64 Mainline Linux Kernel Build
     # ------------------------------------------------------------------
     staged_kernel_files: list[Path] = []
     staged_overlay_files: list[Path] = []
@@ -728,33 +771,31 @@ def main() -> int:
     if args.skip_kernel:
         print(f"[2/6] Skipping kernel build; reusing release/{board}/kernel/", flush=True)
     else:
-        print(f"[2/6] Streaming kernel/linux HEAD to board and compiling mainline kernel natively...", flush=True)
+        print(f"[2/6] Streaming kernel/linux HEAD and compiling inside isolated {buildroot_dir}...", flush=True)
         k_tar, k_diff = git_archive_with_dirty(REPO_ROOT / "kernel" / "linux", timeout_s=300)
-        transport.run_script(f"set -eu; rm -rf {remote_work}/linux-src; mkdir -p {remote_work}/linux-src", timeout_s=60)
+        transport.run_script(f"set -eu; rm -rf {shlex.quote(remote_work)}/linux-src; mkdir -p {shlex.quote(remote_work)}/linux-src", timeout_s=60, as_root=True)
+        transport.run_script(f"set -eu; chmod 0777 {shlex.quote(remote_work)} {shlex.quote(remote_work)}/linux-src", timeout_s=30, as_root=True)
         transport.push_tar_bytes(k_tar, f"{remote_work}/linux-src", timeout_s=300)
         if k_diff.strip():
-            patch_tar = build_tar_from_paths([])
             pbuf = io.BytesIO()
             with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
                 ti = tarfile.TarInfo(name="local.patch")
                 ti.size = len(k_diff)
                 ti.mode = 0o644
                 tf.addfile(ti, io.BytesIO(k_diff))
-            patch_tar = pbuf.getvalue()
-            transport.push_tar_bytes(patch_tar, f"{remote_work}/linux-src", timeout_s=60)
-            transport.run_script(
-                f"set -eu; cd {remote_work}/linux-src && git apply local.patch && rm -f local.patch",
-                timeout_s=60,
-            )
+            transport.push_tar_bytes(pbuf.getvalue(), f"{remote_work}/linux-src", timeout_s=60)
 
         defcfg = str(cfg["kernel"]["defconfig"])
         frag = str(cfg["kernel"]["fragment"])
-        kbuild_script = f"""
+        kbuild_inner = f"""
 set -euo pipefail
-KSRC={shlex.quote(remote_work)}/linux-src
-KOUT={shlex.quote(remote_work)}/kout
-KMOD={shlex.quote(remote_work)}/kmod
-KSTAGE={shlex.quote(remote_work)}/kstage
+KSRC=/work/linux-src
+KOUT=/work/kout
+KMOD=/work/kmod
+KSTAGE=/work/kstage
+if [ -f "$KSRC/local.patch" ]; then
+    (cd "$KSRC" && git apply local.patch && rm -f local.patch)
+fi
 rm -rf "$KMOD" "$KSTAGE"
 mkdir -p "$KOUT" "$KMOD" "$KSTAGE/overlays"
 make -C "$KSRC" ARCH=arm64 O="$KOUT" {shlex.quote(defcfg)} {shlex.quote(frag)}
@@ -768,9 +809,10 @@ done
 for o in "$KOUT"/arch/arm64/boot/dts/qcom/*{board}*.dtbo; do
     [ -f "$o" ] && cp -f "$o" "$KSTAGE/overlays/"
 done
+chmod -R a+rX "$KSTAGE"
 echo "KERNEL_RELEASE=$KREL"
 """
-        k_out = transport.run_script(kbuild_script, timeout_s=3600, as_root=False)
+        k_out = transport.run_in_buildroot(buildroot_dir, remote_work, kbuild_inner, timeout_s=3600)
         for ln in k_out.splitlines():
             if ln.startswith("KERNEL_RELEASE="):
                 built_krel = ln.split("=", 1)[1].strip()
@@ -827,18 +869,19 @@ echo "KERNEL_RELEASE=$KREL"
         run_host_py("tools/audit/validate_board_port.py", ["--board", board, "--dtb", str(canon_dtb)], timeout_s=120)
 
     # ------------------------------------------------------------------
-    # Stage 3: Native ARM64 Open-Source U-Boot 2026.10 Build
+    # Stage 3: Isolated ARM64 Open-Source U-Boot 2026.10 Build
     # ------------------------------------------------------------------
     staged_bootloader_files: list[Path] = []
     if args.skip_uboot:
         print(f"[3/6] Skipping U-Boot build; reusing release/{board}/bootloader/", flush=True)
     else:
-        print(f"[3/6] Streaming uefi/u-boot/src to board and building U-Boot 2026.10 natively...", flush=True)
+        print(f"[3/6] Streaming uefi/u-boot/src and building U-Boot 2026.10 inside isolated {buildroot_dir}...", flush=True)
         u_tar, u_diff = git_archive_with_dirty(REPO_ROOT / "uefi" / "u-boot" / "src", timeout_s=180)
         u_remote = f"{remote_work}/uboot-devkit"
         transport.run_script(
-            f"set -eu; rm -rf {shlex.quote(u_remote)}; mkdir -p {shlex.quote(u_remote)}/uefi/u-boot/src",
+            f"set -eu; rm -rf {shlex.quote(u_remote)}; mkdir -p {shlex.quote(u_remote)}/uefi/u-boot/src; chmod -R 0777 {shlex.quote(remote_work)}",
             timeout_s=60,
+            as_root=True,
         )
         transport.push_tar_bytes(u_tar, f"{u_remote}/uefi/u-boot/src", timeout_s=180)
 
@@ -857,21 +900,6 @@ echo "KERNEL_RELEASE=$KREL"
             helper_entries.append((dtb_for_uboot, f"scratch/{board}/images/{canon_dtb_name}"))
         transport.push_tar_bytes(build_tar_from_paths(helper_entries), u_remote, timeout_s=120)
 
-        env_extra = ""
-        if args.tfa_src:
-            env_extra += f" TFA_SRC={shlex.quote(args.tfa_src)}"
-        if args.optee_src:
-            env_extra += f" OPTEE_SRC={shlex.quote(args.optee_src)}"
-
-        uboot_script = f"""
-set -euo pipefail
-cd {shlex.quote(u_remote)}
-git -C uefi/u-boot/src init -q
-git -C uefi/u-boot/src config user.email "devkit@local"
-git -C uefi/u-boot/src config user.name "devkit"
-git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
-{env_extra} bash tools/bootimg/build_uboot.sh --board {shlex.quote(board)}
-"""
         if u_diff.strip():
             pbuf = io.BytesIO()
             with tarfile.open(fileobj=pbuf, mode="w", format=tarfile.PAX_FORMAT) as tf:
@@ -880,12 +908,27 @@ git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
                 ti.mode = 0o644
                 tf.addfile(ti, io.BytesIO(u_diff))
             transport.push_tar_bytes(pbuf.getvalue(), f"{u_remote}/uefi/u-boot/src", timeout_s=60)
-            uboot_script = (
-                f"set -euo pipefail\ncd {shlex.quote(u_remote)}/uefi/u-boot/src && patch -p1 < uboot-local.patch && rm -f uboot-local.patch\n"
-                + uboot_script
-            )
 
-        transport.run_script(uboot_script, timeout_s=1200, as_root=False)
+        env_extra = ""
+        if args.tfa_src:
+            env_extra += f" TFA_SRC={shlex.quote(args.tfa_src)}"
+        if args.optee_src:
+            env_extra += f" OPTEE_SRC={shlex.quote(args.optee_src)}"
+
+        uboot_inner = f"""
+set -euo pipefail
+cd /work/uboot-devkit
+if [ -f uefi/u-boot/src/uboot-local.patch ]; then
+    (cd uefi/u-boot/src && patch -p1 < uboot-local.patch && rm -f uboot-local.patch)
+fi
+git -C uefi/u-boot/src init -q
+git -C uefi/u-boot/src config user.email "devkit@local"
+git -C uefi/u-boot/src config user.name "devkit"
+git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
+{env_extra} bash tools/bootimg/build_uboot.sh --board {shlex.quote(board)}
+chmod -R a+rX scratch/{shlex.quote(board)}/images
+"""
+        transport.run_in_buildroot(buildroot_dir, remote_work, uboot_inner, timeout_s=1200)
         u_pull_dir = scratch_img_dir / "ustage"
         shutil.rmtree(u_pull_dir, ignore_errors=True)
         transport.pull_tar_to_dir(f"{u_remote}/scratch/{board}/images", ["."], u_pull_dir, timeout_s=180)
@@ -899,9 +942,13 @@ git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
     if args.skip_rootfs:
         print(f"[4/6] Skipping rootfs build; reusing {rootfs_img}", flush=True)
     else:
-        print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs on board ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
+        print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs via isolated {buildroot_dir} ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
         r_stage = f"{remote_work}/rootfs-devkit"
-        transport.run_script(f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs", timeout_s=60)
+        transport.run_script(
+            f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
+            timeout_s=60,
+            as_root=True,
+        )
 
         rootfs_bundle_entries: list[tuple[Path, str]] = [
             (REPO_ROOT / "rootfs" / "common", "rootfs/common"),
@@ -910,7 +957,6 @@ git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
             (REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf", f"uefi/extlinux/{board}.conf"),
             (fw_stage_dir, f"firmware/staging/{board}"),
         ]
-        # If kernel was skipped, push kernel/DTB/overlays from release/<board>/kernel/
         if args.skip_kernel:
             rel_kdir = REPO_ROOT / "release" / board / "kernel"
             if rel_kdir.is_dir():
@@ -923,12 +969,12 @@ git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
         if args.ubuntu_base_tar:
             transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
 
-        remote_qairt = ""
+        chroot_qairt = ""
         if args.qairt_src:
             qsrc = args.qairt_src.resolve()
             if qsrc.is_file():
-                remote_qairt = f"{remote_work}/{qsrc.name}"
-                transport.push_file_stream(qsrc, remote_qairt, timeout_s=900)
+                transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
+                chroot_qairt = f"/work/{qsrc.name}"
             else:
                 qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
                 print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
@@ -936,68 +982,92 @@ git -C uefi/u-boot/src add -A && git -C uefi/u-boot/src commit -q -m "snapshot"
                 with tarfile.open(qtar_local, mode="w") as tf:
                     tf.add(str(qsrc), arcname=q_dirname)
                 try:
-                    remote_qairt = f"{remote_work}/qairt-bundle.tar"
-                    transport.push_file_stream(qtar_local, remote_qairt, timeout_s=900)
+                    transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
+                    chroot_qairt = "/work/qairt-bundle.tar"
                 finally:
                     qtar_local.unlink(missing_ok=True)
 
         remote_ext4 = f"{remote_work}/{board}-ubuntu2604.ext4"
         install_chrome_flag = "1" if args.install_google_chrome else "0"
+        helpers = buildroot_shell_functions(buildroot_dir)
+        cached_ubase = f"{buildroot_dir}-cache/ubuntu-base-26.04-arm64.tar.gz"
 
-        rootfs_build_script = f"""
+        # Reuse cached ubuntu-base from Stage 0, create/format/provision/fsck via isolated buildroot!
+        rootfs_outer_script = f"""
 set -euo pipefail
+{helpers}
 WORK={shlex.quote(remote_work)}
-RSTAGE={shlex.quote(r_stage)}
 IMG={shlex.quote(remote_ext4)}
-MNT="/mnt/devkit-rootfs-{board}"
-UBASE="$WORK/ubuntu-base-26.04-arm64.tar.gz"
+CACHE_TAR={shlex.quote(cached_ubase)}
 
-cleanup() {{
+cleanup_all() {{
     for sub in dev/pts dev proc sys run; do
-        umount -lf "$MNT/$sub" 2>/dev/null || true
+        umount -lf "$BR/mnt/target/$sub" 2>/dev/null || true
     done
-    umount "$MNT" 2>/dev/null || true
+    umount -lf "$BR/mnt/target" 2>/dev/null || true
+    umount_buildroot
 }}
-trap cleanup EXIT
-cleanup
+trap cleanup_all EXIT
+cleanup_all
 
+if [ ! -s "$WORK/ubuntu-base-26.04-arm64.tar.gz" ] && [ -s "$CACHE_TAR" ]; then
+    cp -f "$CACHE_TAR" "$WORK/ubuntu-base-26.04-arm64.tar.gz"
+fi
+
+mkdir -p "$BR/work" "$BR/mnt/target"
+mount_buildroot
+mount --bind "$WORK" "$BR/work"
+
+# 1. Create sparse ext4 image inside isolated Ubuntu 26.04 buildroot (modern e2fsprogs guaranteed)
+chroot "$BR" /bin/bash -c '
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+UBASE=/work/ubuntu-base-26.04-arm64.tar.gz
 if [ ! -s "$UBASE" ]; then
-    TAR_NAME="$(curl -fsSL --max-time 30 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE 'ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz' | head -n 1)"
-    if [ -z "$TAR_NAME" ]; then
-        echo "ERROR: Could not resolve Ubuntu 26.04 base tarball from {UBUNTU_BASE_INDEX_URL}" >&2
-        exit 1
-    fi
-    curl -fL --retry 3 --max-time 600 -o "$UBASE" "{UBUNTU_BASE_INDEX_URL}$TAR_NAME"
+    TNAME="$(curl -fsSL --max-time 30 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE "ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz" | head -n 1)"
+    curl -fL --retry 3 --max-time 600 -o "$UBASE" "{UBUNTU_BASE_INDEX_URL}$TNAME"
+fi
+rm -f /work/{board}-ubuntu2604.ext4
+truncate -s {sys_bytes} /work/{board}-ubuntu2604.ext4
+mkfs.ext4 -F -b 4096 -O ^metadata_csum_seed -L "{board}-rootfs" /work/{board}-ubuntu2604.ext4 >/dev/null
+'
+
+# 2. Loop-mount target ext4 image onto $BR/mnt/target (visible inside $BR as /mnt/target)
+mount -o loop "$IMG" "$BR/mnt/target"
+
+# If --skip-kernel was used and /lib/modules was only on the running board, seed it before entering $BR
+if [ ! -d "$WORK/kmod/lib/modules" ] && [ -d "/lib/modules/7.3.1-{board}" ]; then
+    mkdir -p "$BR/mnt/target/lib/modules"
+    cp -a "/lib/modules/7.3.1-{board}" "$BR/mnt/target/lib/modules/"
+    rm -f "$BR/mnt/target/lib/modules/7.3.1-{board}/build" "$BR/mnt/target/lib/modules/7.3.1-{board}/source"
 fi
 
-rm -f "$IMG"
-truncate -s {sys_bytes} "$IMG"
-mkfs.ext4 -F -b 4096 -O ^metadata_csum_seed -L "{board}-rootfs" "$IMG" >/dev/null
-ROOT_UUID="$(blkid -s UUID -o value "$IMG")"
+# 3. Extract ubuntu-base, stage kernel/DTB/overlays, run provision_ubuntu2604_chroot.sh + extra .debs + oem_prepare_rootfs.py inside $BR
+chroot "$BR" /bin/bash -c '
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+MNT=/mnt/target
+RSTAGE=/work/rootfs-devkit
+ROOT_UUID="$(blkid -s UUID -o value /work/{board}-ubuntu2604.ext4)"
 
-mkdir -p "$MNT"
-mount -o loop "$IMG" "$MNT"
-tar -xzpf "$UBASE" -C "$MNT"
-
+tar -xzpf /work/ubuntu-base-26.04-arm64.tar.gz -C "$MNT"
 mkdir -p "$MNT/boot/overlays" "$MNT/lib/modules"
-if [ -d "$WORK/kmod/lib/modules" ]; then
-    cp -a "$WORK/kmod/lib/modules/." "$MNT/lib/modules/"
+
+if [ -d /work/kmod/lib/modules ]; then
+    cp -a /work/kmod/lib/modules/. "$MNT/lib/modules/"
     rm -f "$MNT"/lib/modules/*/build "$MNT"/lib/modules/*/source
-elif [ -d "/lib/modules/7.3.1-{board}" ]; then
-    cp -a "/lib/modules/7.3.1-{board}" "$MNT/lib/modules/"
-    rm -f "$MNT/lib/modules/7.3.1-{board}/build" "$MNT/lib/modules/7.3.1-{board}/source"
 fi
 
-if [ -d "$WORK/kstage" ]; then
+if [ -d /work/kstage ]; then
     if [ "{board}" = "fv04" ]; then
-        cp -f "$WORK/kstage/Image-{built_krel}" "$MNT/boot/vmlinuz-7.3.1-fv04"
-        cp -f "$WORK/kstage/qcs8550-fv04.dtb" "$MNT/boot/qcs8550-fv04.dtb"
+        cp -f "/work/kstage/Image-{built_krel}" "$MNT/boot/vmlinuz-7.3.1-fv04"
+        cp -f /work/kstage/qcs8550-fv04.dtb "$MNT/boot/qcs8550-fv04.dtb"
     else
-        cp -f "$WORK/kstage/Image-{built_krel}" "$MNT/boot/Image-7.3.1-fv01"
-        [ -f "$WORK/kstage/qcs6490-fv01.dtb" ] && cp -f "$WORK/kstage/qcs6490-fv01.dtb" "$MNT/boot/"
-        [ -f "$WORK/kstage/qcs6490-fv01-el2.dtb" ] && cp -f "$WORK/kstage/qcs6490-fv01-el2.dtb" "$MNT/boot/"
+        cp -f "/work/kstage/Image-{built_krel}" "$MNT/boot/Image-7.3.1-fv01"
+        [ -f /work/kstage/qcs6490-fv01.dtb ] && cp -f /work/kstage/qcs6490-fv01.dtb "$MNT/boot/"
+        [ -f /work/kstage/qcs6490-fv01-el2.dtb ] && cp -f /work/kstage/qcs6490-fv01-el2.dtb "$MNT/boot/"
     fi
-    for o in "$WORK"/kstage/overlays/*.dtbo; do
+    for o in /work/kstage/overlays/*.dtbo; do
         [ -f "$o" ] && cp -f "$o" "$MNT/boot/overlays/"
     done
 elif [ -d "$RSTAGE/prebuilt-kernel" ]; then
@@ -1005,7 +1075,7 @@ elif [ -d "$RSTAGE/prebuilt-kernel" ]; then
         cp -f "$RSTAGE"/prebuilt-kernel/Image* "$MNT/boot/vmlinuz-7.3.1-fv04"
         cp -f "$RSTAGE/prebuilt-kernel/qcs8550-fv04.dtb" "$MNT/boot/qcs8550-fv04.dtb"
     else
-        cp -f "$RSTAGE"/prebuilt-kernel/Image* "$MNT/boot/Image-7.3.1-fv01" 2>/dev/null || cp -f /boot/Image-7.3.1-fv01 "$MNT/boot/Image-7.3.1-fv01"
+        cp -f "$RSTAGE"/prebuilt-kernel/Image* "$MNT/boot/Image-7.3.1-fv01"
         for d in "$RSTAGE"/prebuilt-kernel/*.dtb; do [ -f "$d" ] && cp -f "$d" "$MNT/boot/"; done
     fi
     for o in "$RSTAGE"/prebuilt-kernel/overlays/*.dtbo; do
@@ -1015,7 +1085,7 @@ fi
 
 TARGET_ROOT="$MNT" \\
 ROOT_UUID="$ROOT_UUID" \\
-QAIRT_SRC={shlex.quote(remote_qairt)} \\
+QAIRT_SRC={shlex.quote(chroot_qairt)} \\
 DEFAULT_USER={shlex.quote(args.default_user)} \\
 DEFAULT_PASS={shlex.quote(args.default_pass)} \\
 bash "$RSTAGE/tools/rootfs/provision_ubuntu2604_chroot.sh" --board {shlex.quote(board)}
@@ -1028,13 +1098,13 @@ if [ "{install_chrome_flag}" = "1" ] || ls "$RSTAGE"/debs/*.deb >/dev/null 2>&1;
     if [ "{install_chrome_flag}" = "1" ]; then
         curl -fL --retry 3 --max-time 300 -o "$MNT/tmp/extra-debs/google-chrome-stable_current_arm64.deb" {shlex.quote(GOOGLE_CHROME_ARM64_DEB_URL)}
     fi
-    cat > "$MNT/usr/sbin/policy-rc.d" << 'PEOF'
+    cat > "$MNT/usr/sbin/policy-rc.d" << "PEOF"
 #!/bin/sh
 exit 101
 PEOF
     chmod 0755 "$MNT/usr/sbin/policy-rc.d"
     chroot "$MNT" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    chroot "$MNT" /bin/bash -c 'env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/extra-debs/*.deb'
+    chroot "$MNT" /bin/bash -c "env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/extra-debs/*.deb"
     for hp in qcom-va-driver resources ungoogled-chromium ungoogled-chromium-common ungoogled-chromium-sandbox; do
         if chroot "$MNT" dpkg -s "$hp" >/dev/null 2>&1; then
             echo "$hp hold" | chroot "$MNT" dpkg --set-selections
@@ -1050,15 +1120,22 @@ for sub in dev/pts dev proc sys run; do
     umount -lf "$MNT/$sub" 2>/dev/null || true
 done
 python3 "$RSTAGE/tools/rootfs/oem_prepare_rootfs.py" --root "$MNT" --board {shlex.quote(board)}
-sync
-umount "$MNT"
-trap - EXIT
+'
 
-e2fsck -fy "$IMG" >/dev/null || [ "$?" -le 1 ]
-e2fsck -fn "$IMG" >/dev/null
-echo "ROOTFS_READY UUID=$ROOT_UUID"
+sync
+umount "$BR/mnt/target"
+
+# 4. Run offline e2fsck inside isolated Ubuntu 26.04 buildroot
+chroot "$BR" /bin/bash -c '
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+e2fsck -fy /work/{board}-ubuntu2604.ext4 >/dev/null || [ "$?" -le 1 ]
+e2fsck -fn /work/{board}-ubuntu2604.ext4 >/dev/null
+chmod 0644 /work/{board}-ubuntu2604.ext4
+'
+echo "ROOTFS_READY"
 """
-        transport.run_script(rootfs_build_script, timeout_s=5400, as_root=True)
+        transport.run_script(rootfs_outer_script, timeout_s=5400, as_root=True)
         print(f"      Streaming sparse ext4 extents from board -> {rootfs_img} ...", flush=True)
         pull_stats = transport.pull_sparse_file(remote_ext4, rootfs_img, timeout_s=1800)
         print(
@@ -1067,8 +1144,8 @@ echo "ROOTFS_READY UUID=$ROOT_UUID"
             flush=True,
         )
 
-    if need_board and not args.keep_board_work:
-        print(f"      Cleaning temporary workspace {remote_work} on target board...", flush=True)
+    if need_board and args.clean_board_work:
+        print(f"      Cleaning bundle workdir {remote_work} on target board (keeping {buildroot_dir} intact)...", flush=True)
         transport.run_script(f"rm -rf {shlex.quote(remote_work)}", timeout_s=120, as_root=True)
 
     # ------------------------------------------------------------------
