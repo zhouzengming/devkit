@@ -38,23 +38,58 @@
 
 ---
 
-## 3. 五步快速上手
+## 3. 快速上手：全流程自动构建刷入与分步调试
 
-由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），首次克隆后按以下顺序操作：
+> [!WARNING]
+> **刷机前请务必备份原机内数据**：
+> 1. **导出用户个人与业务文件**：执行 9008 整包刷写会重写主根分区与用户数据区，原机系统内的个人文件、项目代码、环境配置及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。仓库提供的 [`tools/audit/backup_board.py`](tools/audit/backup_board.py) 仅只读备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份原系统内的用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据拷贝至宿主机。
+> 2. **留存本机底层分区备份**：首次执行持久化引导切换或 9008 刷机前，请确认 `resources/<board>/recovery/` 下已留存本机全盘 GPT 与底层分区备份（运行 `build_9008_bundle.py` 时若检测到本地尚无备份会自动先行备份）。生成的 9008 刷机包会将 `persist`、`factory`、`cdt`、`ddr`、`modemst*`、`fsg`、`secdata` 等单板出厂校准与身份分区保持 `filename=""` 留空保护不覆写，留存本地原始备份可用于后续随时回退原厂引导链。
 
-### 第 1 步：一键初始化工作区环境并检出子仓源码
+由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），可根据需求选择**全流程一键脚本**或**分模块手动构建试跑**。
 
-首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）、开源 U-Boot（`uefi/u-boot/src`）及用户态公开源码；当开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，附加 `--prepare-board` 可在板端建立与主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱（默认位于 `/var/tmp/devkit-buildroot`，`LE` 等 `/var/tmp` 为 `tmpfs` 的系统自动切换至 `/overlay/devkit-buildroot`；优先自动加载本地 `release/shared/` 或 GitHub Releases 预构建沙箱压缩包，免去板端 `apt` 下载安装；注：原厂 Android 系统不支持直接在线构建起步，可直接通过 9008 刷入成品刷机包）：
+### 3.1 全流程脚本一键构建与 9008 刷入（从克隆到上板）
+
+当宿主机（Windows）已安装 Python 3.10+、Git、ADB/Fastboot 与高通 QPST（含 `QSaharaServer.exe` 与 `fh_loader.exe`），且开发板运行原厂 Ubuntu（含 FV04 同源犀牛派 X1 官方 Ubuntu）、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过单根 USB 数据线接入 ADB（或连通 SSH）时，可按以下 4 条命令完成端到端环境准备、隔离构建、干跑校验与纯 USB 9008 刷入（下方以 `fv04` 为例，`fv01` 将 `--board fv04` 替换为 `--board fv01` 即可；注：原厂 Android 系统不支持直接在线构建起步，可直接跳至第 3、4 步刷入已构建好的 9008 刷机包）：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
 cd devkit
 
-# 一键初始化宿主机 .venv 与内核/U-Boot 子仓（仅做只读体检可加 --check-only；板端在线可加 --prepare-board；宿主机走代理可加 --proxy 7890 或 --proxy 192.168.1.10:7890）
-python tools/setup_env.py
+# 1. 初始化宿主机 .venv、检出内核/U-Boot 子仓，并在板端部署持久化隔离编译环境
+#    （默认位于 /var/tmp/devkit-buildroot，/var/tmp 为 tmpfs 时自动切换至 /overlay/devkit-buildroot；
+#     宿主机访问海外站点需走代理时可附加 --proxy 7890 或 --proxy 127.0.0.1:10808，板端保持境内直连/离线不变）
+python tools/setup_env.py --board fv04 --prepare-board
+
+# 2. 一键完成实机分区只读备份、固件提取、内核/U-Boot/用户态 .deb 隔离编译、Ubuntu 26.04 装机脱敏与 9008 组包校验
+#    （默认输出至 scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008，fv01 对应 FV01_OpenFW_Ubuntu2604_9008；
+#     默认开启阶段断点续跑与本地包缓存，中断后重跑原命令即可续传；宿主机需代理时同样附加 --proxy <端口或地址>）
+.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --install-google-chrome --clean-temp-rootfs
+
+# 3. 刷机前离线干跑校验（不触碰硬件，核验分区表 XML、签名编程器与单板校准分区留空保护）
+.\.venv\Scripts\python.exe tools\release\flash_9008.py `
+  --board fv04 `
+  --pkg-dir scratch\fv04\images\FV04_OpenFW_Ubuntu2604_9008 `
+  --dry-run
+
+# 4. 纯 USB 自动提权切入 9008 EDL 模式并全量刷入（全程无需连接调试串口或手动短接按键）
+#    （注：fv01 若从原厂 Android / LE 系统首次切换，需额外附加 --provision 重划 UFS LUN 几何，详见 docs/fv01/usage-guide.md）
+.\.venv\Scripts\python.exe tools\release\flash_9008.py `
+  --board fv04 `
+  --pkg-dir scratch\fv04\images\FV04_OpenFW_Ubuntu2604_9008 `
+  --auto-edl
 ```
 
-若手动分步初始化，对应命令如下：
+刷入完成后开发板会自动重启进入开源 `U-Boot 2026.10` + 主线 `Linux 7.3.1` + `Ubuntu 26.04 LTS`（默认管理员账户 `ubuntu`，初始密码 `password`，首次登录后请及时修改密码）。
+
+---
+
+### 3.2 分模块手动构建与内存零刷写试跑
+
+若仅需单独编译内核、在不改动板载分区的条件下通过内存临时引导试跑，或分步定制各工程模块，可按以下步骤执行：
+
+#### （1）初始化工作区与源码子仓
+
+不连接开发板仅初始化宿主机环境时运行 `python tools/setup_env.py`（仅做只读环境体检可加 `--check-only`）；若完全手动检出，Windows NTFS 下需先对空目录开启大小写敏感：
 
 ```powershell
 python -m venv .venv
@@ -65,16 +100,16 @@ fsutil.exe file setCaseSensitiveInfo "$PWD\kernel\linux" enable
 git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/7.3.1 https://github.com/zhouzengming/linux.git kernel/linux
 ```
 
-### 第 2 步：备份原厂分区并提取板载固件
+#### （2）单独备份原厂底层分区并提取板载固件
 
-开发板运行原厂系统并接入 USB ADB（或连通 SSH）时，先完成只读全量分区备份与固件提取（以 `fv04` 为例，`fv01` 详见 [FV01 使用指南](docs/fv01/usage-guide.md)；若后续直接运行 `build_9008_bundle.py`，脚本在检测到无备份时也会自动先执行备份）：
+开发板接入 USB ADB（或通过 `--host <ip>` 走 SSH）时执行（`fv01` 详见 [FV01 使用指南](docs/fv01/usage-guide.md)）：
 
 ```powershell
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 ```
 
-### 第 3 步：编译主线内核并在内存中零刷写试跑
+#### （3）编译主线内核并在内存中零刷写试跑
 
 在开发板原生 `aarch64` 环境或 Linux / WSL2 交叉编译环境中编译内核（详见 [内核构建指南](docs/modules/kernel.md)）：
 
@@ -106,18 +141,10 @@ fastboot boot scratch/fv01/images/boot-fv01-test.img
 fastboot boot scratch/fv04/images/boot-fv04-test.img
 ```
 
-### 第 4 步：编译开源引导器（可选）
+#### （4）分步编译开源引导器与根文件系统（可选）
 
-检出双板融合的 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash tools/bootimg/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
-
-### 第 5 步：安装板级支持包或一键构建完整 9008 刷机包
-
-按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度在线开发板持久化隔离沙箱（`/var/tmp/devkit-buildroot` 或 `/overlay/devkit-buildroot`）完成「实机分区只读备份与固件提取 → 内核、U-Boot 与定制用户态 `.deb` 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 自动拉取 GitHub Releases 签名 9008 编程器并组装校验 6-LUN 刷机包」全流程（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启阶段断点续跑与持久化包/源码缓存，中断后原命令重跑即可续传）：
-
-```powershell
-# 宿主机需走代理拉取海外资源时可附加 --proxy <[协议://][地址:]端口>（如 --proxy 7890 或 --proxy 192.168.1.10:7890；板端保持境内直连/离线不变）
-.\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --install-google-chrome
-```
+- **开源引导器**：检出 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（`qcom-fv/2026.10`）至 `uefi/u-boot/src/`（详见 [uefi/u-boot/README.md](uefi/u-boot/README.md)），按 [引导器构建指南](docs/modules/bootloader.md) 运行 `bash tools/bootimg/build_uboot.sh --board {fv01,fv04}` 构建开源 U-Boot `2026.10` 镜像，先通过 `fastboot boot` 从内存验证 `/boot/extlinux/extlinux.conf` 启动流程，再按单板指南做持久化部署。
+- **双内核支持包与根文件系统**：按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应脚本，可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），或分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统后通过 [`tools/release/assemble_9008_package.py`](tools/release/assemble_9008_package.py) 离线组装 9008 刷机包。
 
 ---
 

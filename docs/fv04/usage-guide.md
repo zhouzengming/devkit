@@ -27,9 +27,12 @@ PBL (Boot ROM)
 
 ---
 
-## 2. 前置准备：备份原厂分区与提取板载固件
+## 2. 前置准备：备份原厂数据、底层分区与提取板载固件
 
-首次连接运行原厂 Ubuntu 或原厂 Qualcomm Linux（`LE`）系统的 FV04 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
+> [!WARNING]
+> **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。
+
+首次连接运行原厂 Ubuntu（含同源犀牛派 X1 官方 Ubuntu）或原厂 Qualcomm Linux（`LE`）系统的 FV04 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
 
 ```powershell
 # 1. 流式只读备份全量底层引导分区与全盘 GPT（自动执行前后二次读取 SHA-256 校验）
@@ -99,7 +102,10 @@ PBL (Boot ROM)
   # 先做离线包完整性与工具检查（不触碰硬件）
   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --dry-run
 
-  # 已进入冷态 9008 模式后，自动校验 LUN4 容量并全量刷入 LUN 0..5
+  # 系统 ADB 在线时：自动提权切入 9008、校验 LUN4 容量并全量刷入 LUN 0..5
+  .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --auto-edl
+
+  # 已手工进入冷态 9008 模式后：直接校验 LUN4 容量并全量刷入 LUN 0..5
   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir>
 
   # 保留底层双槽固件，仅快速重置 LUN 0 Ubuntu 根分区
