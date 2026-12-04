@@ -12,7 +12,7 @@
 | **处理器 (SoC)** | Qualcomm `QCS6490` (`sc7280` / `kodiak`) | Qualcomm `QCS8550` (`sm8550` / `kalama`) |
 | **CPU / 内存** | `4×A55 + 4×A78`（8 GiB LPDDR4X/5） | `3×A510 + 2×A715 + 2×A710 + 1×X3`（16 GiB LPDDR5X） |
 | **GPU / VPU / NPU** | Adreno 643 / `qcom-venus` / Hexagon HTP `v68` | Adreno 740 / `qcom-iris` / Hexagon HTP `v73` |
-| **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.3） |
+| **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.4） |
 | **载板公共外设** | `PCIe1` 扩展 M.2 NVMe、Renesas USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、全功能 Type-C、`WCD938x` 音频及 40-Pin 排针 | 同左 |
 | **目标引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS |
 
@@ -44,7 +44,7 @@
 
 ### 第 1 步：一键初始化工作区环境并检出子仓源码
 
-首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）与开源 U-Boot（`uefi/u-boot/src`）；若开发板已通过 USB ADB 或 SSH 在线，附加 `--prepare-board` 可在板端 `/var/tmp/devkit-buildroot` 建立与板载主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱（优先自动加载本地 `release/shared/` 或 GitHub Releases 预构建沙箱压缩包，免去板端 `apt` 下载安装）：
+首次克隆本仓库后，可直接运行 [`tools/setup_env.py`](tools/setup_env.py) 自动创建 `.venv`、安装依赖、配置 Windows NTFS 大小写敏感目录并检出主线 Linux 内核（`kernel/linux`）、开源 U-Boot（`uefi/u-boot/src`）及用户态公开源码；当开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，附加 `--prepare-board` 可在板端建立与主系统完全隔离且持久复用的 Ubuntu 26.04 编译沙箱（默认位于 `/var/tmp/devkit-buildroot`，`LE` 等 `/var/tmp` 为 `tmpfs` 的系统自动切换至 `/overlay/devkit-buildroot`；优先自动加载本地 `release/shared/` 或 GitHub Releases 预构建沙箱压缩包，免去板端 `apt` 下载安装；注：原厂 Android 系统不支持直接在线构建起步，可直接通过 9008 刷入成品刷机包）：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
@@ -112,7 +112,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ### 第 5 步：安装板级支持包或一键构建完整 9008 刷机包
 
-按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度在线开发板 `/var/tmp/devkit-buildroot` 隔离沙箱完成「实机分区只读备份与固件提取 → 内核、U-Boot 与定制用户态 `.deb` 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 自动拉取 GitHub Releases 签名 9008 编程器并组装校验 6-LUN 刷机包」全流程（无需准备原厂 9008 ROM 包；默认开启阶段断点续跑与持久化包/源码缓存，中断后原命令重跑即可续传）：
+按 [根文件系统指南](docs/modules/rootfs.md) 与 [宿主机与板端工具](docs/modules/tools.md) 调用对应工具：可在原厂系统上安装双内核兼容支持包（`sh tools/rootfs/install_mainline_support.sh --board fv04 --install`），分步运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board {fv01,fv04}` 构建 Ubuntu 26.04 LTS 根文件系统，或直接运行 [`tools/release/build_9008_bundle.py`](tools/release/build_9008_bundle.py) 调度在线开发板持久化隔离沙箱（`/var/tmp/devkit-buildroot` 或 `/overlay/devkit-buildroot`）完成「实机分区只读备份与固件提取 → 内核、U-Boot 与定制用户态 `.deb` 隔离编译 → Ubuntu 26.04 根分区构建脱敏 → 自动拉取 GitHub Releases 签名 9008 编程器并组装校验 6-LUN 刷机包」全流程（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启阶段断点续跑与持久化包/源码缓存，中断后原命令重跑即可续传）：
 
 ```powershell
 # 宿主机需走代理拉取海外资源时可附加 --proxy <[协议://][地址:]端口>（如 --proxy 7890 或 --proxy 192.168.1.10:7890；板端保持境内直连/离线不变）

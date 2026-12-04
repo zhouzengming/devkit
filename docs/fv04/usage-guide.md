@@ -63,7 +63,7 @@ PBL (Boot ROM)
    ```powershell
    .\.venv\Scripts\python.exe tools\bootimg\pack_android_boot_v2.py `
      --board fv04 `
-     --gzip `
+     --gzip-kernel `
      --kernel kernel/linux/out/fv04/arch/arm64/boot/Image `
      --dtb kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
      --output scratch/fv04/images/boot-fv04-abl.img

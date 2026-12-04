@@ -25,9 +25,14 @@ firmware/
 
 在仓库根目录使用 [`../tools/firmware/stage_board_firmware.py`](../tools/firmware/stage_board_firmware.py) 提取生成 `firmware/staging/<board>/`：
 
-### 方式一：从在线的原厂开发板流式只读提取（`--host`）
+### 方式一：从在线的原厂开发板流式只读提取（`--adb` / `--host`）
 
 ```powershell
+# 通过单根 USB Type-C 数据线 (ADB) 直接免密提取（宿主机需走代理拉取上游 linux-firmware 时可加 --proxy 7890）
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --adb
+.\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
+
+# 或通过 SSH 流式提取
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv01 --host <fv01-ip> --user <ssh-user>
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --host <fv04-ip> --user <ssh-user>
 ```

@@ -89,7 +89,7 @@ python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board f
 
 ### 4.1 编译公开 FastRPC 库与守护进程
 
-在 Ubuntu 26.04 构建流中，`provision_ubuntu2604_chroot.sh` 会自动检出上游 [`qualcomm/fastrpc`](https://github.com/qualcomm/fastrpc)（固定提交 `a56e9d4`；也可预先克隆至本地忽略目录 `rootfs/common/userspace-src/fastrpc-public/` 离线复用），并在 `chroot` 内应用 [`../../rootfs/common/userspace-src/fastrpc-public-local.patch`](../../rootfs/common/userspace-src/fastrpc-public-local.patch)（含监听器安全退出同步与测试过滤修复），编译安装 `libcdsprpc.so`、`adsprpcd` 与 `cdsprpcd` 至 `/usr/local`。
+在 Ubuntu 26.04 构建流中，`setup_env.py` 与 `build_9008_bundle.py` 会在宿主机侧预先拉取上游 [`qualcomm/fastrpc`](https://github.com/qualcomm/fastrpc)（固定提交 `a56e9d4`）至本地忽略目录 `rootfs/common/userspace-src/fastrpc-public/` 并随构建流下发至板端（板端无需直连 GitHub；离线分步运行 `provision_ubuntu2604_chroot.sh` 时也会直接复用该目录），随后在 `chroot` 内应用 [`../../rootfs/common/userspace-src/fastrpc-public-local.patch`](../../rootfs/common/userspace-src/fastrpc-public-local.patch)（含监听器安全退出同步与测试过滤修复），编译安装 `libcdsprpc.so`、`adsprpcd` 与 `cdsprpcd` 至 `/usr/local`。
 
 ### 4.2 编译双板自适应 `ungoogled-chromium` 硬件解码包
 
@@ -106,7 +106,7 @@ sudo apt-get update && sudo apt-get build-dep -y .
 DEB_BUILD_OPTIONS="parallel=6 nocheck terse" dpkg-buildpackage -B -uc -us
 ```
 
-在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.1.0-1`）。运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 时，若本地 `release/<board>/packages/` 下缺失 `qcom-va-driver`（FV04）或打入 [`../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch`](../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch) 的定制版 `resources` 软件包，脚本会自动在板端临时 `overlayfs` 层中从源码现编并归档至 `release/<board>/packages/`（默认不现编耗时的 `ungoogled-chromium`，可加 `--install-google-chrome` 直接安装官方 Google Chrome 启用硬解）；也可在 Ubuntu 26.04 ARM64 板端手动编译打包：
+在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.2.0-1`）。运行 `setup_env.py` 或 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 时，宿主机侧会自动预先拉取 `qcom-va-driver` 源码至 `scratch/shared/qcom-va-driver/`；若本地 `release/<board>/packages/` 下缺失 `qcom-va-driver`（FV04）或打入 [`../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch`](../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch) 的定制版 `resources` 软件包，脚本会自动将该源码推送上板并在临时 `overlayfs` 层中现编归档至 `release/<board>/packages/`（板端无需访问 GitHub；默认不现编耗时的 `ungoogled-chromium`，可加 `--install-google-chrome` 直接安装官方 Google Chrome 启用硬解）；也可在 Ubuntu 26.04 ARM64 板端手动编译打包：
 
 ```bash
 git clone https://github.com/radxa-pkg/qcom-va-driver.git

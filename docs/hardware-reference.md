@@ -50,7 +50,7 @@
 | 控制器基址 | QUP 引擎 | TLMM 引脚 | 板级用途 |
 | :--- | :--- | :--- | :--- |
 | `0x00a9c000` | `qupv3_1` SE7 | `gpio26` (TX), `gpio27` (RX) | 板载主调试串口 `ttyMSM0`（`115200 8N1`） |
-| `0x00898000` | `qupv3_2` SE6 | `gpio76` (CTS), `gpio77` (RTS), `gpio78` (TX), `gpio79` (RX) | WCN7850 蓝牙 5.3 HCI 高速串口（`hci0`） |
+| `0x00898000` | `qupv3_2` SE6 | `gpio76` (CTS), `gpio77` (RTS), `gpio78` (TX), `gpio79` (RX) | WCN7850 蓝牙 5.4 HCI 高速串口（`hci0`） |
 | `0x00880000` | `qupv3_2` SE0 | `gpio56` (CTS), `gpio57` (RTS), `gpio58` (TX), `gpio59` (RX) | 40-Pin 排针 4 线扩展串口 |
 | `0x00884000` | `qupv3_2` SE1 | `gpio62` (TX), `gpio63` (RX) | 40-Pin 排针 2 线扩展串口 |
 | `0x00888000` | `qupv3_2` SE2 | `gpio64` (MISO), `gpio65` (MOSI), `gpio66` (CLK), `gpio67` (CS) | 40-Pin 排针用户态 SPI (`spidev0.0`) |
@@ -77,8 +77,8 @@
 
 使用官方固件包提取底层固件或救砖恢复时，请注意区分三种包型的分区与启动头差异：
 
-| 固件包类型 | 软件基线 | 启动镜像格式 | `LUN 0` 根存储布局与特点 |
+| 固件包类型 | 软件基线 | 启动镜像格式 | `LUN 0` 根存储布局与起步支持说明 |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu 原厂包** (`A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`，本仓库采用的主线开发与固件提取原厂基线 |
-| **Linux LE 包** (`A8550BF1_LE_*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | Yocto 系统，底层 17 项固件与 Ubuntu 包同源，但根分区拆分为只读小容量 `system_a/b`（约 `3.45 GiB`）且 `abl` 强制验签，不支持免签加载自定义 `boot.img` 或直接承载 Ubuntu 桌面系统 |
-| **Android LA 包** (`T04_LA.*`) | `QCM8550.LA.1.0` | Android GKI `v4 + init_boot + vendor_boot` | Android 动态分区 `super` + `userdata`，分区表与 Linux/Ubuntu 包不通用 |
+| **Ubuntu 原厂包** (`A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`；支持在线分区备份、固件提取、`/var/tmp/devkit-buildroot` 一键构建与免短接 9008 刷机 |
+| **Linux LE 包** (`A8550BF1_LE_*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | Yocto（`qti-distro-rb-perf`）系统，底层签名固件与 Ubuntu 包同源，根分区拆分为小容量 `system_a/b`（约 `3.45 GiB`）+ 大容量 `userdata`（`/overlay`）且原厂 `abl` 强制验签；支持在线分区备份、固件提取、一键构建（自动切换 `/overlay/devkit-buildroot`）与免短接 9008 刷入开源引导 Ubuntu 26.04 |
+| **Android LA 包** (`T04_LA.*`) | `QCM8550.LA.1.0` | Android GKI `v4 + init_boot + vendor_boot` | Android 动态分区 `super` + `userdata`（`LUN 1..5` 底层几何与 Ubuntu/LE 一致，但受 Android SELinux 域切换限制不支持在线 `chroot` 构建起步；可直接进入 9008 刷入成品 9008 包） |
