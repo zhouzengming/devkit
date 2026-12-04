@@ -479,90 +479,57 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
 
         deadline = time.monotonic() + timeout_s + 60.0
         proc: subprocess.Popen[bytes] | None = None
-        fwd_local_port: str | None = None
-        sock: socket.socket | None = None
+        remote_py_file = ""
+        remote_err_file = ""
 
         try:
+            sender_py = f"import hashlib, os, struct, sys\n{stream_body}\nsend_sparse(sys.stdout.buffer, {remote_path!r})\n"
             if self.host:
-                sender_py = f"import hashlib, os, struct, sys\n{stream_body}\nsend_sparse(sys.stdout.buffer, {remote_path!r})\n"
                 remote_cmd = f"timeout {timeout_s}s python3 -c {shlex.quote(sender_py)}"
                 proc = subprocess.Popen([*self._base_cmd(exec_out=True), remote_cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                assert proc.stdout is not None
-
-                def read_exact(n: int) -> bytes:
-                    buf = bytearray()
-                    while len(buf) < n:
-                        if time.monotonic() > deadline:
-                            raise TimeoutError(f"Timed out pulling sparse image {remote_path}")
-                        assert proc is not None and proc.stdout is not None
-                        chunk = proc.stdout.read(n - len(buf))
-                        if not chunk:
-                            err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-                            raise RuntimeError(f"Unexpected EOF in SSH sparse stream ({len(buf)}/{n}): {err}")
-                        buf.extend(chunk)
-                    return bytes(buf)
-
             else:
                 serial = self.resolve_adb()
-                remote_port = 47991
-                server_py = (
-                    f"import hashlib, os, socket, struct\n{stream_body}\n"
-                    "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
-                    "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
-                    f"srv.bind(('127.0.0.1', {remote_port}))\n"
-                    "srv.listen(1)\n"
-                    "srv.settimeout(30.0)\n"
-                    "conn, _ = srv.accept()\n"
-                    "srv.close()\n"
-                    "with conn, conn.makefile('wb', buffering=4194304) as wf:\n"
-                    f"    send_sparse(wf, {remote_path!r})\n"
-                )
                 remote_py_file = f"/tmp/.dk_sparse_srv_{os.getpid()}.py"
+                remote_err_file = f"/tmp/.dk_sparse_err_{os.getpid()}.log"
                 with tempfile.TemporaryDirectory(prefix="dk-adb-sp-") as tdir:
                     lpy = Path(tdir) / "srv.py"
-                    lpy.write_bytes(server_py.encode("utf-8"))
+                    lpy.write_bytes(sender_py.encode("utf-8"))
                     subprocess.run(["adb", "-s", serial, "push", str(lpy), remote_py_file], capture_output=True, timeout=20, check=True)
-
                 proc = subprocess.Popen(
-                    ["adb", "-s", serial, "shell", f"timeout {timeout_s}s python3 {remote_py_file}; rm -f {remote_py_file}"],
+                    [
+                        "adb",
+                        "-s",
+                        serial,
+                        "exec-out",
+                        f"rm -f {remote_err_file}; timeout {timeout_s}s python3 -u {remote_py_file} 2>{remote_err_file}; rc=$?; rm -f {remote_py_file}; exit $rc",
+                    ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                r_fwd = subprocess.run(
-                    ["adb", "-s", serial, "forward", "tcp:0", f"tcp:{remote_port}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=True,
-                )
-                fwd_local_port = r_fwd.stdout.strip()
-                # Connect once the remote Python listener binds 127.0.0.1:47991
-                for attempt in range(25):
-                    try:
-                        cand = socket.create_connection(("127.0.0.1", int(fwd_local_port)), timeout=30.0)
-                        probe = cand.recv(8, socket.MSG_PEEK)
-                        if probe:
-                            sock = cand
-                            break
-                        cand.close()
-                    except OSError:
-                        pass
-                    time.sleep(0.2)
-                if sock is None:
-                    raise RuntimeError(f"Failed connecting ADB TCP forward 127.0.0.1:{fwd_local_port} -> {remote_port}")
-                sock.settimeout(60.0)
 
-                def read_exact(n: int) -> bytes:
-                    buf = bytearray()
-                    while len(buf) < n:
-                        if time.monotonic() > deadline:
-                            raise TimeoutError(f"Timed out pulling sparse image {remote_path}")
-                        assert sock is not None
-                        chunk = sock.recv(min(4 * 1024 * 1024, n - len(buf)))
-                        if not chunk:
-                            raise RuntimeError(f"Unexpected EOF in ADB TCP sparse stream ({len(buf)}/{n})")
-                        buf.extend(chunk)
-                    return bytes(buf)
+            assert proc.stdout is not None
+
+            def read_exact(n: int) -> bytes:
+                buf = bytearray()
+                while len(buf) < n:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"Timed out pulling sparse image {remote_path}")
+                    assert proc is not None and proc.stdout is not None
+                    chunk = proc.stdout.read(min(4 * 1024 * 1024, n - len(buf)))
+                    if not chunk:
+                        err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                        if remote_err_file and not self.host:
+                            r_cat = subprocess.run(
+                                ["adb", "-s", self.resolve_adb(), "shell", f"cat {remote_err_file} 2>/dev/null || true"],
+                                capture_output=True,
+                                text=True,
+                                timeout=10,
+                                check=False,
+                            )
+                            err = f"{err}\n{r_cat.stdout}".strip()
+                        raise RuntimeError(f"Unexpected EOF in sparse stream ({len(buf)}/{n}): {err}")
+                    buf.extend(chunk)
+                return bytes(buf)
 
             transferred = 0
             extents = 0
@@ -589,9 +556,6 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                         transferred += len(chunk)
                 expected_digest = read_exact(32)
 
-            if sock is not None:
-                sock.close()
-                sock = None
             if proc is not None:
                 rc = proc.wait(timeout=30)
                 if rc != 0:
@@ -602,17 +566,15 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
             tmp_local.unlink(missing_ok=True)
             raise
         finally:
-            if sock is not None:
-                sock.close()
-            if fwd_local_port and not self.host:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            if (remote_py_file or remote_err_file) and not self.host:
                 subprocess.run(
-                    ["adb", "-s", self.resolve_adb(), "forward", "--remove", f"tcp:{fwd_local_port}"],
+                    ["adb", "-s", self.resolve_adb(), "shell", f"rm -f {remote_py_file} {remote_err_file}"],
                     capture_output=True,
                     timeout=10,
                     check=False,
                 )
-            if proc is not None and proc.poll() is None:
-                proc.kill()
 
         if hasher.digest() != expected_digest:
             tmp_local.unlink(missing_ok=True)

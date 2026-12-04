@@ -13,6 +13,7 @@ target block device.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import io
@@ -39,8 +40,11 @@ from setup_env import ensure_adb_root  # noqa: E402
 
 DEFAULT_SKIP_PARTS = {
     "system",
+    "system_a",
+    "system_b",
     "userdata",
     "super",
+    "hibernation",
     "logdump",
     "mdcompress",
     "vm-data",
@@ -99,7 +103,7 @@ def sha256_file(path: Path) -> str:
 
 
 REMOTE_HELPER = r'''
-import glob, hashlib, json, os, socket, subprocess, sys, struct, zlib
+import base64, glob, hashlib, io, json, os, subprocess, sys, struct, zlib
 
 def get_fan_temp():
     cur = "unknown"
@@ -218,22 +222,9 @@ def handle_stream(inp, out):
             out.write(struct.pack(">I", len(post)) + post)
             out.flush()
 
-if len(sys.argv) >= 3 and sys.argv[1] == "--tcp":
-    port = int(sys.argv[2])
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", port))
-    srv.listen(1)
-    srv.settimeout(30.0)
-    sys.stdout.write(f"READY_PORT={port}\n")
-    sys.stdout.flush()
-    conn, _ = srv.accept()
-    srv.close()
-    try:
-        with conn.makefile("rb") as rfh, conn.makefile("wb") as wfh:
-            handle_stream(rfh, wfh)
-    finally:
-        conn.close()
+if len(sys.argv) >= 3 and sys.argv[1] == "--req-b64":
+    req_bytes = base64.b64decode(sys.argv[2]) + b"\n"
+    handle_stream(io.BytesIO(req_bytes), sys.stdout.buffer)
 else:
     handle_stream(sys.stdin.buffer, sys.stdout.buffer)
 '''
@@ -264,15 +255,14 @@ def list_online_adb_serials() -> list[str]:
 
 
 class AdbBackupSession:
-    """8-bit-clean framed streaming session over `adb forward` TCP loopback."""
-
-    REMOTE_PORT = 47992
+    """8-bit-clean framed streaming session over `adb exec-out` (zero TCP port forwarding)."""
 
     def __init__(self, serial: str, sudo_pw: str) -> None:
         self.serial = serial
         self.sudo_pw = sudo_pw
         ensure_adb_root(self.serial)
         self.remote_py = f"/tmp/.dk_bkp_helper_{os.getpid()}.py"
+        self.remote_err = f"/tmp/.dk_bkp_err_{os.getpid()}.log"
         with tempfile.TemporaryDirectory(prefix="dk-bkp-") as tdir:
             lpy = Path(tdir) / "helper.py"
             lpy.write_bytes(REMOTE_HELPER.encode("utf-8"))
@@ -285,7 +275,7 @@ class AdbBackupSession:
 
     def close(self) -> None:
         subprocess.run(
-            ["adb", "-s", self.serial, "shell", f"rm -f {shlex.quote(self.remote_py)}"],
+            ["adb", "-s", self.serial, "shell", f"rm -f {shlex.quote(self.remote_py)} {shlex.quote(self.remote_err)}"],
             capture_output=True,
             timeout=15,
             check=False,
@@ -294,81 +284,57 @@ class AdbBackupSession:
     def call(self, payload_obj: dict[str, Any], *, timeout: int = 600):
         qpass = shlex.quote(self.sudo_pw)
         qpy = shlex.quote(self.remote_py)
+        qerr = shlex.quote(self.remote_err)
+        req_b64 = base64.b64encode(json.dumps(payload_obj).encode("utf-8")).decode("ascii")
+        run_py = f"nice -n 19 python3 -u {qpy} --req-b64 {req_b64}"
+        # Redirect stderr on the board to `self.remote_err` because `adbd` `exec:` merges FD 2 into FD 1
         exec_cmd = (
-            f"timeout {timeout}s sh -c "
+            f"rm -f {qerr}; timeout {timeout}s sh -c "
             + shlex.quote(
-                f"if [ \"$(id -u)\" = \"0\" ]; then nice -n 19 ionice -c 3 python3 -u {qpy} --tcp {self.REMOTE_PORT}; "
+                f"if [ \"$(id -u)\" = \"0\" ]; then exec {run_py}; "
                 f"else (sudo -n true 2>/dev/null || printf '%s\\n' {qpass} | sudo -S -p '' -v >/dev/null 2>&1); "
-                f"sudo -n nice -n 19 ionice -c 3 python3 -u {qpy} --tcp {self.REMOTE_PORT}; fi"
+                f"exec sudo -n {run_py}; fi"
             )
+            + f" 2>{qerr}"
         )
         proc = subprocess.Popen(
-            ["adb", "-s", self.serial, "shell", exec_cmd],
+            ["adb", "-s", self.serial, "exec-out", exec_cmd],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        assert proc.stdout is not None
-        deadline = time.monotonic() + 20.0
-        ready = False
-        while time.monotonic() < deadline:
-            ln = proc.stdout.readline().decode("utf-8", errors="replace")
-            if not ln and proc.poll() is not None:
-                break
-            if f"READY_PORT={self.REMOTE_PORT}" in ln:
-                ready = True
-                break
-        if not ready:
-            err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            proc.kill()
-            raise RuntimeError(f"Failed starting remote ADB backup helper on {self.serial}: {err}")
 
-        r_fwd = subprocess.run(
-            ["adb", "-s", self.serial, "forward", "tcp:0", f"tcp:{self.REMOTE_PORT}"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        )
-        local_port = int(r_fwd.stdout.strip().splitlines()[-1].strip())
-        sock = socket.create_connection(("127.0.0.1", local_port), timeout=30.0)
-        sock.settimeout(float(timeout))
-        sock.sendall((json.dumps(payload_obj) + "\n").encode("utf-8"))
-
-        class _ConnReader:
-            def __init__(self, s: socket.socket, p: subprocess.Popen[bytes], serial: str, lport: int) -> None:
-                self._s = s
-                self._rfh = s.makefile("rb")
+        class _ExecReader:
+            def __init__(self, p: subprocess.Popen[bytes], serial: str, r_err: str) -> None:
                 self._p = p
                 self._serial = serial
-                self._lport = lport
+                self._r_err = r_err
 
             def read(self, n: int = -1) -> bytes:
-                return self._rfh.read(n)
+                assert self._p.stdout is not None
+                return self._p.stdout.read(n)
 
             def read_err(self) -> str:
-                if self._p.stderr:
-                    return self._p.stderr.read().decode("utf-8", errors="replace")
-                return ""
+                host_err = self._p.stderr.read().decode("utf-8", errors="replace") if self._p.stderr else ""
+                r_cat = subprocess.run(
+                    ["adb", "-s", self._serial, "shell", f"cat {shlex.quote(self._r_err)} 2>/dev/null || true"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                return f"{host_err}\n{r_cat.stdout}".strip()
 
             def close(self) -> None:
                 try:
-                    self._rfh.close()
+                    if self._p.stdout:
+                        self._p.stdout.close()
                 finally:
                     try:
-                        self._s.close()
-                    finally:
-                        subprocess.run(
-                            ["adb", "-s", self._serial, "forward", "--remove", f"tcp:{self._lport}"],
-                            capture_output=True,
-                            timeout=10,
-                            check=False,
-                        )
-                        try:
-                            self._p.wait(timeout=15)
-                        except subprocess.TimeoutExpired:
-                            self._p.kill()
+                        self._p.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        self._p.kill()
 
-        return _ConnReader(sock, proc, self.serial, local_port), io.BytesIO(b"")
+        return _ExecReader(proc, self.serial, self.remote_err), io.BytesIO(b"")
 
 
 class SshBackupSession:
@@ -417,15 +383,22 @@ def run_backup(
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        stdout, stderr = session.call({"op": "inventory"}, timeout=60)
-        try:
-            raw_inv = stdout.read().decode("utf-8", errors="replace").strip()
-            err_inv = stderr.read().decode("utf-8", errors="replace").strip()
-            if not err_inv and hasattr(stdout, "read_err"):
-                err_inv = stdout.read_err().strip()
-        finally:
-            if hasattr(stdout, "close"):
-                stdout.close()
+        raw_inv = ""
+        err_inv = ""
+        for inv_attempt in range(1, 4):
+            stdout, stderr = session.call({"op": "inventory"}, timeout=60)
+            try:
+                raw_inv = stdout.read().decode("utf-8", errors="replace").strip()
+                err_inv = stderr.read().decode("utf-8", errors="replace").strip()
+            finally:
+                if hasattr(stdout, "close"):
+                    stdout.close()
+                if not err_inv and hasattr(stdout, "read_err"):
+                    err_inv = stdout.read_err().strip()
+            if raw_inv:
+                break
+            if inv_attempt < 3:
+                time.sleep(1.0)
         if not raw_inv:
             raise RuntimeError(f"inventory failed: {err_inv}")
         inv = json.loads(raw_inv.splitlines()[-1])
@@ -502,83 +475,94 @@ def run_backup(
         # Process in bounded batches so each stream stays well within timeout
         for start in range(0, len(stream_items), 12):
             batch = stream_items[start : start + 12]
-            stdout, stderr = session.call({"op": "stream_batch", "items": batch}, timeout=600)
-            try:
-                for _ in batch:
-                    mlen = struct.unpack(">I", read_exact(stdout, 4))[0]
-                    meta = json.loads(read_exact(stdout, mlen).decode("utf-8"))
-                    dst, info = dst_map[meta["id"]]
-                    if require_fan_off and str(meta["thermal"].get("fan_cur_state", "0")) not in ("0", "unknown"):
-                        raise RuntimeError(f"Fan activated ({meta['thermal']}) and --require-fan-off was set! Aborting.")
-                    decomp = zlib.decompressobj()
-                    h_local = hashlib.sha256()
-                    written = 0
-                    tmp_dst = dst.with_suffix(dst.suffix + ".part")
-                    with tmp_dst.open("wb") as f:
-                        while True:
-                            clen = struct.unpack(">I", read_exact(stdout, 4))[0]
-                            if clen == 0:
-                                tail = decomp.flush()
-                                if tail:
-                                    f.write(tail)
-                                    h_local.update(tail)
-                                    written += len(tail)
-                                break
-                            zdata = read_exact(stdout, clen)
-                            raw = decomp.decompress(zdata)
-                            if raw:
-                                f.write(raw)
-                                h_local.update(raw)
-                                written += len(raw)
-                    plen = struct.unpack(">I", read_exact(stdout, 4))[0]
-                    post = json.loads(read_exact(stdout, plen).decode("utf-8"))
-                    local_hex = h_local.hexdigest()
-                    tmp_dst.replace(dst)
-                    matched = meta["before"] == local_hex == post["after"]
-                    rel_file = dst.relative_to(out_dir).as_posix()
-                    print(
-                        f"  [{rel_file}] {written} B  {'VERIFIED' if matched else 'CHANGED'}  "
-                        f"temp={meta['thermal']['cpuss1_temp_mc']/1000:.1f}C fan={meta['thermal']['fan_cur_state']}",
-                        flush=True,
-                    )
-                    if info["kind"] == "partition":
-                        records_part.append(
-                            {
-                                "name": info["name"],
-                                "device": info["device"],
-                                "size": written,
-                                "file": rel_file,
-                                "sha256": local_hex,
-                                "remote_before": meta["before"],
-                                "remote_after": post["after"],
-                                "matched_before_after": matched,
-                            }
+            done_ids: set[str] = set()
+            for batch_attempt in range(1, 4):
+                pending = [it for it in batch if it["id"] not in done_ids]
+                if not pending:
+                    break
+                stdout, stderr = session.call({"op": "stream_batch", "items": pending}, timeout=600)
+                try:
+                    for _ in pending:
+                        mlen = struct.unpack(">I", read_exact(stdout, 4))[0]
+                        meta = json.loads(read_exact(stdout, mlen).decode("utf-8"))
+                        dst, info = dst_map[meta["id"]]
+                        if require_fan_off and str(meta["thermal"].get("fan_cur_state", "0")) not in ("0", "unknown"):
+                            raise RuntimeError(f"Fan activated ({meta['thermal']}) and --require-fan-off was set! Aborting.")
+                        decomp = zlib.decompressobj()
+                        h_local = hashlib.sha256()
+                        written = 0
+                        tmp_dst = dst.with_suffix(dst.suffix + ".part")
+                        with tmp_dst.open("wb") as f:
+                            while True:
+                                clen = struct.unpack(">I", read_exact(stdout, 4))[0]
+                                if clen == 0:
+                                    tail = decomp.flush()
+                                    if tail:
+                                        f.write(tail)
+                                        h_local.update(tail)
+                                        written += len(tail)
+                                    break
+                                zdata = read_exact(stdout, clen)
+                                raw = decomp.decompress(zdata)
+                                if raw:
+                                    f.write(raw)
+                                    h_local.update(raw)
+                                    written += len(raw)
+                        plen = struct.unpack(">I", read_exact(stdout, 4))[0]
+                        post = json.loads(read_exact(stdout, plen).decode("utf-8"))
+                        local_hex = h_local.hexdigest()
+                        tmp_dst.replace(dst)
+                        done_ids.add(meta["id"])
+                        matched = meta["before"] == local_hex == post["after"]
+                        rel_file = dst.relative_to(out_dir).as_posix()
+                        print(
+                            f"  [{rel_file}] {written} B  {'VERIFIED' if matched else 'CHANGED'}  "
+                            f"temp={meta['thermal']['cpuss1_temp_mc']/1000:.1f}C fan={meta['thermal']['fan_cur_state']}",
+                            flush=True,
                         )
-                    elif info["kind"] == "gpt":
-                        records_gpt.append(
-                            {
-                                "file": rel_file,
-                                "disk": info["disk"],
-                                "disk_size": info["disk_size"],
-                                "offset": info["offset"],
-                                "bytes": written,
-                                "sha256": local_hex,
-                                "verified": matched,
-                            }
-                        )
-                    else:
-                        records_fb.append(
-                            {
-                                "file": rel_file,
-                                "source": info["path"],
-                                "bytes": written,
-                                "sha256": local_hex,
-                                "verified": matched,
-                            }
-                        )
-            finally:
-                if hasattr(stdout, "close"):
-                    stdout.close()
+                        if info["kind"] == "partition":
+                            records_part.append(
+                                {
+                                    "name": info["name"],
+                                    "device": info["device"],
+                                    "size": written,
+                                    "file": rel_file,
+                                    "sha256": local_hex,
+                                    "remote_before": meta["before"],
+                                    "remote_after": post["after"],
+                                    "matched_before_after": matched,
+                                }
+                            )
+                        elif info["kind"] == "gpt":
+                            records_gpt.append(
+                                {
+                                    "file": rel_file,
+                                    "disk": info["disk"],
+                                    "disk_size": info["disk_size"],
+                                    "offset": info["offset"],
+                                    "bytes": written,
+                                    "sha256": local_hex,
+                                    "verified": matched,
+                                }
+                            )
+                        else:
+                            records_fb.append(
+                                {
+                                    "file": rel_file,
+                                    "source": info["path"],
+                                    "bytes": written,
+                                    "sha256": local_hex,
+                                    "verified": matched,
+                                }
+                            )
+                    break
+                except (EOFError, OSError):
+                    if batch_attempt >= 3:
+                        raise
+                    time.sleep(1.0)
+                finally:
+                    if hasattr(stdout, "close"):
+                        stdout.close()
 
         existing_part_names = {r["name"] for r in records_part}
         for name, pinfo in selected_parts:

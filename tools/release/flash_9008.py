@@ -259,12 +259,18 @@ def try_reboot_edl(adb_serial: str = "", fastboot_serial: str = "") -> bool:
     if adb_prefix:
         print("                Rebooting ADB target into 9008 EDL (`adb reboot edl`)...", flush=True)
         try:
+            r_uid = subprocess.run([*adb_prefix, "shell", "id -u"], capture_output=True, text=True, timeout=5)
+            if r_uid.returncode == 0 and r_uid.stdout.strip() != "0":
+                subprocess.run([*adb_prefix, "root"], capture_output=True, timeout=6)
+                for _ in range(12):
+                    time.sleep(0.5)
+                    re_prefix = resolve_single_target("adb", ["devices"], adb_serial, "--adb-serial")
+                    if re_prefix:
+                        adb_prefix = re_prefix
+                        break
             r_edl = subprocess.run([*adb_prefix, "reboot", "edl"], capture_output=True, text=True, timeout=8)
-            if r_edl.returncode == 0:
-                return True
-            subprocess.run([*adb_prefix, "root"], capture_output=True, timeout=6)
-            r_edl2 = subprocess.run([*adb_prefix, "reboot", "edl"], capture_output=True, text=True, timeout=8)
-            if r_edl2.returncode == 0:
+            edl_msg = f"{r_edl.stdout or ''}\n{r_edl.stderr or ''}".lower()
+            if r_edl.returncode == 0 and "failed" not in edl_msg and "not permitted" not in edl_msg:
                 return True
             subprocess.run(
                 [
