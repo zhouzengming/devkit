@@ -185,7 +185,7 @@ chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     i2c-tools gpiod lm-sensors util-linux psmisc file lsof htop vim git python3 \
     device-tree-compiler \
     build-essential autoconf automake libtool pkg-config libyaml-dev libbsd-dev \
-    ubuntu-desktop-minimal gdm3 gnome-shell fonts-noto-cjk \
+    ubuntu-desktop-minimal gdm3 gnome-shell gnome-remote-desktop fonts-noto-cjk \
     mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri \
     mesa-opencl-icd clinfo opencl-headers ocl-icd-opencl-dev \
     glslang-tools spirv-tools vulkan-validationlayers libgbm-dev libdrm-dev \
@@ -506,8 +506,13 @@ install -m 0644 "${OVERLAY_DIR}/polkit/40-qcom-fv-remote-desktop.rules" \
 install -d "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d"
 install -m 0644 "${OVERLAY_DIR}/systemd/udisks2.service.d/10-qcom-fv-path.conf" \
     "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d/10-qcom-fv-path.conf"
+install -d "${TARGET_ROOT}/etc/systemd/system/user@.service.d"
+install -m 0644 "${OVERLAY_DIR}/systemd/user@.service.d/10-qcom-fv-reap-gdm.conf" \
+    "${TARGET_ROOT}/etc/systemd/system/user@.service.d/10-qcom-fv-reap-gdm.conf"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-display-ondemand.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-display-ondemand.sh"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-grd-setup.sh" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-grd-setup.sh"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-status-led.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-status-led.sh"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-chrome-flags-sync" \
@@ -521,9 +526,11 @@ install -m 0755 "${OVERLAY_DIR}/scripts/reboot_to_bootloader_clean" \
 install -m 0755 "${OVERLAY_DIR}/scripts/fan-control" \
     "${TARGET_ROOT}/usr/local/sbin/fan-control"
 ln -snf fan-control "${TARGET_ROOT}/usr/local/sbin/fanctl"
-for shared_unit in qcom-fv-display-ondemand.service qcom-fv-status-led.service \
-                   qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
-                   qcom-fv-usb-ncm-dhcp.service fan-control.service; do
+for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
+                   qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
+                   qcom-fv-status-led.service qcom-fv-usb-gadget-setup.service \
+                   qcom-fv-usb-gadget-watch.service qcom-fv-usb-ncm-dhcp.service \
+                   fan-control.service; do
     install -m 0644 "${OVERLAY_DIR}/systemd/${shared_unit}" \
         "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
 done
@@ -542,6 +549,8 @@ for grd_dropin_dir in \
     install -m 0644 "${OVERLAY_DIR}/systemd/gnome-remote-desktop-rdpgfx.conf" \
         "${grd_dropin_dir}/10-qcom-fv-rdpgfx.conf"
 done
+install -m 0644 "${OVERLAY_DIR}/systemd/gnome-remote-desktop-system.conf" \
+    "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d/10-qcom-fv-system.conf"
 
 sed -i \
   -e 's/^# "\\eOH": beginning-of-line/"\\eOH": beginning-of-line/' \
@@ -676,10 +685,9 @@ else
 
     install -m 0755 "${BOARD_DIR}/scripts/fv04-bt-ready.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-bt-ready.sh"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-wifi-regdom" "${TARGET_ROOT}/usr/local/sbin/fv04-wifi-regdom"
-    install -m 0755 "${BOARD_DIR}/scripts/fv04-grd-setup.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-grd-setup.sh"
 
     for unit in fv04-network-loader.service fv04-wifi-regdom.service fv04-bt-ready.service \
-                fv04-firstboot-ssh.service fv04-firstboot-grd.service adsprpcd.service cdsprpcd.service; do
+                fv04-firstboot-ssh.service adsprpcd.service cdsprpcd.service; do
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
     done
 
@@ -787,10 +795,10 @@ fi
 echo "ENABLED=0" > "${TARGET_ROOT}/etc/default/motd-news"
 
 echo "[8/8] Enabling systemd services & on-demand desktop target (multi-user.target)..."
-mkdir -p "${TARGET_ROOT}/var/lib/systemd/timesync" "${TARGET_ROOT}/var/lib/dbus"
+mkdir -p "${TARGET_ROOT}/var/lib/systemd/timesync" "${TARGET_ROOT}/var/lib/dbus" "${TARGET_ROOT}/var/lib/fan-control"
 touch "${TARGET_ROOT}/var/lib/systemd/timesync/clock"
 chroot "${TARGET_ROOT}" chown -R systemd-timesync:systemd-timesync /var/lib/systemd/timesync 2>/dev/null || true
-echo "auto" > "${TARGET_ROOT}/var/lib/${BOARD}-fan/mode"
+echo "auto" > "${TARGET_ROOT}/var/lib/fan-control/state"
 
 if [[ "${BOARD}" == "fv01" ]]; then
     if ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
@@ -815,8 +823,6 @@ else
     BOARD_ENABLED_UNITS=(
         fv04-wifi-regdom.service
         fv04-firstboot-ssh.service
-        fv04-firstboot-grd.service
-        gnome-remote-desktop.service
         serial-getty@ttyGS0.service
     )
 fi
@@ -832,6 +838,8 @@ chroot "${TARGET_ROOT}" systemctl enable \
     "${BOARD}-network-loader.service" \
     qcom-fv-status-led.service \
     qcom-fv-display-ondemand.service \
+    qcom-fv-firstboot-grd.service \
+    qcom-fv-rdp-proxy.socket \
     qcom-fv-usb-gadget-setup.service \
     adbd.service \
     qcom-fv-usb-gadget-watch.service \
@@ -843,6 +851,8 @@ chroot "${TARGET_ROOT}" systemctl enable \
 
 chroot "${TARGET_ROOT}" systemctl enable ssh.socket 2>/dev/null || chroot "${TARGET_ROOT}" systemctl enable ssh.service || true
 chroot "${TARGET_ROOT}" systemctl disable \
+    gdm.service \
+    gnome-remote-desktop.service \
     ModemManager.service \
     nvmf-autoconnect.service \
     pd-mapper.service \

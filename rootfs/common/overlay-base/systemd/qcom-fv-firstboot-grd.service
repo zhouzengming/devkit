@@ -1,0 +1,14 @@
+[Unit]
+Description=First-Boot GNOME Remote Desktop TLS Certificate & Port Provisioning
+ConditionKernelVersion=!5.15.*
+ConditionPathExists=/usr/libexec/gnome-remote-desktop-daemon
+Before=gnome-remote-desktop.service qcom-fv-rdp-proxy.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/qcom-fv-grd-setup.sh
+
+[Install]
+WantedBy=multi-user.target
