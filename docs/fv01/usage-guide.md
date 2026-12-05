@@ -168,7 +168,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
      - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
      - **经千兆网口或 Wi-Fi 访问**：面板网口 `8`（WAN）对应 `swp1`，`9..11`（LAN）对应 `swp2..swp4`，无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
   2. **RDP 远程图形桌面（端口 `3389`）**：
-     - FV01 无物理显示器连接时默认停用 `gdm` 以节省内存；如需无头远程桌面，执行一次 `sudo grdctl --system rdp enable && sudo grdctl --system rdp set-credentials ubuntu password && sudo systemctl enable --now gdm.service gnome-remote-desktop.service`，随后即可通过 Windows `mstsc.exe`、macOS `Windows App` 或 Linux `Remmina` 连接 **`172.16.42.1:3389`**（USB 虚拟网卡直连）或 **`<局域网IP>:3389`**。
+     - 系统通过 `qcom-fv-rdp-proxy.socket` 默认监听 `:3389`（未接物理显示器且无 RDP 连接时不启动 `gdm` 以节省内存，客户端连入 `:3389` 时自动唤醒桌面并透明转发至内部 `127.0.0.1:3390`），支持使用 Windows `mstsc.exe`、macOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 直接连接 **`172.16.42.1:3389`**（USB 虚拟网卡直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
   3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
      - Type-C 线接入电脑后免驱枚举出标准串口（Windows 设备管理器显示为 `USB 串行设备 (COMx)`，Linux 主机显示为 `/dev/ttyACM0`，对应板端 `/dev/ttyGS0`），按 `115200 8N1` 打开即可使用 `ubuntu` / `password` 登录终端（在 Linux 启动后生效；观察 U-Boot 菜单与早期内核日志请使用硬件串口 `ttyMSM0`）。
   4. **USB ADB（免密交互终端与文件传输）**：
@@ -227,7 +227,7 @@ sudo gpioset -c /dev/gpiochip0 <gpio编号>=1
 
 ### 6.3 散热风扇温控曲线编辑、物理双键与状态指示灯控制
 
-- **系统内编辑温控曲线与物理双键切换**：风扇策略与 FV04 统一由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv01/fan/fan-control.conf`](../../rootfs/board-packages/fv01/fan/fan-control.conf)）配置，设备树 `cpu1-thermal` 参数仅作为早期启动与服务退出时的内核级兜底。可直接编辑 `/etc/fan-control.conf` 修改控制方式（`control = userspace|kernel`）、任意多点温度—占空比曲线（`curve`，默认 `35:35%, 50:50%, 70:75%, 80:100%`，低于首点减 `stop_hysteresis_c` 自动切断 `GPIO82` 5V 供电停转）、调速模式（`step` 阶梯分档或 `linear` 线性无级插值）、降温与停转回差（默认 `2.0 °C` / `5.0 °C`）、PWM 频率（`pwm_freq_hz`，默认 `25000` Hz，范围 `100..100000`）及多热源最高温联动（`sensors`，默认 `cpu1-thermal`，支持扩展为 `cpu*-thermal, gpuss-*-thermal, nspss-*-thermal, nvme`），修改后热重载立即生效；同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`）可在「关闭风扇并切断 5V 供电（`off`）」与「恢复自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/qcom-fv/fan-mode`：
+- **系统内编辑温控曲线与物理双键切换**：风扇策略与 FV04 统一由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv01/fan/fan-control.conf`](../../rootfs/board-packages/fv01/fan/fan-control.conf)）配置，设备树 `cpu1-thermal` 参数仅作为早期启动与服务退出时的内核级兜底。可直接编辑 `/etc/fan-control.conf` 修改控制方式（`control = userspace|kernel`）、任意多点温度—占空比曲线（`curve`，默认 `35:35%, 50:50%, 70:75%, 80:100%`，低于首点减 `stop_hysteresis_c` 自动切断 `GPIO82` 5V 供电停转）、调速模式（`step` 阶梯分档或 `linear` 线性无级插值）、降温与停转回差（默认 `2.0 °C` / `5.0 °C`）、PWM 频率（`pwm_freq_hz`，默认 `25000` Hz，范围 `100..100000`）及多热源最高温联动（`sensors`，默认 `cpu1-thermal`，支持扩展为 `cpu*-thermal, gpuss-*-thermal, nspss-*-thermal, nvme`），修改后热重载立即生效；同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`）可在「关闭风扇并切断 5V 供电（`off`）」与「恢复自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
   sudo fanctl status        # 查看当前风扇驱动、曲线、峰值温度、占空比与 PWM 频率
   fanctl check-config       # 校验 /etc/fan-control.conf 语法与数值范围
@@ -252,7 +252,7 @@ sudo fv01-eud trace-stm on              # 开启 CoreSight STM 追踪链路（�
 
 ### 6.5 显示、远程桌面、浏览器硬解、GPU/NPU/Docker 直通与系统维护策略
 
-- **按需桌面与 RDP 远程桌面**：`qcom-fv-display-ondemand` 在开机未检测到 HDMI/DP 显示器连接时保持 `gdm.service` 停止（零图形内存占用），热插拔接入显示器后自动启动 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）；也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动控制。启用 GNOME Remote Desktop 时，`qcom-fv-grd-rdpgfx.so` 会自动将画面桥接为 `Fast-Path SurfaceBits` 编码输出，并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
+- **按需桌面与 RDP 套接字自动唤醒 / 注销回收**：未接物理显示器且无远程连接时保持 `gdm.service` 与 `gnome-remote-desktop.service` 停止（零图形内存占用）；当热插拔接入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求（由 `qcom-fv-rdp-proxy.socket` 唤醒并转发至内部 `127.0.0.1:3390`）时自动拉起 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）。直接关闭 RDP 窗口时保留后台已登录桌面会话，点击「注销」且无显示器连接时自动停止 `gnome-remote-desktop` 与 `gdm` 回收内存（也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动查看或控制）。`qcom-fv-grd-rdpgfx.so` 会自动将 RDP 画面桥接为 `Fast-Path SurfaceBits` 编码输出，并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
 - **浏览器硬件视频解码与参数扩展**：安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）即可通过 `/dev/video-dec0` 调用 `qcom-venus` V4L2 状态机硬解 H.264 / HEVC 视频；安装官方 Google Chrome 时，`qcom-fv-chrome-flags-sync` 会自动建立升级持久化的 `dpkg-divert` 包装并合并加载 `/etc/opt/chrome/chrome-flags.conf` 与用户级 `~/.config/chrome-flags.conf`。
 - **定制版 `Resources` 监控、GPU/NPU 与 Docker 容器直通**：桌面预装定制版 `resources`（`1.10.2-0ubuntu3.1+fv01`）实时监控 CPU、Adreno 643 GPU、Venus VPU 与 Hexagon `v68` NPU；全局已启用 `Freedreno` OpenGL 4.6、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`RUSTICL_ENABLE=freedreno`）及公开 FastRPC 服务（`cdsprpcd` / `adsprpcd`），支持在 Docker 容器内同时直通 GPU、VPU、NPU 与原生 EL2 `/dev/kvm`：
   ```bash

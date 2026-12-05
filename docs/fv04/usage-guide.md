@@ -136,7 +136,7 @@ PBL (Boot ROM)
      - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
      - **经千兆网口或 Wi-Fi 访问**：面板网口 `8`（WAN）对应 `swp1`，`9..11`（LAN）对应 `swp2..swp4`，无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
   2. **RDP 远程图形桌面（端口 `3389`）**：
-     - 系统开机默认启用 `:3389` 服务（未接物理显示器时同样可直接登录），支持使用 Windows `mstsc.exe`、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 连接 **`172.16.42.1:3389`**（走 USB 虚拟网卡高带宽单线直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
+     - 系统通过 `qcom-fv-rdp-proxy.socket` 默认监听 `:3389`（未接显示器且无 RDP 连接时不启动 `gdm`，连入 `:3389` 时约 `0.3s` 自动唤醒桌面并透明转发至内部 `127.0.0.1:3390`），支持使用 Windows `mstsc.exe`、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 连接 **`172.16.42.1:3389`**（走 USB 虚拟网卡高带宽单线直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
   3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
      - Type-C 线接入电脑后免驱枚举出标准串口（Windows 设备管理器显示为 `USB 串行设备 (COMx)`，Linux 主机显示为 `/dev/ttyACM0`，对应板端 `/dev/ttyGS0`），按 `115200 8N1` 打开即可使用 `ubuntu` / `password` 登录终端（在 Linux 启动后生效；观察 U-Boot 菜单与早期内核日志请使用硬件串口 `ttyMSM0`）。
   4. **USB ADB（免密交互终端与文件传输）**：
@@ -165,7 +165,7 @@ sudo poweroff
   - `hysteresis_c` / `stop_hysteresis_c`：档位降温回差（默认 `2.0 °C`）与最低档停转回差（默认 `5.0 °C`）；
   - `pwm_freq_hz`：PWM 频率（范围 `100..100000` Hz，默认 `25000` Hz；填 `default` 保持设备树周期）；
   - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpuss1-thermal`，支持扩展为 `cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
-- **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/qcom-fv/fan-mode`：
+- **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
   sudo fanctl status        # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
   fanctl check-config       # 修改 /etc/fan-control.conf 后做语法与参数范围校验
@@ -212,7 +212,7 @@ candump can0
 
 ### 5.4 显示、远程桌面、音频与 VPU 硬编硬解
 
-- **HDMI 高刷与桌面启动策略**：`LT9611` 支持 `1080p` `60 / 100 / 120 Hz` 刷新率切换与息屏唤醒恢复。系统默认停留在登录页（不自动登录桌面）并已全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导；为保证无物理显示器接入时 `:3389` 系统级 RDP 仍可直接远程登录，FV04 开机默认拉起 `gdm.service`（若无需远程桌面且希望无显示器开机时停用本地 `gdm` 节省内存，可执行 `sudo systemctl disable --now gnome-remote-desktop.service && sudo /usr/local/sbin/qcom-fv-display-ondemand.sh stop`，后续插入 HDMI/DP 显示器仍会自动拉起桌面）。
+- **HDMI 高刷与按需桌面启停（含 RDP 套接字唤醒与注销回收）**：`LT9611` 支持 `1080p` `60 / 100 / 120 Hz` 刷新率切换与息屏唤醒恢复。系统默认停留在登录页（不自动登录桌面）并已全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导；开机未接显示器且无 RDP 连接时保持 `gdm.service` 与 `gnome-remote-desktop.service` 停止（节省约 `900 MiB` 内存），仅在**检测到 HDMI/DP 显示器插入**或**收到 `:3389` RDP 连接请求**（由 `qcom-fv-rdp-proxy.socket` 唤醒并通过 `systemd-socket-proxyd` 转发至内部 `127.0.0.1:3390`，实测冷唤醒约 `0.3s`）时自动启动桌面。直接关闭 RDP 窗口不点击注销时保留后台桌面会话以便重连恢复；点击「注销」退出全部图形用户会话（或未登录即断开）且无物理显示器连接时，系统会在短暂延迟后自动停止 `gnome-remote-desktop.service` 与 `gdm.service` 回收内存（也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动查看或控制）。
 - **RDP 远程桌面 VPU H.264 硬编与免重复鉴权**：默认启用 GNOME Remote Desktop（端口 `3389`，默认凭据 `ubuntu` / `password`），并内置活跃远程会话 Polkit 授权规则（`/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules`），使 `sudo` / `netdev` 用户在远程桌面执行网络配置、色彩管理与软件源查询时免除重复密码弹窗。板端安装 `qcom-va-driver`（`>= 1.2.0-1+fv04`）后，所有支持 H.264 的 RDP 客户端（标准 x64 Windows `mstsc.exe`、Linux `xfreerdp3` / Remmina / GNOME Connections、macOS / iOS `Windows App` 等）默认直连 **Turnip Vulkan 零拷贝 + `qcom-iris-encoder`（`/dev/video-enc0`）硬件 H.264（`AVC444v2` / `AVC420`）编码管线**。
   - 若客户端为同时安装了 `IddCx` 虚拟显示驱动（如向日葵 `OrayIddDriver`）的 Windows 11 ARM64 主机，`mstsc.exe` 在默认 `EnableHardwareMode=1` 下可能触发客户端侧 D3D11 离屏交换链黑屏（仅显示鼠标）；可在该 Windows 客户端执行 `reg add "HKCU\Software\Microsoft\Terminal Server Client" /v EnableHardwareMode /t REG_DWORD /d 0 /f` 关闭 `mstsc` 本地 D3D11 呈现器（继续使用板端 VPU H.264 硬编），或在板端设置环境变量 `QCOM_FV_GRD_MODE=bridge` 切换至 Fast-Path `SurfaceBits`（`NSCodec` / `RemoteFX`）桥接模式。
 - **音频切换**：ALSA UCM2（`QCS8550-FV04`）同时支持 **HDMI 数字音频输出**（经定制 `QCS8550-FV04-tplg.bin` `SECONDARY_MI2S_RX`）与 **3.5mm / Type-C 耳机模拟音频**（默认启用 `CLS_H_LP` 低底噪模式与 `-12 dB` 对称增益）。

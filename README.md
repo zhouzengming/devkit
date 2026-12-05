@@ -27,7 +27,7 @@
 | 登录通道 | 默认用户名 | 默认密码 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **本地桌面 / SSH / 串口终端 / `sudo`** | `ubuntu` | `password` | 适用于 GNOME 登录页、OpenSSH、板载硬件串口 `ttyMSM0` 及 Type-C 虚拟串口 `ttyGS0`；登录后可执行 `passwd` 修改密码 |
-| **RDP 远程桌面（端口 `3389`）** | `ubuntu` | `password` | FV04 开机默认启用系统级 RDP；执行 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 可单独修改凭据 |
+| **RDP 远程桌面（端口 `3389`）** | `ubuntu` | `password` | 双板均由 `:3389` 套接字按需自动唤醒桌面；执行 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 可单独修改凭据 |
 | **USB ADB（`adb shell`）** | `root` | 免密直连 | 内置 `qcom-fv-adbd-shell` 交互增强垫片，默认进入支持方向键与历史记录编辑的交互式 `bash` |
 
 ### 2.2 开发板连接与访问方式（SSH / RDP / USB 虚拟串口 / ADB）
@@ -38,7 +38,7 @@
 | 访问方式 | 连接地址 / 端口参数 | 操作说明 |
 | :--- | :--- | :--- |
 | **1. SSH 终端与文件传输** | • **USB 虚拟网卡**：`172.16.42.1:22`<br>• **有线 / Wi-Fi**：`<局域网IP>:22` | 开发板 `usb0` 固定地址为 `172.16.42.1/24` 并开启自动 DHCP，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1` 或 `scp` 传输文件（若旧款主机驱动未自动获取 IP，手动将该 USB 网卡设为 `172.16.42.2/24` 即可）；接入面板网口 `swp1..swp4` 或连接 `wlan0` 后亦可通过局域网 IP 访问。 |
-| **2. RDP 远程图形桌面** | • **USB 虚拟网卡**：`172.16.42.1:3389`<br>• **有线 / Wi-Fi**：`<局域网IP>:3389` | 使用 Windows「远程桌面连接」（`mstsc.exe`）、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 输入 `172.16.42.1`（单线低延迟直连）或局域网 IP，凭据填 `ubuntu` / `password`。FV04 开机默认自启（无 HDMI 显示器也可直接登录）；FV01 按需执行 `sudo systemctl enable --now gdm.service gnome-remote-desktop.service` 开启。 |
+| **2. RDP 远程图形桌面** | • **USB 虚拟网卡**：`172.16.42.1:3389`<br>• **有线 / Wi-Fi**：`<局域网IP>:3389` | 使用 Windows「远程桌面连接」（`mstsc.exe`）、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 输入 `172.16.42.1`（单线低延迟直连）或局域网 IP，凭据填 `ubuntu` / `password`。双板开机无显示器且无 RDP 连接时均不拉起 `gdm`（零桌面内存占用），客户端连入 `:3389` 时约 `0.3s` 自动拉起桌面并转发，注销且无物理显示器时自动停回无头态。 |
 | **3. USB 虚拟串口** | • **电脑端**：`COMx`（Windows）/ `/dev/ttyACM0`（Linux）<br>• **参数**：`115200 8N1` | Type-C 线接入电脑后免驱枚举出标准 CDC-ACM 串口（对应板端 `/dev/ttyGS0`），使用任意串口终端打开并输入 `ubuntu` / `password` 即可登录。该串口在 Linux 内核启动后生效；如需查看 U-Boot 引导菜单或早期启动日志，请连接板载硬件串口 `ttyMSM0`。 |
 | **4. USB ADB** | USB 直连（`adb devices`） | 电脑安装 Android Platform Tools 后执行 `adb shell` 免密直入板端 `root` 交互式 `bash`，支持 `adb push <本地> <板端>` 与 `adb pull <板端> <本地>` 高速传输文件。 |
 
@@ -52,7 +52,7 @@
 | **可热重载风扇温控与双键开关** | 直接编辑 `/etc/fan-control.conf` 自定义任意多点温度曲线、`step`/`linear` 调速、回差、默认 `25 kHz` PWM 频率及多传感器最高温联动，`sudo fanctl reload` 免重启热生效；同时按下**音量加 + 音量减**物理按键一键切换风扇开关并切断 5V 供电（跨重启保留） | FV04 内核 `pwm-gpio` 定时器固定亲和 `CPU0` 能效核，停转与满速自动停表零中断 |
 | **40-Pin 排针与扩展接口控制** | 原生暴露 `libgpiod` 字符设备（`gpiodetect` / `gpioget` / `gpioset`）、`i2c-dev`、`spidev` 与 `ttyHS*` 高速串口，预装 `i2c-tools`、`gpiod` 与 `can-utils` | • **FV01**：通过 `fv01-dtoverlay` 免重启热加载 / 卸载 RPi 40-Pin 与高通 40-Pin 的 I2C/SPI/UART 叠加包，或配置启动静态叠加（CAN / DSI / CSI）<br>• **FV04**：40-Pin 三路 I2C（`i2c-6..8`）、四路 UART（`ttyHS2..5`）与 `spidev0.0` 开机原生就绪，另附 `fv04-can-mcp2517fd.dtbo` CAN-FD 叠加包 |
 | **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver` 支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-venus` 支持 H.264/HEVC V4L2 硬件编解码 |
-| **RDP 远程桌面加速与免弹窗策略** | `qcom-fv-grd-rdpgfx.so` 自动识别硬件编码能力；内置活跃远程会话 Polkit 规则（`40-qcom-fv-remote-desktop.rules`）免除标准桌面操作重复密码弹窗；全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导 | • **FV04**：开机默认启用 `:3389` RDP，直通 Turnip Vulkan 零拷贝 + Iris VPU H.264 硬编<br>• **FV01**：自动桥接至 `Fast-Path SurfaceBits`（无显示器开机默认停用本地 `gdm` 节省内存） |
+| **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | • **FV04**：`qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Iris VPU H.264 硬编<br>• **FV01**：自动桥接至 `Fast-Path SurfaceBits` 编码输出 |
 | **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
 | **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
 
