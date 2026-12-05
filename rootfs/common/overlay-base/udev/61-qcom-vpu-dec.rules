@@ -1,6 +1,9 @@
-# Map Qualcomm Iris (FV04) and Venus (FV01) V4L2 M2M VPU nodes to /dev/video-dec0 & /dev/video-enc0
-# so Chromium/Chrome's Linux GPU sandbox broker allows hardware VPU access without weakening sandboxing.
-SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-decoder", SYMLINK+="video-dec0", TAG+="uaccess"
-SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", SYMLINK+="video-enc0", TAG+="uaccess"
-SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-decoder", SYMLINK+="video-dec0", TAG+="uaccess"
-SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-encoder", SYMLINK+="video-enc0", TAG+="uaccess"
+# Map Qualcomm Iris (FV04) and Venus (FV01) V4L2 M2M VPU codec nodes to /dev/video-dec0 & /dev/video-enc0
+# so Chromium/Chrome's GPU sandbox broker, GStreamer/FFmpeg, and headless remote-desktop sessions
+# (gdm-greeter-* / gnome-remote-desktop without physical seat0) can access GPU render + M2M VPU codecs
+# while keeping KMS master (/dev/dri/card*) and camera capture nodes (/dev/video*) restricted to 0660.
+SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="render", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-decoder", GROUP="render", MODE="0666", SYMLINK+="video-dec0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", GROUP="render", MODE="0666", SYMLINK+="video-enc0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-decoder", GROUP="render", MODE="0666", SYMLINK+="video-dec0", TAG+="uaccess"
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-encoder", GROUP="render", MODE="0666", SYMLINK+="video-enc0", TAG+="uaccess"

@@ -1,0 +1,122 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Maintain an upgrade-safe dpkg-divert wrapper at /opt/google/chrome/google-chrome
+# so official Google Chrome automatically loads /etc/opt/chrome/chrome-flags.conf
+# and ${XDG_CONFIG_HOME:-$HOME/.config}/chrome-flags.conf across all launch paths
+# (GNOME desktop launcher, google-chrome-stable, x-www-browser, CLI).
+set -eu
+
+TARGET="/opt/google/chrome/google-chrome"
+DIVERTED="/opt/google/chrome/google-chrome.real"
+PKG_TAG="devkit-chrome-flags"
+MARKER="# devkit-chrome-flags-wrapper"
+
+has_diversion() {
+    dpkg-divert --list "$TARGET" 2>/dev/null | grep -Fq "$DIVERTED"
+}
+
+remove_wrapper() {
+    if [ -f "$TARGET" ] && grep -Fq "$MARKER" "$TARGET" 2>/dev/null; then
+        rm -f "$TARGET"
+    fi
+    if has_diversion; then
+        dpkg-divert --package "$PKG_TAG" --quiet --remove --rename "$TARGET" >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "${1:-}" = "--remove" ]; then
+    remove_wrapper
+    exit 0
+fi
+
+# If Google Chrome is not installed (or was just removed via apt), clean up any orphaned diversion.
+if [ ! -e "$TARGET" ] && [ ! -e "$DIVERTED" ]; then
+    if has_diversion; then
+        dpkg-divert --package "$PKG_TAG" --quiet --remove --rename "$TARGET" >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
+
+if has_diversion && [ ! -e "$DIVERTED" ]; then
+    remove_wrapper
+    exit 0
+fi
+
+if ! has_diversion; then
+    dpkg-divert --package "$PKG_TAG" --quiet --add --rename --divert "$DIVERTED" "$TARGET"
+fi
+
+TMP_WRAPPER="${TARGET}.devkit-tmp.$$"
+cat > "$TMP_WRAPPER" << 'EOF'
+#!/bin/bash
+# devkit-chrome-flags-wrapper
+# Auto-loads /etc/opt/chrome/chrome-flags.conf and ~/.config/chrome-flags.conf
+# before launching /opt/google/chrome/chrome, preserving $0 and CHROME_WRAPPER.
+
+export CHROME_WRAPPER="$(readlink -f "$0")"
+HERE="$(dirname "$CHROME_WRAPPER")"
+REAL_WRAPPER="${HERE}/google-chrome.real"
+
+CHROME_VERSION_EXTRA="stable"
+if [ -r "$REAL_WRAPPER" ]; then
+    ver_line="$(sed -n 's/^export CHROME_VERSION_EXTRA="\([^"]*\)".*/\1/p' "$REAL_WRAPPER" | head -n 1)"
+    [ -n "$ver_line" ] && CHROME_VERSION_EXTRA="$ver_line"
+fi
+export CHROME_VERSION_EXTRA
+export GNOME_DISABLE_CRASH_DIALOG=SET_BY_GOOGLE_CHROME
+
+case "${1:-}" in
+    --version|-version|--product-version|-h|--help)
+        exec -a "$0" "$HERE/chrome" "$@"
+        ;;
+esac
+
+xdg_app_dir="${XDG_DATA_HOME:-${HOME:-/tmp}/.local/share/applications}"
+mkdir -p "$xdg_app_dir" 2>/dev/null || true
+[ -f "$xdg_app_dir/mimeapps.list" ] || touch "$xdg_app_dir/mimeapps.list" 2>/dev/null || true
+
+RAW_FLAGS=()
+USER_CONF_DIR="${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}"
+for conf in /etc/opt/chrome/chrome-flags.conf "${USER_CONF_DIR}/chrome-flags.conf"; do
+    [[ -r "$conf" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        read -r -a tokens <<< "$line"
+        RAW_FLAGS+=("${tokens[@]}")
+    done < "$conf"
+done
+
+ENABLE_FEATS=""
+DISABLE_FEATS=""
+FINAL_ARGS=()
+
+for arg in "${RAW_FLAGS[@]}" "$@"; do
+    case "$arg" in
+        --enable-features=*)
+            val="${arg#--enable-features=}"
+            [[ -n "$val" ]] && ENABLE_FEATS="${ENABLE_FEATS:+${ENABLE_FEATS},}${val}"
+            ;;
+        --disable-features=*)
+            val="${arg#--disable-features=}"
+            [[ -n "$val" ]] && DISABLE_FEATS="${DISABLE_FEATS:+${DISABLE_FEATS},}${val}"
+            ;;
+        *)
+            FINAL_ARGS+=("$arg")
+            ;;
+    esac
+done
+
+MERGED_PREFIX=()
+[[ -n "$ENABLE_FEATS" ]] && MERGED_PREFIX+=("--enable-features=${ENABLE_FEATS}")
+[[ -n "$DISABLE_FEATS" ]] && MERGED_PREFIX+=("--disable-features=${DISABLE_FEATS}")
+
+exec < /dev/null
+exec > >(exec cat)
+exec 2> >(exec cat >&2)
+
+exec -a "$0" "$HERE/chrome" "${MERGED_PREFIX[@]}" "${FINAL_ARGS[@]}"
+EOF
+chmod 0755 "$TMP_WRAPPER"
+mv -f "$TMP_WRAPPER" "$TARGET"

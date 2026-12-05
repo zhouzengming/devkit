@@ -1,0 +1,63 @@
+// Allow active remote desktop (GNOME Remote Desktop / RDP, where subject.active
+// is true and subject.local is false) the same standard desktop session
+// actions granted to local console sessions for sudo / netdev users.
+
+polkit.addAdminRule(function(action, subject) {
+    return ["unix-group:sudo"];
+});
+
+polkit.addRule(function(action, subject) {
+    if (!subject.active)
+        return polkit.Result.NOT_HANDLED;
+
+    if (subject.isInGroup("sudo") || subject.isInGroup("netdev")) {
+        if (action.id === "org.freedesktop.NetworkManager.wifi.scan" ||
+            action.id === "org.freedesktop.NetworkManager.network-control" ||
+            action.id === "org.freedesktop.NetworkManager.enable-disable-wifi" ||
+            action.id === "org.freedesktop.NetworkManager.enable-disable-wwan" ||
+            action.id === "org.freedesktop.NetworkManager.enable-disable-wimax" ||
+            action.id === "org.freedesktop.NetworkManager.enable-disable-network" ||
+            action.id === "org.freedesktop.NetworkManager.sleep-wake" ||
+            action.id === "org.freedesktop.NetworkManager.settings.modify.own" ||
+            action.id === "org.freedesktop.NetworkManager.settings.modify.system") {
+            return polkit.Result.YES;
+        }
+    }
+
+    if (subject.isInGroup("sudo")) {
+        if (action.id === "com.ubuntu.whoopsiepreferences.change" ||
+            action.id.indexOf("org.freedesktop.color-manager.") === 0 ||
+            action.id === "org.freedesktop.udisks2.filesystem-mount" ||
+            action.id === "org.freedesktop.udisks2.filesystem-mount-system" ||
+            action.id === "org.freedesktop.udisks2.encrypted-unlock" ||
+            action.id === "org.freedesktop.udisks2.encrypted-unlock-system" ||
+            action.id === "org.freedesktop.udisks2.eject-media" ||
+            action.id === "org.freedesktop.udisks2.power-off-drive" ||
+            action.id === "org.freedesktop.timedate1.set-time" ||
+            action.id === "org.freedesktop.timedate1.set-timezone" ||
+            action.id === "org.freedesktop.timedate1.set-local-rtc" ||
+            action.id === "org.freedesktop.timedate1.set-ntp" ||
+            action.id === "org.gnome.controlcenter.datetime.configure" ||
+            action.id === "org.freedesktop.locale1.set-locale" ||
+            action.id === "org.freedesktop.locale1.set-keyboard" ||
+            action.id === "org.freedesktop.hostname1.set-hostname" ||
+            action.id === "org.freedesktop.hostname1.set-static-hostname" ||
+            action.id === "org.freedesktop.hostname1.set-machine-info" ||
+            action.id === "org.freedesktop.accounts.user-administration" ||
+            action.id === "org.freedesktop.accounts.change-own-user-data" ||
+            action.id === "org.freedesktop.packagekit.system-sources-refresh" ||
+            action.id === "org.freedesktop.packagekit.system-update" ||
+            action.id === "org.freedesktop.packagekit.trigger-offline-update" ||
+            action.id === "org.freedesktop.packagekit.trigger-offline-upgrade" ||
+            action.id === "org.debian.apt.update-cache" ||
+            action.id === "org.debian.apt.upgrade-packages" ||
+            action.id === "org.freedesktop.login1.power-off" ||
+            action.id === "org.freedesktop.login1.power-off-multiple-sessions" ||
+            action.id === "org.freedesktop.login1.reboot" ||
+            action.id === "org.freedesktop.login1.reboot-multiple-sessions") {
+            return polkit.Result.YES;
+        }
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});
