@@ -259,10 +259,13 @@ for grp in adm dialout cdrom sudo audio dip video plugdev netdev input render fa
     fi
 done
 printf '%s:%s\n' "${DEFAULT_USER}" "${DEFAULT_PASS}" | chroot "${TARGET_ROOT}" chpasswd
-mkdir -p "${TARGET_ROOT}/home/${DEFAULT_USER}/.config"
-if [[ "${BOARD}" == "fv01" ]]; then
-    echo "yes" > "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/gnome-initial-setup-done"
-fi
+OS_VER_ID="$(sed -n 's/^VERSION_ID="\?\([^"]*\)"\?$/\1/p' "${TARGET_ROOT}/etc/os-release" | head -n 1)"
+OS_VER_ID="${OS_VER_ID:-26.04}"
+mkdir -p "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/gnome-initial-setup" "${TARGET_ROOT}/etc/skel/.config/gnome-initial-setup"
+echo "yes" > "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/gnome-initial-setup-done"
+echo "yes" > "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/gnome-initial-setup/upgrade-${OS_VER_ID}-done"
+echo "yes" > "${TARGET_ROOT}/etc/skel/.config/gnome-initial-setup-done"
+echo "yes" > "${TARGET_ROOT}/etc/skel/.config/gnome-initial-setup/upgrade-${OS_VER_ID}-done"
 chroot "${TARGET_ROOT}" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
 
 mkdir -p "${TARGET_ROOT}/etc/NetworkManager/system-connections"
@@ -468,6 +471,7 @@ fi
 echo "[7/8] Installing shared overlay-base, ${BOARD} board-packages, USB gadget, and GNOME Wayland policies..."
 install -d "${TARGET_ROOT}/etc/modprobe.d" "${TARGET_ROOT}/etc/modules-load.d" \
            "${TARGET_ROOT}/etc/udev/rules.d" "${TARGET_ROOT}/etc/sysctl.d" \
+           "${TARGET_ROOT}/etc/polkit-1/rules.d" "${TARGET_ROOT}/etc/apt/apt.conf.d" \
            "${TARGET_ROOT}/etc/systemd/system" "${TARGET_ROOT}/etc/systemd/logind.conf.d" \
            "${TARGET_ROOT}/etc/systemd/system.conf.d" \
            "${TARGET_ROOT}/usr/lib/systemd/system-sleep" \
@@ -497,6 +501,8 @@ install -m 0644 "${OVERLAY_DIR}/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
     "${TARGET_ROOT}/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
 install -m 0644 "${OVERLAY_DIR}/systemd/logind.conf.d/90-qcom-fv-powerkey.conf" \
     "${TARGET_ROOT}/etc/systemd/logind.conf.d/90-qcom-fv-powerkey.conf"
+install -m 0644 "${OVERLAY_DIR}/polkit/40-qcom-fv-remote-desktop.rules" \
+    "${TARGET_ROOT}/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules"
 install -d "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d"
 install -m 0644 "${OVERLAY_DIR}/systemd/udisks2.service.d/10-qcom-fv-path.conf" \
     "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d/10-qcom-fv-path.conf"
@@ -504,13 +510,20 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-display-ondemand.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-display-ondemand.sh"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-status-led.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-status-led.sh"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-chrome-flags-sync" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-chrome-flags-sync"
+install -m 0644 "${OVERLAY_DIR}/apt/90qcom-fv-chrome-flags" \
+    "${TARGET_ROOT}/etc/apt/apt.conf.d/90qcom-fv-chrome-flags"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-eject-wrapper.sh" \
     "${TARGET_ROOT}/usr/local/bin/eject"
 install -m 0755 "${OVERLAY_DIR}/scripts/reboot_to_bootloader_clean" \
     "${TARGET_ROOT}/usr/local/sbin/reboot_to_bootloader_clean"
+install -m 0755 "${OVERLAY_DIR}/scripts/fan-control" \
+    "${TARGET_ROOT}/usr/local/sbin/fan-control"
+ln -snf fan-control "${TARGET_ROOT}/usr/local/sbin/fanctl"
 for shared_unit in qcom-fv-display-ondemand.service qcom-fv-status-led.service \
                    qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
-                   qcom-fv-usb-ncm-dhcp.service qcom-fv-fan-key-toggle.service; do
+                   qcom-fv-usb-ncm-dhcp.service fan-control.service; do
     install -m 0644 "${OVERLAY_DIR}/systemd/${shared_unit}" \
         "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
 done
@@ -518,6 +531,17 @@ done
 mkdir -p "${TARGET_ROOT}/usr/local/lib"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -ldl < "${OVERLAY_DIR}/src/qcom-fv-adbd-shell.c"
 chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-adbd-shell.so"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-grd-rdpgfx.so -x c - -x none -ldl -lpthread < "${OVERLAY_DIR}/src/qcom-fv-grd-rdpgfx.c"
+chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-grd-rdpgfx.so"
+for grd_dropin_dir in \
+    "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d" \
+    "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop.service.d" \
+    "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop-handover.service.d" \
+    "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop-headless.service.d"; do
+    install -d "${grd_dropin_dir}"
+    install -m 0644 "${OVERLAY_DIR}/systemd/gnome-remote-desktop-rdpgfx.conf" \
+        "${grd_dropin_dir}/10-qcom-fv-rdpgfx.conf"
+done
 
 sed -i \
   -e 's/^# "\\eOH": beginning-of-line/"\\eOH": beginning-of-line/' \
@@ -586,6 +610,7 @@ if [[ -f "${OVERLAY_DIR}/gnome/monitors.xml" ]]; then
 fi
 
 # Board-specific policies & helpers (rootfs/board-packages/<board>)
+install -m 0644 "${BOARD_DIR}/fan/fan-control.conf" "${TARGET_ROOT}/etc/fan-control.conf"
 install -m 0644 "${BOARD_DIR}/modprobe.d/"*.conf "${TARGET_ROOT}/etc/modprobe.d/"
 install -m 0644 "${BOARD_DIR}/udev/60-fastrpc.rules" "${TARGET_ROOT}/etc/udev/rules.d/60-fastrpc.rules"
 install -m 0644 "${BOARD_DIR}/udev/90-${BOARD}-ufs-boot-luns.rules" "${TARGET_ROOT}/etc/udev/rules.d/90-${BOARD}-ufs-boot-luns.rules"
@@ -603,8 +628,6 @@ if [[ "${BOARD}" == "fv01" ]]; then
     install -m 0644 "${BOARD_DIR}/config/fv01-dtoverlay.conf" "${TARGET_ROOT}/etc/fv01-dtoverlay.conf"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-dtoverlay" "${TARGET_ROOT}/usr/local/bin/fv01-dtoverlay"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-eud" "${TARGET_ROOT}/usr/local/sbin/fv01-eud"
-    install -m 0755 "${BOARD_DIR}/scripts/fv01-fan-key-toggle" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-fan-key-toggle"
-    ln -snf qcom-fv-fan-key-toggle "${TARGET_ROOT}/usr/local/sbin/fv01-fan-key-toggle"
 
     for unit in fv01-network-loader.service fv01-renesas-usb3.service fv01-bt-ready.service \
                 fv01-dtoverlay.service adsprpcd.service cdsprpcd.service; do
@@ -653,8 +676,6 @@ else
 
     install -m 0755 "${BOARD_DIR}/scripts/fv04-bt-ready.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-bt-ready.sh"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-wifi-regdom" "${TARGET_ROOT}/usr/local/sbin/fv04-wifi-regdom"
-    install -m 0755 "${BOARD_DIR}/scripts/fv04-fan-key-toggle-dual.py" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-fan-key-toggle"
-    ln -snf qcom-fv-fan-key-toggle "${TARGET_ROOT}/usr/local/sbin/fv04-fan-key-toggle"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-grd-setup.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-grd-setup.sh"
 
     for unit in fv04-network-loader.service fv04-wifi-regdom.service fv04-bt-ready.service \
@@ -681,6 +702,8 @@ else
         "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf"
     ADBD_DESC="FV04 FunctionFS Composite NCM+ADB+ACM"
 fi
+
+chroot "${TARGET_ROOT}" /usr/local/sbin/qcom-fv-chrome-flags-sync || true
 
 rm -rf "${TARGET_ROOT}/etc/systemd/system/adbd.service.d"
 ADBD_BIN="/usr/lib/android-sdk/platform-tools/adbd"
@@ -709,6 +732,7 @@ chmod 0644 "${TARGET_ROOT}/etc/systemd/system/adbd.service"
 if [[ -f "${TARGET_ROOT}/etc/gdm3/custom.conf" ]]; then
     cat > "${TARGET_ROOT}/etc/gdm3/custom.conf" << 'EOF'
 [daemon]
+InitialSetupEnable=false
 WaylandEnable=true
 AutomaticLoginEnable=false
 
@@ -721,6 +745,10 @@ AutomaticLoginEnable=false
 [debug]
 EOF
 fi
+chroot "${TARGET_ROOT}" systemctl --global mask \
+    gnome-initial-setup-first-login.service \
+    gnome-initial-setup-upgrade-login.service \
+    gnome-initial-setup-copy-worker.service 2>/dev/null || true
 
 cat > "${TARGET_ROOT}/etc/dconf/profile/user" << 'EOF'
 user-db:user
@@ -808,7 +836,7 @@ chroot "${TARGET_ROOT}" systemctl enable \
     adbd.service \
     qcom-fv-usb-gadget-watch.service \
     qcom-fv-usb-ncm-dhcp.service \
-    qcom-fv-fan-key-toggle.service \
+    fan-control.service \
     adsprpcd.service \
     cdsprpcd.service \
     "${BOARD_ENABLED_UNITS[@]}"

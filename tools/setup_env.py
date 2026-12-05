@@ -57,6 +57,11 @@ DEFAULT_QPST_DIRS = (
 DEFAULT_BOARD_BUILDROOT = "/var/tmp/devkit-buildroot"
 MIN_BUILDROOT_FREE_KB = 16 * 1024 * 1024  # 16 GiB persistent space for buildroot + kernel/rootfs build
 UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
+UBUNTU_BASE_MIRROR_URLS = (
+    "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/26.04/release/",
+    "https://mirrors.ustc.edu.cn/ubuntu-cdimage/ubuntu-base/releases/26.04/release/",
+    UBUNTU_BASE_INDEX_URL,
+)
 FASTRPC_PUBLIC_REPO = "https://github.com/qualcomm/fastrpc.git"
 FASTRPC_PUBLIC_COMMIT = "a56e9d4"
 QCOM_VA_DRIVER_REPO = "https://github.com/radxa-pkg/qcom-va-driver.git"
@@ -209,6 +214,42 @@ def enable_ntfs_case_sensitive(path: Path) -> None:
     run_cmd(["fsutil.exe", "file", "setCaseSensitiveInfo", str(path), "enable"], timeout=15.0, check=True)
 
 
+_PROXY_SCHEME_CACHE: dict[tuple[str, int], str] = {}
+
+
+def _proxy_supports_http(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.5) as s:
+            s.settimeout(0.4)
+            s.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
+            resp = s.recv(8)
+            return resp.startswith(b"HTTP/")
+    except OSError:
+        return False
+
+
+def _detect_proxy_scheme(host: str, port: int) -> str:
+    """Auto-detect SOCKS5 (`socks5h`) vs HTTP when user passes a bare `<port>` or `<host>:<port>`."""
+    key = (host, port)
+    if key in _PROXY_SCHEME_CACHE:
+        return _PROXY_SCHEME_CACHE[key]
+    scheme = "http"
+    try:
+        with socket.create_connection((host, port), timeout=0.5) as s:
+            s.settimeout(0.4)
+            s.sendall(b"\x05\x01\x00")
+            resp = s.recv(2)
+            if len(resp) >= 1 and resp[0] == 0x05:
+                _PROXY_SCHEME_CACHE[key] = "socks5h"
+                return "socks5h"
+    except OSError:
+        pass
+    if _proxy_supports_http(host, port):
+        scheme = "http"
+    _PROXY_SCHEME_CACHE[key] = scheme
+    return scheme
+
+
 def normalize_proxy_url(raw: str) -> str:
     """Normalize `<port>`, `<host>:<port>`, `<scheme>://<host>:<port>`, or `'none'` into a canonical proxy setting."""
     val = raw.strip()
@@ -220,9 +261,15 @@ def normalize_proxy_url(raw: str) -> str:
         port_num = int(val)
         if not (1 <= port_num <= 65535):
             raise ValueError(f"Proxy port {val!r} out of range 1..65535")
-        return f"http://127.0.0.1:{port_num}"
+        detected = _detect_proxy_scheme("127.0.0.1", port_num)
+        return f"{detected}://127.0.0.1:{port_num}"
     if "://" not in val:
-        val = f"http://{val}"
+        parts_tmp = urllib.parse.urlsplit(f"http://{val}")
+        if parts_tmp.hostname and parts_tmp.port and (1 <= parts_tmp.port <= 65535):
+            detected = _detect_proxy_scheme(parts_tmp.hostname, parts_tmp.port)
+            val = f"{detected}://{val}"
+        else:
+            val = f"http://{val}"
     parts = urllib.parse.urlsplit(val)
     scheme = parts.scheme.lower()
     if scheme == "socks5":
@@ -320,6 +367,10 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool, *, proxy: str 
         pip_cmd = [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q"]
         if proxy and proxy.startswith(("http://", "https://")):
             pip_cmd.extend(["--proxy", proxy])
+        elif proxy and proxy.startswith("socks"):
+            parts_p = urllib.parse.urlsplit(proxy)
+            if parts_p.hostname and parts_p.port and _proxy_supports_http(parts_p.hostname, parts_p.port):
+                pip_cmd.extend(["--proxy", f"http://{parts_p.netloc}"])
         pip_cmd.extend(["-r", str(req_file)])
         run_cmd(
             pip_cmd,
@@ -479,10 +530,23 @@ def ensure_host_git_repo(
         run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
         run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
 
+    run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
+    run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
+
     if commit:
         cur = run_cmd(["git", "-C", str(dest), "rev-parse", "HEAD"], timeout=10.0, check=True).stdout.decode("utf-8", errors="ignore").strip()
         if not cur.startswith(commit):
-            run_cmd(["git", "-c", "core.autocrlf=false", "-C", str(dest), "checkout", "-q", commit], timeout=30.0, check=True)
+            run_cmd(["git", "-c", "core.autocrlf=false", "-C", str(dest), "checkout", "-f", "-q", commit], timeout=30.0, check=True)
+
+    dirty = bool(run_cmd(["git", "-C", str(dest), "status", "--porcelain"], timeout=10.0, check=True).stdout.strip())
+    has_crlf = any(
+        p.is_file() and (b"\r\n" in p.read_bytes())
+        for p in (dest / "configure.ac", dest / "Makefile.am", dest / "meson.build", dest / "CMakeLists.txt")
+    )
+    if dirty or has_crlf:
+        run_cmd(["git", "-c", "core.autocrlf=false", "-C", str(dest), "rm", "--cached", "-r", "-q", "."], timeout=30.0, check=True)
+        run_cmd(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(dest), "reset", "--hard", "-q", "HEAD"], timeout=30.0, check=True)
+        run_cmd(["git", "-C", str(dest), "clean", "-fdq"], timeout=30.0, check=True)
     return dest
 
 
@@ -761,16 +825,40 @@ def download_url_verified(
 
     existing_bytes = tmp_dst.stat().st_size if tmp_dst.is_file() else 0
 
-    if norm_proxy.startswith("socks"):
+    if norm_proxy and norm_proxy != "direct":
         curl_bin = shutil.which("curl")
         if curl_bin:
-            print(f"[host] Downloading {url} via proxy {norm_proxy} -> {dst} ...", flush=True)
+            curl_proxy_args = ["-x", norm_proxy]
+            via_label = f"proxy {norm_proxy}"
+            if not gh_match and "github.com" not in url:
+                r_probe = subprocess.run(
+                    [curl_bin, "-fsSL", "-r", "0-262143", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "3", "-o", os.devnull, "-w", "%{speed_download}", url],
+                    capture_output=True,
+                    text=True,
+                    timeout=6,
+                    check=False,
+                )
+                try:
+                    spd_direct = int(float(r_probe.stdout.strip() or "0")) if r_probe.returncode == 0 else 0
+                except ValueError:
+                    spd_direct = 0
+                if spd_direct >= 512 * 1024:
+                    curl_proxy_args = ["--noproxy", "*"]
+                    via_label = f"direct ({spd_direct // 1024} KiB/s)"
+            print(f"[host] Downloading {url} via {via_label} -> {dst} ...", flush=True)
             r_curl = subprocess.run(
-                [curl_bin, "-fL", "-C", "-", "-x", norm_proxy, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
+                [curl_bin, "-fL", "-C", "-", *curl_proxy_args, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
                 capture_output=True,
                 timeout=timeout_s + 30,
                 check=False,
             )
+            if (r_curl.returncode != 0 or not tmp_dst.is_file() or tmp_dst.stat().st_size < min_bytes) and curl_proxy_args != ["-x", norm_proxy]:
+                r_curl = subprocess.run(
+                    [curl_bin, "-fL", "-C", "-", "-x", norm_proxy, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
+                    capture_output=True,
+                    timeout=timeout_s + 30,
+                    check=False,
+                )
             if r_curl.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size >= min_bytes:
                 return _finalize(tmp_dst)
             if gh_match and shutil.which("gh"):
@@ -800,7 +888,7 @@ def download_url_verified(
     req = urllib.request.Request(url, headers=headers)
 
     try:
-        with open_url_with_proxy(req, proxy=norm_proxy, timeout=timeout_s) as resp:
+        with open_url_with_proxy(req, proxy=norm_proxy, timeout=min(45, timeout_s)) as resp:
             status = getattr(resp, "status", 200)
             if existing_bytes > 0 and status == 206:
                 print(
@@ -909,18 +997,61 @@ def resolve_prebuilt_buildroot_archive(
 
 def fetch_ubuntu_base_on_host(cache_dir: Path, *, proxy: str = "") -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    html = fetch_bytes_with_proxy(UBUNTU_BASE_INDEX_URL, proxy=proxy, timeout=30.0).decode("utf-8", errors="ignore")
-    m = re.search(r"ubuntu-base-26\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz", html)
-    if not m:
-        raise RuntimeError(f"Could not find Ubuntu 26.04 arm64 tarball in {UBUNTU_BASE_INDEX_URL}")
-    tar_name = m.group(0)
+    existing = sorted(cache_dir.glob("ubuntu-base-26.04*-base-arm64.tar.gz"))
+    if existing and existing[-1].stat().st_size > 10 * 1024 * 1024:
+        return existing[-1]
+
+    tar_name = ""
+    expected_sha = ""
+    chosen_base = UBUNTU_BASE_INDEX_URL
+    for base_url in UBUNTU_BASE_MIRROR_URLS:
+        p_arg = "direct" if "mirrors." in base_url else proxy
+        try:
+            sums_txt = fetch_bytes_with_proxy(f"{base_url}SHA256SUMS", proxy=p_arg, timeout=10.0).decode("utf-8", errors="ignore")
+            for raw in sums_txt.splitlines():
+                parts = raw.strip().split(None, 1)
+                if len(parts) == 2:
+                    cand_name = parts[1].lstrip("*")
+                    if re.match(r"^ubuntu-base-26\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz$", cand_name):
+                        expected_sha = parts[0].lower()
+                        tar_name = cand_name
+                        chosen_base = base_url
+                        break
+            if tar_name:
+                break
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
+            continue
+
+    if not tar_name:
+        html = fetch_bytes_with_proxy(UBUNTU_BASE_INDEX_URL, proxy=proxy, timeout=30.0).decode("utf-8", errors="ignore")
+        m = re.search(r"ubuntu-base-26\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz", html)
+        if not m:
+            raise RuntimeError(f"Could not find Ubuntu 26.04 arm64 tarball in {UBUNTU_BASE_INDEX_URL}")
+        tar_name = m.group(0)
+        chosen_base = UBUNTU_BASE_INDEX_URL
+
     dst = cache_dir / tar_name
-    if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
+    if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024 and (not expected_sha or sha256_file(dst) == expected_sha):
         return dst
-    url = f"{UBUNTU_BASE_INDEX_URL}{tar_name}"
-    out = download_url_verified(url, dst, min_bytes=10 * 1024 * 1024, allow_404=False, timeout_s=300, proxy=proxy)
-    assert out is not None
-    return out
+
+    for base_url in (chosen_base, *UBUNTU_BASE_MIRROR_URLS):
+        url = f"{base_url}{tar_name}"
+        p_arg = "direct" if "mirrors." in base_url else proxy
+        try:
+            out = download_url_verified(
+                url,
+                dst,
+                expected_sha256=expected_sha,
+                min_bytes=10 * 1024 * 1024,
+                allow_404=False,
+                timeout_s=300,
+                proxy=p_arg,
+            )
+            if out is not None:
+                return out
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
+            continue
+    raise RuntimeError(f"Failed to download {tar_name} from any configured Ubuntu mirror.")
 
 
 def build_storage_probe_script(*, min_free_kb: int = MIN_BUILDROOT_FREE_KB, remount_rw_exec: bool = True) -> str:

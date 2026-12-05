@@ -98,7 +98,34 @@ def main() -> int:
         )
         for xdg_sub in ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos"):
             clear_children(ubuntu_home / xdg_sub)
-        clear_children(ubuntu_home / ".config", keep_names={"monitors.xml"})
+        ubuntu_cfg = ubuntu_home / ".config"
+        ubuntu_cfg.mkdir(mode=0o700, exist_ok=True)
+        clear_children(ubuntu_cfg, keep_names={"monitors.xml", "gnome-initial-setup-done", "gnome-initial-setup"})
+        os_ver = "26.04"
+        for line in (root / "etc" / "os-release").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("VERSION_ID="):
+                os_ver = line.split("=", 1)[1].strip().strip('"') or os_ver
+                break
+        gis_dir = ubuntu_cfg / "gnome-initial-setup"
+        gis_dir.mkdir(mode=0o755, exist_ok=True)
+        os.chown(gis_dir, 1000, 1000)
+        for marker in (ubuntu_cfg / "gnome-initial-setup-done", gis_dir / f"upgrade-{os_ver}-done"):
+            if not marker.is_file():
+                marker.write_text("yes\n", encoding="utf-8")
+            os.chown(marker, 1000, 1000)
+            os.chmod(marker, 0o644)
+
+    systemd_user_dir = root / "etc" / "systemd" / "user"
+    systemd_user_dir.mkdir(parents=True, exist_ok=True)
+    for gis_unit in (
+        "gnome-initial-setup-first-login.service",
+        "gnome-initial-setup-upgrade-login.service",
+        "gnome-initial-setup-copy-worker.service",
+    ):
+        unit_link = systemd_user_dir / gis_unit
+        if not unit_link.is_symlink():
+            unit_link.unlink(missing_ok=True)
+            unit_link.symlink_to("/dev/null")
 
     root_home = root / "root"
     if root_home.is_dir():
@@ -152,9 +179,10 @@ def main() -> int:
     dbus_mid.symlink_to("/etc/machine-id")
 
     # 5. Default fan mode = auto
-    fan_dir = root / "var" / "lib" / f"{board}-fan"
+    for legacy_fan_sub in ("fv01-fan", "fv04-fan"):
+        shutil.rmtree(root / "var" / "lib" / legacy_fan_sub, ignore_errors=True)
+    fan_dir = root / "var" / "lib" / "fan-control"
     fan_dir.mkdir(parents=True, exist_ok=True)
-    (fan_dir / "mode").write_text("auto\n", encoding="utf-8")
     (fan_dir / "state").write_text("auto\n", encoding="utf-8")
 
     # 6. Normalize system & module permissions (eliminate world-writable files/dirs)

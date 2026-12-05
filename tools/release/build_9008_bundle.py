@@ -880,8 +880,8 @@ apt-get install -y --no-install-recommends dpkg-dev debhelper ca-certificates gi
 mkdir -p /tmp/pkgbuild
 chmod 1777 /tmp/pkgbuild
 
-if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*.deb >/dev/null 2>&1; then
-    echo "[deb] Compiling qcom-va-driver from radxa-pkg/qcom-va-driver ..."
+if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*+{board}_*.deb >/dev/null 2>&1; then
+    echo "[deb] Compiling patched qcom-va-driver (+{board}) from radxa-pkg/qcom-va-driver ..."
     rm -rf /tmp/pkgbuild/qva && mkdir -p /tmp/pkgbuild/qva
     if [ -d /work/rootfs-devkit/qcom-va-driver/debian ]; then
         rm -rf /cache-src/qcom-va-driver
@@ -892,7 +892,14 @@ if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*.deb >/dev/nu
     fi
     cp -a /cache-src/qcom-va-driver /tmp/pkgbuild/qva/qcom-va-driver
     apt-get build-dep -y --no-install-recommends /tmp/pkgbuild/qva/qcom-va-driver
-    (cd /tmp/pkgbuild/qva/qcom-va-driver && DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us)
+    (
+        cd /tmp/pkgbuild/qva/qcom-va-driver
+        if [ -f /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch ]; then
+            patch -p1 --forward < /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch || true
+            head -n 1 debian/changelog | grep -q "+{board})" || sed -i "1s/)/+{board})/" debian/changelog
+        fi
+        DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us
+    )
     for d in /tmp/pkgbuild/qva/*.deb; do
         [ -f "$d" ] && cp -f "$d" /work/built-debs/
     done
@@ -933,6 +940,21 @@ ls -lh /work/built-debs
     shutil.rmtree(local_out_dir, ignore_errors=True)
     transport.pull_tar_to_dir(f"{remote_work}/built-debs", ["."], local_out_dir, timeout_s=180)
     return sorted(local_out_dir.glob("*.deb"))
+
+
+def select_bundled_debs(rel_pkg_dir: Path, *, include_ungoogled_chromium: bool = False) -> list[Path]:
+    """Select archived .deb packages from release/<board>/packages/ for rootfs installation.
+
+    ungoogled-chromium*.deb archives are opt-in (--install-ungoogled-chromium) and skipped by default.
+    """
+    if not rel_pkg_dir.is_dir():
+        return []
+    selected: list[Path] = []
+    for p in sorted(rel_pkg_dir.glob("*.deb")):
+        if p.name.startswith("ungoogled-chromium") and not include_ungoogled_chromium:
+            continue
+        selected.append(p)
+    return selected
 
 
 def run_host_py(script_rel: str, args_list: list[str], *, timeout_s: int = 600) -> str:
@@ -996,6 +1018,11 @@ def main() -> int:
     ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz to avoid downloading")
     ap.add_argument("--qairt-src", type=Path, help="Optional host QAIRT SDK directory or .tar archive to bundle into /opt/qairt")
     ap.add_argument("--install-google-chrome", action="store_true", help="Install official Google Chrome Stable ARM64 in rootfs")
+    ap.add_argument(
+        "--install-ungoogled-chromium",
+        action="store_true",
+        help="Install archived ungoogled-chromium ARM64 .deb packages from release/<board>/packages/ in rootfs (disabled by default)",
+    )
     ap.add_argument("--extra-deb", type=Path, nargs="*", default=[], help="Additional ARM64 .deb packages to install into rootfs")
     ap.add_argument("--default-user", default="ubuntu", help="Initial admin account in rootfs (default: ubuntu)")
     ap.add_argument("--default-pass", default="password", help="Initial admin password in rootfs (default: password)")
@@ -1096,7 +1123,10 @@ def main() -> int:
     )
 
     rel_pkg_dir = REPO_ROOT / "release" / board / "packages"
-    bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
+    bundled_debs = select_bundled_debs(
+        rel_pkg_dir,
+        include_ungoogled_chromium=bool(args.install_ungoogled_chromium),
+    )
     all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
     need_qcom_va = (
         not args.skip_rootfs
@@ -1144,6 +1174,7 @@ def main() -> int:
         ],
         "qairt_src": str(args.qairt_src.resolve()) if args.qairt_src else None,
         "install_google_chrome": bool(args.install_google_chrome),
+        "install_ungoogled_chromium": bool(args.install_ungoogled_chromium),
         "stages": {
             "1_firmware": "skip" if args.skip_firmware else ("from-backup" if args.firmware_from_backup else f"live ({transport.mode})"),
             "2_kernel": "skip (reuse release/)" if args.skip_kernel else f"build inside isolated {buildroot_dir}",
@@ -1591,12 +1622,18 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
         print(f"[4/6] Skipping rootfs build; reusing {rootfs_img}", flush=True)
     else:
         # Refresh bundled .debs from release/<board>/packages/ so any previously staged .debs are reused automatically
-        bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
+        bundled_debs = select_bundled_debs(
+            rel_pkg_dir,
+            include_ungoogled_chromium=bool(args.install_ungoogled_chromium),
+        )
         all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
         need_qcom_va = (
             not args.skip_userspace_debs
             and board == "fv04"
-            and not any(p.name.startswith("qcom-va-driver_") for p in all_extra_debs)
+            and not any(
+                p.name.startswith("qcom-va-driver_") and f"+{board}" in p.name
+                for p in all_extra_debs
+            )
         )
         need_resources = (
             not args.skip_userspace_debs
@@ -1641,7 +1678,10 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                     ["--board", board, "--package", *(str(p) for p in built_debs)],
                     timeout_s=180,
                 )
-            bundled_debs = sorted(rel_pkg_dir.glob("*.deb")) if rel_pkg_dir.is_dir() else []
+            bundled_debs = select_bundled_debs(
+                rel_pkg_dir,
+                include_ungoogled_chromium=bool(args.install_ungoogled_chromium),
+            )
             all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
 
         ensure_host_git_repo(
@@ -1669,7 +1709,8 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
         )
         rootfs_fp = hashlib.sha256(
             f"{rootfs_input_sha}|{fw_manifest_sha}|{kernel_fp}|{sys_bytes}|"
-            f"{bool(args.install_google_chrome)}|{args.default_user}|{args.default_pass}|{qairt_desc}|"
+            f"{bool(args.install_google_chrome)}|{bool(args.install_ungoogled_chromium)}|"
+            f"{args.default_user}|{args.default_pass}|{qairt_desc}|"
             f"{json.dumps(legacy_qupv3_disable_nodes)}".encode("utf-8")
         ).hexdigest()
 
@@ -2003,7 +2044,8 @@ echo "ROOTFS_READY"
 
     if need_board and args.clean_board_work:
         print(f"      Cleaning bundle workdir {remote_work} on target board (keeping {buildroot_dir} intact)...", flush=True)
-        transport.run_script(f"rm -rf {shlex.quote(remote_work)}", timeout_s=120, as_root=True)
+        transport.remote_tmp_dir = "/tmp"
+        transport.run_script(f"rm -rf {shlex.quote(remote_work)}", timeout_s=60, as_root=True)
 
     # ------------------------------------------------------------------
     # Stage 5: Stage Golden Artifacts into release/<board>/
