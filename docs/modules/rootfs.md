@@ -7,11 +7,11 @@
 ## 1. 目录结构与分层职责
 
 - `rootfs/common/`（**双板共用系统运行策略与板端开源用户态补丁**）：
-  - `overlay-base/`：**双板完全一致的系统运行策略覆盖层**（共 30 项），包括 HDMI/DP 按需启停 GNOME 桌面服务（`qcom-fv-display-ondemand`）、开机三次白灯呼吸转绿灯常亮服务（`qcom-fv-status-led`）、Type-C USB ConfigFS/UDC 守护与 `usb0` `172.16.42.1` DHCP 服务（`qcom-fv-usb-gadget-{setup,watch}`、`qcom-fv-usb-ncm-dhcp`）、音量双键风扇切换服务（`qcom-fv-fan-key-toggle`）、`adbd` 交互式 `bash` 与 `adb reboot bootloader` 增强垫片（`qcom-fv-adbd-shell.c`）、单线重启脚本（`reboot_to_bootloader_clean`）、SD 卡安全弹出包装脚本、同源底板 TC956x+QCA8337 驱动参数、NetworkManager `swp*`/`usb0` 托管与断网遥测禁用策略、Adreno GPU 桌面/OpenCL 环境变量与 `drirc`、VPU 解码节点固定规则（`61-qcom-vpu-dec.rules`）、GNOME 电源按键与自动休眠禁用 `dconf`、APT 自动更新与内核包锁定策略（`nokernel.pref`）以及通用 `sysctl` 参数。
-  - `userspace-src/`：公开 `fastrpc` 补丁（`fastrpc-public-local.patch`，对应上游 [`qualcomm/fastrpc`](https://github.com/qualcomm/fastrpc) 提交 `a56e9d4`）、Gunyah 轻量级用户态虚拟机监视器源码（`gunyah-vmm/`）以及双板自适应 GNOME `Resources` 硬件监控补丁（`qcom-fv-resources-arm64.patch`）。
+  - `overlay-base/`：**双板完全一致的系统运行策略覆盖层**（共 36 项），包括 HDMI/DP 按需启停 GNOME 桌面服务（`qcom-fv-display-ondemand`）、开机三次白灯呼吸转绿灯常亮服务（`qcom-fv-status-led`）、Type-C USB ConfigFS/UDC 守护与 `usb0` `172.16.42.1` DHCP 服务（`qcom-fv-usb-gadget-{setup,watch}`、`qcom-fv-usb-ncm-dhcp`）、基于 `/etc/fan-control.conf` 可热重载的通用风扇温控曲线与音量双键切换服务（`fan-control` / `fanctl`）、`adbd` 交互式 `bash` 与 `adb reboot bootloader` 增强垫片（`qcom-fv-adbd-shell.c`）、GNOME Remote Desktop 智能硬件编码路由与 `RDPGFX -> Fast-Path SurfaceBits (NSCodec / RemoteFX)` 桥接垫片（`qcom-fv-grd-rdpgfx.c`，在具备 VA-API H.264 硬编的 FV04 上对全部客户端默认直通零拷贝 Vulkan + Iris VPU H.264 硬编，在无硬件编码器的 FV01 或显式配置 `QCOM_FV_GRD_MODE=bridge` 时自动切换至 `SurfaceBits` 桥接）、RDP 远程桌面会话标准桌面操作免重复密码弹窗授权规则（`polkit/40-qcom-fv-remote-desktop.rules`）、官方 Google Chrome `chrome-flags.conf` 自动加载 `dpkg-divert` 包装器与 APT 升级同步钩子（`qcom-fv-chrome-flags-sync`、`90qcom-fv-chrome-flags`）、单线重启脚本（`reboot_to_bootloader_clean`）、SD 卡安全弹出包装脚本、同源底板 TC956x+QCA8337 驱动参数、NetworkManager `swp*`/`usb0` 托管与断网遥测禁用策略、Adreno GPU 桌面/OpenCL 环境变量与 `drirc`、VPU 编解码与 DRM Render 节点权限及固定符号链接规则（`61-qcom-vpu-dec.rules`）、GNOME 电源按键与自动休眠禁用 `dconf`、默认全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导、APT 自动更新与内核包锁定策略（`nokernel.pref`）以及通用 `sysctl` 参数。
+  - `userspace-src/`：公开 `fastrpc` 补丁（`fastrpc-public-local.patch`，对应上游 [`qualcomm/fastrpc`](https://github.com/qualcomm/fastrpc) 提交 `a56e9d4`）、`qcom-va-driver` VPU 硬件编码与 GNOME Remote Desktop 兼容补丁（`qcom-va-driver-grd-enc.patch`）、Gunyah 轻量级用户态虚拟机监视器源码（`gunyah-vmm/`）以及双板自适应 GNOME `Resources` 硬件监控补丁（`qcom-fv-resources-arm64.patch`）。
 - `rootfs/board-packages/`（**仅存放与具体 SoC / 板型强绑定的差异化运行配置**）：
-  - `fv01/`（QCS6490 专属）：40-Pin 动态设备树叠加层管理器（`fv01-dtoverlay`）、EUD/CoreSight 调试控制工具（`fv01-eud`）、Type-C NCM+ADB 端点参数、Renesas USB3 固件服务、`cpu1-thermal` 风扇控制实现、Kryo 670 `lscpu` 拓扑显示、QAIRT Hexagon `v68` DSP 路径、WCD9385 耳机+DMIC ALSA UCM2 与 `qcom-venus` 模块加载策略。
-  - `fv04/`（QCS8550 专属）：原厂 `5.15` 与主线双内核隔离单元（`fv04-mainline-generator` 及 `systemd/dropins/`）、Type-C NCM+ADB+ACM 三合一端点参数、音量双键 `25 kHz` PWM 风扇控制实现、WCN7850 国家码与蓝牙就绪服务、GNOME Remote Desktop 首次启动配置、Chrome/`qcom-iris` 零拷贝 VA-API 参数、QAIRT Hexagon `v73` DSP 路径、HDMI+DP+WCD9385 AudioReach UCM2 及 MGLRU 内存调优。
+  - `fv01/`（QCS6490 专属）：40-Pin 动态设备树叠加层管理器（`fv01-dtoverlay`）、EUD/CoreSight 调试控制工具（`fv01-eud`）、Type-C NCM+ADB 端点参数、Renesas USB3 固件服务、默认风扇传感器与曲线配置（`fan/fan-control.conf`）、Kryo 670 `lscpu` 拓扑显示、QAIRT Hexagon `v68` DSP 路径、WCD9385 耳机+DMIC ALSA UCM2 与 `qcom-venus` 模块加载策略。
+  - `fv04/`（QCS8550 专属）：原厂 `5.15` 与主线双内核隔离单元（`fv04-mainline-generator` 及 `systemd/dropins/`）、Type-C NCM+ADB+ACM 三合一端点参数、默认风扇传感器与曲线配置（`fan/fan-control.conf`）、WCN7850 国家码与蓝牙就绪服务、GNOME Remote Desktop 首次启动配置、Chrome/`qcom-iris` 零拷贝 VA-API 参数、QAIRT Hexagon `v73` DSP 路径、HDMI+DP+WCD9385 AudioReach UCM2 及 MGLRU 内存调优。
 - `tools/rootfs/`（**根文件系统装机、脱敏与安装工具**）：
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 ARM64 `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统 OEM 分发前置脱敏清理工具；
@@ -106,13 +106,15 @@ sudo apt-get update && sudo apt-get build-dep -y .
 DEB_BUILD_OPTIONS="parallel=6 nocheck terse" dpkg-buildpackage -B -uc -us
 ```
 
-在 FV04（`qcom-iris`）上供 Google Chrome 与 `ungoogled-chromium` 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.2.0-1`）。运行 `setup_env.py` 或 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 时，宿主机侧会自动预先拉取 `qcom-va-driver` 源码至 `scratch/shared/qcom-va-driver/`；若本地 `release/<board>/packages/` 下缺失 `qcom-va-driver`（FV04）或打入 [`../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch`](../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch) 的定制版 `resources` 软件包，脚本会自动将该源码推送上板并在临时 `overlayfs` 层中现编归档至 `release/<board>/packages/`（板端无需访问 GitHub；默认不现编耗时的 `ungoogled-chromium`，可加 `--install-google-chrome` 直接安装官方 Google Chrome 启用硬解）；也可在 Ubuntu 26.04 ARM64 板端手动编译打包：
+在 FV04（`qcom-iris`）上供 Google Chrome、`ungoogled-chromium`、FFmpeg、GStreamer 与 GNOME Remote Desktop 调用的 `qcom-va-driver`（`qcom_drv_video.so` VA-API 硬编硬解后端）来自公开上游仓库 [`radxa-pkg/qcom-va-driver`](https://github.com/radxa-pkg/qcom-va-driver)（`1.2.0-1`），并打入 [`../../rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch`](../../rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch)（补齐 GNOME Remote Desktop 所需的 `VAConfigAttribEncPackedHeaders`、`VAEncPackedHeaderRawData` AUD 前缀封装、`VAEncMiscParameterTypeSubMbPartPel` 与分数帧率约分，同时保持 FFmpeg MP4 `avcC` 封装默认兼容）。运行 `setup_env.py` 或 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 时，宿主机侧会自动预先拉取 `qcom-va-driver` 源码至 `scratch/shared/qcom-va-driver/`；若本地 `release/<board>/packages/` 下缺失定制版 `qcom-va-driver_*+fv04_*.deb`（FV04）或打入 [`../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch`](../../rootfs/common/userspace-src/qcom-fv-resources-arm64.patch) 的定制版 `resources` 软件包，脚本会自动将该源码与补丁推送上板并在临时 `overlayfs` 层中现编归档至 `release/<board>/packages/`（板端无需访问 GitHub；默认不现编耗时的 `ungoogled-chromium`，可加 `--install-google-chrome` 直接安装官方 Google Chrome 启用硬解）；也可在 Ubuntu 26.04 ARM64 板端手动编译打包：
 
 ```bash
 git clone https://github.com/radxa-pkg/qcom-va-driver.git
 cd qcom-va-driver
+patch -p1 < /path/to/DevKit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch
+sed -i '1s/)/+fv04)/' debian/changelog
 sudo apt-get update && sudo apt-get build-dep -y .
-dpkg-buildpackage -B -uc -us
+DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us
 ```
 
 ### 4.3 编译与运行 Gunyah 轻量级虚拟机监视器（`gunyah-vmm/`）

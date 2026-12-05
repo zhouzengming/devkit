@@ -46,7 +46,7 @@ release/
   --board fv04 `
   --kernel scratch/fv04/images/boot-fv04-7.3.1-ufs.img kernel/linux/out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb `
   --bootloader scratch/fv04/images/u-boot-fv04-uefi.mbn `
-  --package scratch/fv04/qcom-va-driver_1.2.0-1_arm64.deb
+  --package scratch/fv04/qcom-va-driver_1.2.0-1+fv04_arm64.deb
 ```
 
 在 Linux / WSL2 或开发板上核对本地归档产物完整性：

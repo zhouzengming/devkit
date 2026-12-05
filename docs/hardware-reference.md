@@ -29,7 +29,7 @@
 | **原生 USB 与 Type-C** | 双控制器：`a600000` (Type-C, 3.3V QUSB2 + GPIO mux `pi3usb102`) + `8c00000` (Host) | 单控制器：`a600000` (Type-C, 1.2V SNPS eUSB2 + `pm8550b` repeater + I2C `fsa4480@42`) | FV04 在 U-Boot 与 Linux 中均需启用 `pm8550b` eUSB2 电平中继器驱动 |
 | **HDMI 输出与输入** | • HDMI-OUT：**`DSI-0`** -> `LT9611` (`1-0039`)<br>• HDMI-IN：`LT6911C` (`1-002b`) | • HDMI-OUT：**`DSI-1`** (`ae96000`) -> `LT9611` (`0-0039`)<br>• HDMI-IN：`LT6911C` (`0-002b`) | FV04 的 `LT9611` 接在 `DSI-1`（而非 `DSI-0`），音频走 `SECONDARY_MI2S_RX` (`gpio121..124`) |
 | **调试串口** | `uart5` @ `0x00994000` (`gpio22/23`) | `qupv3_1` SE7 `uart@00a9c000` (`gpio26/27`) | 配置 `earlycon` 时切勿混用两板串口基址 |
-| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | FV04 风扇默认运行在 `25 kHz` 并固定由 `CPU0` 驱动 |
+| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | 两板风扇默认均运行在 `25 kHz`（FV04 `pwm-gpio` 固定绑定 `CPU0`） |
 
 ---
 
@@ -45,16 +45,21 @@
 | `0x42` | Onsemi `FSA4480` | Type-C SBU 通道与模拟音频复用开关 |
 | `0x77` | Toshiba `TC9563` | PCIe 交换芯片侧带配置接口（释放下游 M.2 NVMe 与 Renesas USB3 复位） |
 
-### 2.2 QUPv3 串口与 SPI 映射表
+### 2.2 QUPv3 排针 I2C、串口与 SPI 映射表
 
-| 控制器基址 | QUP 引擎 | TLMM 引脚 | 板级用途 |
-| :--- | :--- | :--- | :--- |
-| `0x00a9c000` | `qupv3_1` SE7 | `gpio26` (TX), `gpio27` (RX) | 板载主调试串口 `ttyMSM0`（`115200 8N1`） |
-| `0x00898000` | `qupv3_2` SE6 | `gpio76` (CTS), `gpio77` (RTS), `gpio78` (TX), `gpio79` (RX) | WCN7850 蓝牙 5.4 HCI 高速串口（`hci0`） |
-| `0x00880000` | `qupv3_2` SE0 | `gpio56` (CTS), `gpio57` (RTS), `gpio58` (TX), `gpio59` (RX) | 40-Pin 排针 4 线扩展串口 |
-| `0x00884000` | `qupv3_2` SE1 | `gpio62` (TX), `gpio63` (RX) | 40-Pin 排针 2 线扩展串口 |
-| `0x00888000` | `qupv3_2` SE2 | `gpio64` (MISO), `gpio65` (MOSI), `gpio66` (CLK), `gpio67` (CS) | 40-Pin 排针用户态 SPI (`spidev0.0`) |
-| `0x00a98000` | `qupv3_1` SE6 | `gpio48` (MISO), `gpio49` (MOSI), `gpio50` (CLK), `gpio51` (CS) | SPI-CAN 扩展子卡接口（`mcp2517fd`，`irq=gpio17`，可选叠加 `fv04-can-mcp2517fd.dtbo`） |
+| 控制器基址 | QUP 引擎 | 系统节点 | TLMM 引脚 | 板级用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `0x00a9c000` | `qupv3_1` SE7 | `/dev/ttyMSM0` | `gpio26` (TX), `gpio27` (RX) | 板载主调试串口（`115200 8N1`） |
+| `0x00898000` | `qupv3_2` SE6 | `hci0` | `gpio76` (CTS), `gpio77` (RTS), `gpio78` (TX), `gpio79` (RX) | WCN7850 蓝牙 5.4 HCI 高速串口 |
+| `0x00a80000` | `qupv3_1` SE0 | `/dev/i2c-6` | `gpio28` (SDA), `gpio29` (SCL) | 40-Pin 排针扩展 I2C（`400 kHz`） |
+| `0x00a84000` | `qupv3_1` SE1 | `/dev/i2c-7` | `gpio32` (SDA), `gpio33` (SCL) | 40-Pin 排针扩展 I2C（`400 kHz`） |
+| `0x00a8c000` | `qupv3_1` SE3 | `/dev/i2c-8` | `gpio40` (SDA), `gpio41` (SCL) | 40-Pin 排针扩展 I2C（`400 kHz`） |
+| `0x00a88000` | `qupv3_1` SE2 | `/dev/ttyHS2` | `gpio38` (TX), `gpio39` (RX) | 40-Pin 排针 2 线扩展串口 |
+| `0x00a90000` | `qupv3_1` SE4 | `/dev/ttyHS3` | `gpio46` (TX), `gpio47` (RX) | 40-Pin 排针 2 线扩展串口 |
+| `0x00880000` | `qupv3_2` SE0 | `/dev/ttyHS4` | `gpio56` (CTS), `gpio57` (RTS), `gpio58` (TX), `gpio59` (RX) | 40-Pin 排针 4 线扩展串口 |
+| `0x00884000` | `qupv3_2` SE1 | `/dev/ttyHS5` | `gpio62` (TX), `gpio63` (RX) | 40-Pin 排针 2 线扩展串口 |
+| `0x00888000` | `qupv3_2` SE2 | `/dev/spidev0.0` | `gpio64` (MISO), `gpio65` (MOSI), `gpio66` (CLK), `gpio67` (CS) | 40-Pin 排针用户态 SPI（最高 `12 MHz`） |
+| `0x00a98000` | `qupv3_1` SE6 | `can0`（叠加包） | `gpio48` (MISO), `gpio49` (MOSI), `gpio50` (CLK), `gpio51` (CS) | SPI-CAN 扩展子卡接口（`mcp2517fd`，`irq=gpio17`，叠加 `fv04-can-mcp2517fd.dtbo`） |
 
 ### 2.3 关键电源与复位 GPIO 速查表（FV04）
 

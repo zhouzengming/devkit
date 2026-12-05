@@ -91,7 +91,7 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，启动即校验端口连通性并由宿主机完成全部海外资源预拉取，板端保持境内直连或离线不变）即可自动完成实机全量分区只读备份（自动提权原厂非 root `adbd`）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统，自动切换至大容量 `userdata` 挂载点 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层自动现编 `qcom-va-driver` 硬解驱动与定制版 `resources` 监视器、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动从 `release/shared/` 或 GitHub Releases 获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启 `--resume` 断点续跑与 `*-cache/` 软件包/源码缓存，中断后重跑原命令即可继续；详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，启动即校验端口连通性并由宿主机完成全部海外资源预拉取，板端保持境内直连或离线不变）即可自动完成实机全量分区只读备份（自动提权原厂非 root `adbd`）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统，自动切换至大容量 `userdata` 挂载点 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层自动现编 `qcom-va-driver` 视频编解码驱动与定制版 `resources` 监视器（`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动从 `release/shared/` 或 GitHub Releases 获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启 `--resume` 断点续跑与 `*-cache/` 软件包/源码缓存，中断后重跑原命令即可继续；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 仅依靠实机备份目录 `resources/fv04/recovery/device-backup-*` 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（脚本自动从实机备份裁切全部 LUN 1..4 签名固件、从 `release/shared/` 或 GitHub Releases 校验获取 `xbl_s_devprg_ns.melf` 编程器，并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-fv04` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
@@ -122,12 +122,26 @@ PBL (Boot ROM)
 
 ## 5. 板载功能日常使用说明
 
-### 5.1 USB 复合接口与单线模式切换
+### 5.1 默认凭据、四种连接访问方式与单线模式切换
 
-系统启动后，Type-C 口自动配置为复合设备，无需外接串口即可通过单根数据线维护：
-- **USB ADB**：`adb shell`
-- **USB CDC-NCM 虚拟网卡**：板端固定地址 `172.16.42.1/24`（接口 `usb0`，宿主机可配 `172.16.42.2/24` 直接 SSH）
-- **USB CDC-ACM 虚拟串口**：板端 `/dev/ttyGS0`（`115200 8N1` 登录终端）
+> [!IMPORTANT]
+> **Type-C 接口三合一复合功能提示**：FV04 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可使用下述全部四种方式访问开发板。
+
+- **系统默认账户与登录凭据**：
+  - **本地桌面 / SSH / 串口终端 / `sudo`**：默认用户名 **`ubuntu`**，初始密码 **`password`**（登录后执行 `passwd` 修改系统密码）；
+  - **RDP 远程桌面（端口 `3389`）**：默认用户名 **`ubuntu`**，初始密码 **`password`**（执行 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 可单独修改 RDP 凭据）；
+  - **USB ADB（`adb shell`）**：免密直接进入 `root` 交互式 `bash`（内置 `qcom-fv-adbd-shell` 垫片，支持方向键与历史记录行编辑）。
+- **四种连接与访问方式**：
+  1. **SSH 终端访问（端口 `22`）**：
+     - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
+     - **经千兆网口或 Wi-Fi 访问**：面板网口 `8`（WAN）对应 `swp1`，`9..11`（LAN）对应 `swp2..swp4`，无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
+  2. **RDP 远程图形桌面（端口 `3389`）**：
+     - 系统开机默认启用 `:3389` 服务（未接物理显示器时同样可直接登录），支持使用 Windows `mstsc.exe`、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 连接 **`172.16.42.1:3389`**（走 USB 虚拟网卡高带宽单线直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
+  3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
+     - Type-C 线接入电脑后免驱枚举出标准串口（Windows 设备管理器显示为 `USB 串行设备 (COMx)`，Linux 主机显示为 `/dev/ttyACM0`，对应板端 `/dev/ttyGS0`），按 `115200 8N1` 打开即可使用 `ubuntu` / `password` 登录终端（在 Linux 启动后生效；观察 U-Boot 菜单与早期内核日志请使用硬件串口 `ttyMSM0`）。
+  4. **USB ADB（免密交互终端与文件传输）**：
+     - 在电脑端执行 `adb devices` 查看在线设备，`adb shell` 免密进入板端 `root` 终端，`adb push <本地路径> <板端路径>` / `adb pull <板端路径> <本地路径>` 高速传输文件。
+- **开机状态指示灯**：系统启动后三色指示灯执行三次同步白灯呼吸（约 `6.7s`），随后保持低亮度绿灯常亮（`/sys/class/leds/green/brightness = 1`），关机时自动熄灭。
 
 常用模式切换命令：
 ```bash
@@ -141,27 +155,118 @@ sudo systemctl --reboot-argument=edl reboot
 sudo poweroff
 ```
 
-### 5.2 散热风扇调频与快捷键控制
+### 5.2 散热风扇温控曲线编辑、调频与快捷键控制
 
-- **默认策略**：`qcs8550-fv04.dts` 默认配置 `25 kHz`（周期 `40,000 ns`）PWM 频率与 `35 / 50 / 70 / 80 °C` 四档自动温控曲线，且内核 `pwm-gpio` 高精度定时器自动绑定在最小能效核 `CPU0`（Cortex-A510）上运行，满速（`100%`）自动切换为常高电平零中断模式。
-- **运行时查看或调整 PWM 频率**：
+- **系统内直接编辑温控曲线（免改设备树）**：风扇运行策略由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv04/fan/fan-control.conf`](../../rootfs/board-packages/fv04/fan/fan-control.conf)）控制，`qcs8550-fv04.dts` 中的阶梯参数仅作早期启动与守护服务退出时的内核级防过热兜底。内核 `pwm-gpio` 高精度定时器默认绑定在最小能效核 `CPU0`（Cortex-A510）上运行，`0%` 停转（自动切断 `GPIO43` 5V 供电）与 `100%` 满速时均自动停表输出固定电平、不产生定时器中断。
+- **`/etc/fan-control.conf` 核心配置项**：
+  - `control`：`userspace`（默认，由守护进程按自定义曲线控制）或 `kernel`（交由内核 `step_wise` 控制）；
+  - `curve`：任意多点「温度°C:占空比」曲线（支持百分比或 `0..255` 整数，默认 `35:35%, 50:50%, 70:75%, 80:100%`；低于首点温度减 `stop_hysteresis_c` 时自动停转并切断 5V 供电）；
+  - `curve_mode`：`step`（阶梯分档，默认）或 `linear`（相邻节点线性无级插值）；
+  - `hysteresis_c` / `stop_hysteresis_c`：档位降温回差（默认 `2.0 °C`）与最低档停转回差（默认 `5.0 °C`）；
+  - `pwm_freq_hz`：PWM 频率（范围 `100..100000` Hz，默认 `25000` Hz；填 `default` 保持设备树周期）；
+  - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpuss1-thermal`，支持扩展为 `cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
+- **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/qcom-fv/fan-mode`：
   ```bash
-  # 查看当前 PWM 频率 (Hz) 与占空比 (0..255)
-  cat /sys/class/hwmon/hwmon*/pwm1_freq /sys/class/hwmon/hwmon*/pwm1
-
-  # 动态修改 PWM 频率（例如改为 20000 Hz）
-  echo 20000 | sudo tee /sys/class/hwmon/hwmon*/pwm1_freq
+  sudo fanctl status        # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
+  fanctl check-config       # 修改 /etc/fan-control.conf 后做语法与参数范围校验
+  sudo fanctl reload        # 免重启热重载配置立即生效（等价于 sudo systemctl reload fan-control）
+  sudo fanctl off           # 手动强制停转并切断风扇 5V 供电
+  sudo fanctl auto          # 恢复自动温控模式
+  sudo fanctl toggle        # 在 off 与 auto 之间切换
   ```
-- **物理组合键开关风扇**：同时按下板载 **音量加 + 音量减** 按键，可在「强制关闭风扇并断电」与「恢复自动温控（`auto`）」之间切换。
 
-### 5.3 显示、远程桌面、音频与浏览器硬解
+### 5.3 40-Pin 排针功能控制（I2C / SPI / UART / GPIO / CAN-FD）
 
-- **HDMI 高刷与按需桌面**：连接 HDMI 显示器时自动启动 GNOME Wayland（`LT9611` 支持 `1080p` `60 / 100 / 120 Hz` 切换与息屏唤醒恢复）；未接显示器开机时保持无头模式，节省内存。
-- **RDP 远程桌面**：首次启动服务默认启用 GNOME Remote Desktop（端口 `3389`），无显示器时也可通过标准 RDP 客户端远程连接。
+在搭载标准 `devcfg.mbn` 的 FV04 主线系统下，40-Pin 扩展排针的 I2C、SPI 与高速 UART 总线开机原生就绪（注：若底板运行公版 `2025112013` 旧款 `2025-07-25` `devcfg.mbn`，构建与打包工具会自动隔离未开放权限的 QUPv3 节点以防 XPU 异常）：
+
+| 接口类型 | 系统设备节点 | 控制器基址（QUP 引擎） | 对应 TLMM 引脚 | 默认速率 / 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **I2C** | `/dev/i2c-6` | `0x00a80000`（`qupv3_1` SE0 `i2c0`） | `gpio28` (SDA), `gpio29` (SCL) | `400 kHz` |
+| **I2C** | `/dev/i2c-7` | `0x00a84000`（`qupv3_1` SE1 `i2c1`） | `gpio32` (SDA), `gpio33` (SCL) | `400 kHz` |
+| **I2C** | `/dev/i2c-8` | `0x00a8c000`（`qupv3_1` SE3 `i2c3`） | `gpio40` (SDA), `gpio41` (SCL) | `400 kHz` |
+| **UART** | `/dev/ttyHS2` | `0x00a88000`（`qupv3_1` SE2 `uart2`） | `gpio38` (TX), `gpio39` (RX) | 2 线串口（`dialout` 组可读写） |
+| **UART** | `/dev/ttyHS3` | `0x00a90000`（`qupv3_1` SE4 `uart4`） | `gpio46` (TX), `gpio47` (RX) | 2 线串口 |
+| **UART** | `/dev/ttyHS4` | `0x00880000`（`qupv3_2` SE0 `uart8`） | `gpio56` (CTS), `gpio57` (RTS), `gpio58` (TX), `gpio59` (RX) | 4 线硬件流控串口 |
+| **UART** | `/dev/ttyHS5` | `0x00884000`（`qupv3_2` SE1 `uart9`） | `gpio62` (TX), `gpio63` (RX) | 2 线串口 |
+| **SPI** | `/dev/spidev0.0` | `0x00888000`（`qupv3_2` SE2 `spi10`） | `gpio64` (MISO), `gpio65` (MOSI), `gpio66` (CLK), `gpio67` (CS) | 用户态 `spidev`（最高 `12 MHz`） |
+| **CAN-FD（可选）** | `can0` | `0x00a98000`（`qupv3_1` SE6 `spi6`） | `gpio48..51` + 中断 `gpio17` | 需外接 `MCP2517FD/2518FD` 子卡并启用叠加包 |
+
+常用排针操作示例（系统已预装 `i2c-tools`、`gpiod` 与 `can-utils`）：
+```bash
+# 1. 扫描排针 I2C 总线外设（以 /dev/i2c-6 为例）
+sudo i2cdetect -y -r 6
+
+# 2. 通过字符设备 libgpiod 操作空闲排针 GPIO（先确认 f100000.pinctrl 对应的 gpiochip 编号，通常为 gpiochip8）
+gpiodetect | grep f100000.pinctrl
+sudo gpioget -c /dev/gpiochip8 <gpio编号>
+sudo gpioset -c /dev/gpiochip8 <gpio编号>=1
+
+# 3. 配置并使用排针高速串口（以 4 线串口 /dev/ttyHS4 为例）
+stty -F /dev/ttyHS4 115200 cs8 -cstopb -parenb -crtscts
+
+# 4. 接入 MCP2517FD/2518FD 扩展子卡时：在 /boot/extlinux/extlinux.conf 默认启动项下添加
+#    FDTOVERLAYS /boot/overlays/fv04-can-mcp2517fd.dtbo 重启后拉起 CAN-FD 接口
+sudo ip link set can0 up type can bitrate 500000 dbitrate 2000000 fd on
+candump can0
+```
+
+### 5.4 显示、远程桌面、音频与 VPU 硬编硬解
+
+- **HDMI 高刷与桌面启动策略**：`LT9611` 支持 `1080p` `60 / 100 / 120 Hz` 刷新率切换与息屏唤醒恢复。系统默认停留在登录页（不自动登录桌面）并已全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导；为保证无物理显示器接入时 `:3389` 系统级 RDP 仍可直接远程登录，FV04 开机默认拉起 `gdm.service`（若无需远程桌面且希望无显示器开机时停用本地 `gdm` 节省内存，可执行 `sudo systemctl disable --now gnome-remote-desktop.service && sudo /usr/local/sbin/qcom-fv-display-ondemand.sh stop`，后续插入 HDMI/DP 显示器仍会自动拉起桌面）。
+- **RDP 远程桌面 VPU H.264 硬编与免重复鉴权**：默认启用 GNOME Remote Desktop（端口 `3389`，默认凭据 `ubuntu` / `password`），并内置活跃远程会话 Polkit 授权规则（`/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules`），使 `sudo` / `netdev` 用户在远程桌面执行网络配置、色彩管理与软件源查询时免除重复密码弹窗。板端安装 `qcom-va-driver`（`>= 1.2.0-1+fv04`）后，所有支持 H.264 的 RDP 客户端（标准 x64 Windows `mstsc.exe`、Linux `xfreerdp3` / Remmina / GNOME Connections、macOS / iOS `Windows App` 等）默认直连 **Turnip Vulkan 零拷贝 + `qcom-iris-encoder`（`/dev/video-enc0`）硬件 H.264（`AVC444v2` / `AVC420`）编码管线**。
+  - 若客户端为同时安装了 `IddCx` 虚拟显示驱动（如向日葵 `OrayIddDriver`）的 Windows 11 ARM64 主机，`mstsc.exe` 在默认 `EnableHardwareMode=1` 下可能触发客户端侧 D3D11 离屏交换链黑屏（仅显示鼠标）；可在该 Windows 客户端执行 `reg add "HKCU\Software\Microsoft\Terminal Server Client" /v EnableHardwareMode /t REG_DWORD /d 0 /f` 关闭 `mstsc` 本地 D3D11 呈现器（继续使用板端 VPU H.264 硬编），或在板端设置环境变量 `QCOM_FV_GRD_MODE=bridge` 切换至 Fast-Path `SurfaceBits`（`NSCodec` / `RemoteFX`）桥接模式。
 - **音频切换**：ALSA UCM2（`QCS8550-FV04`）同时支持 **HDMI 数字音频输出**（经定制 `QCS8550-FV04-tplg.bin` `SECONDARY_MI2S_RX`）与 **3.5mm / Type-C 耳机模拟音频**（默认启用 `CLS_H_LP` 低底噪模式与 `-12 dB` 对称增益）。
-- **Chrome / Chromium 硬件视频解码**：安装 `qcom-va-driver` 后，官方 Google Chrome 与定制版 `ungoogled-chromium` 均可直接通过 VA-API 调用 `qcom-iris` VPU 零拷贝硬解 H.264 / HEVC / VP9 / AV1 视频（环境变量与启动参数已预置于 `rootfs/board-packages/fv04/`）。
+- **浏览器零拷贝硬解与自定义参数扩展**：安装官方 Google Chrome 时，`qcom-fv-chrome-flags-sync`（配合 APT 钩子 `/etc/apt/apt.conf.d/90qcom-fv-chrome-flags`）通过 `dpkg-divert` 自动包装启动入口并在每次浏览器升级后自动保持，无论是从桌面图标还是命令行启动均自动加载系统级 `/etc/opt/chrome/chrome-flags.conf` 启用原生 Wayland 与 `DRM_PRIME_2` DMA-BUF 零拷贝硬解。如需追加个人浏览器参数，写入 `~/.config/chrome-flags.conf` 即可（每行一个参数，包装器会自动合并 `--enable-features` 与 `--disable-features`）。
+- **VA-API 硬件视频编解码（浏览器 / FFmpeg / GStreamer）**：安装 `qcom-va-driver`（`1.2.0-1+fv04`）后：
+  - **硬件解码**：官方 Google Chrome、定制版 `ungoogled-chromium`、FFmpeg 与 GStreamer 可通过 `/dev/video-dec0` 硬解 H.264 / HEVC / VP9 / AV1（最高 4K）；
+  - **硬件编码**：FFmpeg（`h264_vaapi`、`hevc_vaapi`）与 GStreamer（`vah264enc`、`vah265enc`）可通过 `/dev/video-enc0` 硬编 H.264（8-bit）与 HEVC（`Main` 8-bit 及 `Main10` 10-bit `P010`，支持 `Main` / `High Tier`，实测 `1080p` 8-bit > 500 fps、10-bit > 460 fps、`4K` 8-bit > 150 fps、10-bit ~ 98 fps，支持 EGL/Vulkan DMA-BUF 零拷贝直通）：
+    ```bash
+    # FFmpeg H.264 8-bit / HEVC Main10 10-bit VA-API 硬编示例
+    ffmpeg -vaapi_device /dev/dri/renderD128 -f lavfi -i testsrc2=size=1920x1080:rate=60 \
+      -vf 'format=nv12,hwupload' -c:v h264_vaapi -b:v 10M -frames:v 300 out_h264.mp4
+    ffmpeg -vaapi_device /dev/dri/renderD128 -f lavfi -i testsrc2=size=3840x2160:rate=30 \
+      -vf 'format=p010,hwupload' -c:v hevc_vaapi -profile:v main10 -b:v 20M -frames:v 150 out_hevc10.mp4
 
-### 5.4 运行 Gunyah 多核 Linux 虚拟机（`/dev/gunyah`）
+    # GStreamer HEVC 8-bit / 10-bit VA-API 硬编示例
+    gst-launch-1.0 videotestsrc num-buffers=300 ! video/x-raw,format=P010_10LE,width=1920,height=1080,framerate=60/1 \
+      ! vah265enc bitrate=10000 ! h265parse ! mp4mux ! filesink location=out_hevc10.mp4
+    ```
+
+### 5.5 Wi-Fi 7 国家码与 6 GHz 频段控制（`fv04-wifi-regdom`）
+
+板载 `WCN7850`（`ath12k`）支持 2.4 / 5 / 6 GHz 三频 Wi-Fi 7，系统默认开机应用 `CN` 监管域（关闭 6 GHz）。可通过预装的 `/usr/local/sbin/fv04-wifi-regdom` 查看状态、临时切换国家码或限制发射功率、以及持久化开机默认监管域：
+
+```bash
+sudo fv04-wifi-regdom status                # 查看当前无线监管域与 6 GHz 频段开启状态
+sudo fv04-wifi-regdom hk                    # 临时切换至 HK（解锁 5945-6425 MHz 6 GHz 频段）
+sudo fv04-wifi-regdom us --limit-dbm 20     # 临时切换至 US（5925-7125 MHz）并限制最大发射功率为 20 dBm
+sudo fv04-wifi-regdom cn                    # 切回 CN 默认合规模式并关闭 6 GHz
+sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regdom 开机持久化并立即应用
+```
+
+### 5.6 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
+
+- **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示 8 核三丛集 CPU、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
+- **Adreno 740 GPU 与公开 FastRPC 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（已设置 `RUSTICL_ENABLE=freedreno`）及 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/60-qcom-fv-gpu.conf`），同时默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接，安装 QAIRT SDK 至 `/opt/qairt` 后即可直接运行 Hexagon HTP `v73` 模型推理）：
+  ```bash
+  vulkaninfo --summary                      # 验证 Turnip Adreno 740 Vulkan 1.4
+  clinfo --list                             # 验证 RustiCL Adreno 740 OpenCL 3.0
+  systemctl status cdsprpcd adsprpcd        # 查看 Hexagon CDSP / ADSP FastRPC 服务状态
+  ```
+- **Docker 容器直通 GPU + VPU + Hexagon NPU**：`ubuntu` 用户默认已加入 `docker`、`render`、`video`、`fastrpc` 组，可通过映射对应字符设备与只读库目录在容器内同时调用 Vulkan / OpenCL、VPU 硬编硬解与 Hexagon NPU：
+  ```bash
+  docker run --rm -it \
+    --device /dev/dri \
+    --device /dev/video17 --device /dev/video18 \
+    --device /dev/dma_heap/system \
+    --device /dev/fastrpc-cdsp --device /dev/fastrpc-cdsp-secure \
+    -v /dsp:/dsp:ro -v /usr/local/lib:/usr/local/lib:ro \
+    -e RUSTICL_ENABLE=freedreno -e LIBVA_DRIVER_NAME=qcom \
+    ubuntu:26.04 bash
+  ```
+- **静默运行与包锁定保护**：系统默认已禁用 `apt-daily`、`unattended-upgrades` 等全部后台自动更新定时器，并通过 `/etc/apt/preferences.d/nokernel.pref` 与 `apt-mark hold` 锁定主线内核、`qcom-va-driver` 及定制版 `resources` 软件包，日常执行 `sudo apt update && sudo apt upgrade` 不会覆盖板级内核与硬件加速驱动。
+
+### 5.7 运行 Gunyah 多核 Linux 虚拟机（`/dev/gunyah`）
 
 板端可使用 [`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供的轻量级 VMM 在 `/dev/gunyah` 上启动多核 Secondary Linux 虚拟机（编译与打包参数见 [`../modules/rootfs.md`](../modules/rootfs.md)）：
 

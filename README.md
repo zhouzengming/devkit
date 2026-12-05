@@ -20,14 +20,71 @@
 
 ---
 
-## 2. 文档导航 (`docs/`)
+## 2. 系统默认凭据、连接访问与定制功能总览
+
+### 2.1 默认账户与登录凭据
+
+| 登录通道 | 默认用户名 | 默认密码 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **本地桌面 / SSH / 串口终端 / `sudo`** | `ubuntu` | `password` | 适用于 GNOME 登录页、OpenSSH、板载硬件串口 `ttyMSM0` 及 Type-C 虚拟串口 `ttyGS0`；登录后可执行 `passwd` 修改密码 |
+| **RDP 远程桌面（端口 `3389`）** | `ubuntu` | `password` | FV04 开机默认启用系统级 RDP；执行 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 可单独修改凭据 |
+| **USB ADB（`adb shell`）** | `root` | 免密直连 | 内置 `qcom-fv-adbd-shell` 交互增强垫片，默认进入支持方向键与历史记录编辑的交互式 `bash` |
+
+### 2.2 开发板连接与访问方式（SSH / RDP / USB 虚拟串口 / ADB）
+
+> [!IMPORTANT]
+> **Type-C 接口三合一复合功能提示**：开发板上的 **Type-C 口**通过单根数据线连接电脑后，系统会自动将其枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的多功能复合设备。即使不连接网线、Wi-Fi、HDMI 显示器或硬件调试串口，也可仅凭单根 USB 数据线直接使用下述全部四种访问方式。
+
+| 访问方式 | 连接地址 / 端口参数 | 操作说明 |
+| :--- | :--- | :--- |
+| **1. SSH 终端与文件传输** | • **USB 虚拟网卡**：`172.16.42.1:22`<br>• **有线 / Wi-Fi**：`<局域网IP>:22` | 开发板 `usb0` 固定地址为 `172.16.42.1/24` 并开启自动 DHCP，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1` 或 `scp` 传输文件（若旧款主机驱动未自动获取 IP，手动将该 USB 网卡设为 `172.16.42.2/24` 即可）；接入面板网口 `swp1..swp4` 或连接 `wlan0` 后亦可通过局域网 IP 访问。 |
+| **2. RDP 远程图形桌面** | • **USB 虚拟网卡**：`172.16.42.1:3389`<br>• **有线 / Wi-Fi**：`<局域网IP>:3389` | 使用 Windows「远程桌面连接」（`mstsc.exe`）、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 输入 `172.16.42.1`（单线低延迟直连）或局域网 IP，凭据填 `ubuntu` / `password`。FV04 开机默认自启（无 HDMI 显示器也可直接登录）；FV01 按需执行 `sudo systemctl enable --now gdm.service gnome-remote-desktop.service` 开启。 |
+| **3. USB 虚拟串口** | • **电脑端**：`COMx`（Windows）/ `/dev/ttyACM0`（Linux）<br>• **参数**：`115200 8N1` | Type-C 线接入电脑后免驱枚举出标准 CDC-ACM 串口（对应板端 `/dev/ttyGS0`），使用任意串口终端打开并输入 `ubuntu` / `password` 即可登录。该串口在 Linux 内核启动后生效；如需查看 U-Boot 引导菜单或早期启动日志，请连接板载硬件串口 `ttyMSM0`。 |
+| **4. USB ADB** | USB 直连（`adb devices`） | 电脑安装 Android Platform Tools 后执行 `adb shell` 免密直入板端 `root` 交互式 `bash`，支持 `adb push <本地> <板端>` 与 `adb pull <板端> <本地>` 高速传输文件。 |
+
+### 2.3 定制版 Ubuntu 26.04 LTS 独有功能速查
+
+相比上游公版镜像与原厂旧版系统，本仓库构建的 Ubuntu 26.04 LTS 系统内置以下板级增强能力（操作细节见对应单板使用指南）：
+
+| 功能模块 | 双板共用特性（FV01 & FV04） | 单板专属特性 |
+| :--- | :--- | :--- |
+| **Type-C 单线复合运维** | 单根数据线同时提供 **USB ADB + `usb0` CDC-NCM 虚拟网卡（板端固定 `172.16.42.1/24` 并开启自动 DHCP）+ `/dev/ttyGS0` 虚拟串口**；支持命令行免短接切入 Fastboot 或 `9008` EDL | — |
+| **可热重载风扇温控与双键开关** | 直接编辑 `/etc/fan-control.conf` 自定义任意多点温度曲线、`step`/`linear` 调速、回差、默认 `25 kHz` PWM 频率及多传感器最高温联动，`sudo fanctl reload` 免重启热生效；同时按下**音量加 + 音量减**物理按键一键切换风扇开关并切断 5V 供电（跨重启保留） | FV04 内核 `pwm-gpio` 定时器固定亲和 `CPU0` 能效核，停转与满速自动停表零中断 |
+| **40-Pin 排针与扩展接口控制** | 原生暴露 `libgpiod` 字符设备（`gpiodetect` / `gpioget` / `gpioset`）、`i2c-dev`、`spidev` 与 `ttyHS*` 高速串口，预装 `i2c-tools`、`gpiod` 与 `can-utils` | • **FV01**：通过 `fv01-dtoverlay` 免重启热加载 / 卸载 RPi 40-Pin 与高通 40-Pin 的 I2C/SPI/UART 叠加包，或配置启动静态叠加（CAN / DSI / CSI）<br>• **FV04**：40-Pin 三路 I2C（`i2c-6..8`）、四路 UART（`ttyHS2..5`）与 `spidev0.0` 开机原生就绪，另附 `fv04-can-mcp2517fd.dtbo` CAN-FD 叠加包 |
+| **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver` 支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-venus` 支持 H.264/HEVC V4L2 硬件编解码 |
+| **RDP 远程桌面加速与免弹窗策略** | `qcom-fv-grd-rdpgfx.so` 自动识别硬件编码能力；内置活跃远程会话 Polkit 规则（`40-qcom-fv-remote-desktop.rules`）免除标准桌面操作重复密码弹窗；全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导 | • **FV04**：开机默认启用 `:3389` RDP，直通 Turnip Vulkan 零拷贝 + Iris VPU H.264 硬编<br>• **FV01**：自动桥接至 `Fast-Path SurfaceBits`（无显示器开机默认停用本地 `gdm` 节省内存） |
+| **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
+| **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
+
+### 2.4 板端常用控制命令速查
+
+```bash
+# 1. 散热风扇状态查询、模式切换与 /etc/fan-control.conf 修改后热重载（亦可同时按住板载「音量加 + 音量减」切换）
+sudo fanctl status                  # 查看当前曲线、传感器峰值温度、占空比与 PWM 频率（默认 25000 Hz）
+sudo fanctl off                     # 强制停转风扇并切断 5V 供电（恢复自动温控执行 sudo fanctl auto 或 toggle）
+fanctl check-config && sudo fanctl reload
+
+# 2. 40-Pin 排针控制（FV01 使用 fv01-dtoverlay 免重启热切换复用功能；FV04 总线开机原生常开）
+fv01-dtoverlay list && fv01-dtoverlay pins               # [FV01] 查看可用 40-Pin 叠加包与当前激活引脚节点
+sudo fv01-dtoverlay enable fv01-rpi-spi12 --now          # [FV01] 立即热加载 SPI12 并写入开机自启（disable --now 热卸载）
+i2cdetect -l && ls /dev/spidev* /dev/ttyHS*              # [双板] 查看已启用的排针 I2C、SPI 与高速 UART 节点
+
+# 3. 单板专属射频 / 调试 / 单线切模式工具
+sudo fv04-wifi-regdom status        # [FV04] 查看或切换 Wi-Fi 7 国家码与 6 GHz 频段（支持 cn | hk | us | set-default）
+sudo fv01-eud status                # [FV01] 查看或动态启停高通 EUD 调试口与 CoreSight 追踪（支持 on | off | trace-stm）
+sudo /usr/local/sbin/reboot_to_bootloader_clean          # [双板] 单线有序重启进入 Fastboot（进 9008 用 systemctl --reboot-argument=edl reboot）
+```
+
+---
+
+## 3. 文档导航 (`docs/`)
 
 全仓所有文档统一集中于 [`docs/`](docs/) 目录下，请按目标跳转对应指南：
 
 | 类别 | 文档入口 | 适用内容 |
 | :--- | :--- | :--- |
-| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、9008 刷机、DTBO 排针叠加层与日常维护 |
-| | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、9008 刷机、风扇/音频/硬解/Gunyah VM 使用 |
+| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、9008 刷机、风扇控制、`fv01-dtoverlay` 排针控制、`fv01-eud` 与日常维护 |
+| | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、9008 刷机、风扇控制、40-Pin 排针、RDP/VA-API、`fv04-wifi-regdom` 与 Gunyah VM 使用 |
 | | [FV01 Project Mu UEFI 指南（待实现）](docs/fv01/project-mu-uefi-guide.md) | **待实现（尚未实机验证）**：EDK2 二级 UEFI + ACPI 6.4 桌面引导离线草案与后续联调说明 |
 | | [双板硬件与引脚速查手册](docs/hardware-reference.md) | FV04 vs FV01 全子系统对照、总线地址、GPIO 映射与原厂固件包结构说明 |
 | **分模块构建手册** | [内核构建指南](docs/modules/kernel.md) | 检出 [`zhouzengming/linux`](https://github.com/zhouzengming/linux)（`qcom-fv/7.3.1`）与编译 `Image` / `.dtb` / `.deb` |
@@ -38,7 +95,7 @@
 
 ---
 
-## 3. 快速上手：全流程自动构建刷入与分步调试
+## 4. 快速上手：全流程自动构建刷入与分步调试
 
 > [!WARNING]
 > **刷机前请务必备份原机内数据**：
@@ -47,7 +104,7 @@
 
 由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），可根据需求选择**全流程一键脚本**或**分模块手动构建试跑**。
 
-### 3.1 全流程脚本一键构建与 9008 刷入（从克隆到上板）
+### 4.1 全流程脚本一键构建与 9008 刷入（从克隆到上板）
 
 当宿主机（Windows）已安装 Python 3.10+、Git、ADB/Fastboot 与高通 QPST（含 `QSaharaServer.exe` 与 `fh_loader.exe`），且开发板运行原厂 Ubuntu（含 FV04 同源犀牛派 X1 官方 Ubuntu）、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过单根 USB 数据线接入 ADB（或连通 SSH）时，可按以下 4 条命令完成端到端环境准备、隔离构建、干跑校验与纯 USB 9008 刷入（下方以 `fv04` 为例，`fv01` 将 `--board fv04` 替换为 `--board fv01` 即可；注：原厂 Android 系统不支持直接在线构建起步，可直接跳至第 3、4 步刷入已构建好的 9008 刷机包）：
 
@@ -83,7 +140,7 @@ python tools/setup_env.py --board fv04 --prepare-board
 
 ---
 
-### 3.2 分模块手动构建与内存零刷写试跑
+### 4.2 分模块手动构建与内存零刷写试跑
 
 若仅需单独编译内核、在不改动板载分区的条件下通过内存临时引导试跑，或分步定制各工程模块，可按以下步骤执行：
 
@@ -148,7 +205,7 @@ fastboot boot scratch/fv04/images/boot-fv04-test.img
 
 ---
 
-## 4. 目录结构说明
+## 5. 目录结构说明
 
 ```text
 DevKit/             # 每个一级目录下均附有 README.md 说明当前目录内容与使用方法
@@ -166,7 +223,7 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 
 ---
 
-## 5. 开源许可与固件说明
+## 6. 开源许可与固件说明
 
 - 本仓库内的原创脚本、设备树源码、系统配置与内核/引导器补丁遵循各自文件头声明的开源协议（如 `GPL-2.0-only`、`BSD-3-Clause` 或 `MIT`）。
 - 本仓库**不包含也不分发任何高通或板卡厂商的闭源专有二进制固件**（如 `.mbn`、`.elf`、`.bin` 或完整刷机镜像）；运行所需的专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中自行提取。

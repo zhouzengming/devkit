@@ -155,48 +155,119 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ## 6. 日常功能使用与常见问题排障
 
-### 6.1 单线重启进入 Fastboot 或 9008 EDL 模式
+### 6.1 默认凭据、四种连接访问方式与单线模式切换
+
+> [!IMPORTANT]
+> **Type-C 接口三合一复合功能提示**：FV01 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可通过 SSH、RDP、虚拟串口或 ADB 访问开发板。
+
+- **系统默认账户与登录凭据**：
+  - **本地桌面 / SSH / 串口终端 / `sudo` / RDP**：默认管理员用户名 **`ubuntu`**，初始密码 **`password`**（登录后执行 `passwd` 修改系统密码；启用 RDP 时可通过 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 修改远程桌面凭据）；
+  - **USB ADB（`adb shell`）**：免密直接进入 `root` 交互式 `bash`（内置 `qcom-fv-adbd-shell` 垫片，支持方向键与历史记录行编辑）。
+- **四种连接与访问方式**：
+  1. **SSH 终端访问（端口 `22`）**：
+     - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
+     - **经千兆网口或 Wi-Fi 访问**：面板网口 `8`（WAN）对应 `swp1`，`9..11`（LAN）对应 `swp2..swp4`，无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
+  2. **RDP 远程图形桌面（端口 `3389`）**：
+     - FV01 无物理显示器连接时默认停用 `gdm` 以节省内存；如需无头远程桌面，执行一次 `sudo grdctl --system rdp enable && sudo grdctl --system rdp set-credentials ubuntu password && sudo systemctl enable --now gdm.service gnome-remote-desktop.service`，随后即可通过 Windows `mstsc.exe`、macOS `Windows App` 或 Linux `Remmina` 连接 **`172.16.42.1:3389`**（USB 虚拟网卡直连）或 **`<局域网IP>:3389`**。
+  3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
+     - Type-C 线接入电脑后免驱枚举出标准串口（Windows 设备管理器显示为 `USB 串行设备 (COMx)`，Linux 主机显示为 `/dev/ttyACM0`，对应板端 `/dev/ttyGS0`），按 `115200 8N1` 打开即可使用 `ubuntu` / `password` 登录终端（在 Linux 启动后生效；观察 U-Boot 菜单与早期内核日志请使用硬件串口 `ttyMSM0`）。
+  4. **USB ADB（免密交互终端与文件传输）**：
+     - 在电脑端执行 `adb devices` 查看在线设备，`adb shell` 免密进入板端 `root` 终端，`adb push <本地路径> <板端路径>` / `adb pull <板端路径> <本地路径>` 高速传输文件。
 
 ```bash
-# 重启进入 U-Boot / ABL Fastboot 模式（USB VID:PID = 18D1:D00D）
-sudo systemctl reboot bootloader
+# 有序卸载 USB Gadget 后重启进入 U-Boot / ABL Fastboot 模式（USB VID:PID = 18D1:D00D）
+sudo /usr/local/sbin/reboot_to_bootloader_clean
 
 # 免拆机短接重启进入高通 9008 Emergency Download 模式（USB VID:PID = 05C6:9008）
 sudo systemctl --reboot-argument=edl reboot
 ```
 
-### 6.2 启用 40-Pin 排针扩展功能（`fv01-dtoverlay` 与 `FDTOVERLAYS`）
+### 6.2 40-Pin 排针功能控制（`fv01-dtoverlay` 热加载、静态叠加与总线操作）
 
-主线内核编译会同步产出扩展排针、DSI 与 CSI 的 `.dtbo` 叠加包并存放于板端 `/boot/overlays/`，可通过板端预装的 `/usr/local/bin/fv01-dtoverlay` 动态管理：
-- **运行时免重启热加载 / 卸载（基于 `of_configfs`）**：
+FV01 同时引出树莓派标准 40-Pin 排针与高通扩展 40-Pin 排针。主线内核编译产出的 `.dtbo` 叠加包存放于板端 `/boot/overlays/`，由预装的 `/usr/local/bin/fv01-dtoverlay` 统一执行引脚冲突检查、运行期免重启热切换与开机持久化管理：
+
+| 叠加包名称 | 所属接口 | 占用引脚（TLMM） | 功能说明 | 加载方式 |
+| :--- | :---: | :--- | :--- | :---: |
+| `fv01-rpi-i2c0` | RPi 40-Pin | Pins 3/5（`gpio0/1`） | `QUP0_SE0` I2C0（`100 kHz`） | 热加载 / 静态 |
+| `fv01-rpi-i2c2` | RPi 40-Pin | Pins 27/28（`gpio8/9`） | `QUP0_SE2` ID I2C2（`100 kHz`） | 热加载 / 静态 |
+| `fv01-rpi-uart3` | RPi 40-Pin | Pins 8/10（`gpio14/15`） | `QUP0_SE3` 2 线串口 UART3 | 热加载 / 静态 |
+| `fv01-rpi-spi12` | RPi 40-Pin | Pins 19/21/23/24（`gpio48..51`） | `QUP1_SE4` 硬件 SPI12（`/dev/spidev12.0`） | 热加载 / 静态 |
+| `fv01-rpi-i2c12` / `fv01-rpi-uart12` | RPi 40-Pin | Pins 19/21 或 23/24 | 拆分复用 `QUP1_SE4` 为 I2C12 或 UART12（其余两脚保持 GPIO） | 热加载 / 静态 |
+| `fv01-rpi-40pin-gpclk` | RPi 40-Pin | Pins 7/32/33（`gpio76..78`） | `GCC_GP1/2/3` 时钟输出 | `boot-enable` |
+| `fv01-qcom-spi9` / `i2c9` / `uart9` | 高通 40-Pin | Pins 1/3/5/7（`gpio36..39`） | `QUP1_SE1` 硬件 SPI9（`/dev/spidev9.0`）、I2C9 或 UART9 | 热加载 / 静态 |
+| `fv01-qcom-spi14` / `i2c14` / `uart14` | 高通 40-Pin | Pins 11/13/15/17（`gpio56..59`） | `QUP1_SE6` 硬件 SPI14（`/dev/spidev14.0`）、I2C14 或 UART14 | 热加载 / 静态 |
+| `fv01-can-mcp2517fd` | 高通 40-Pin | Pins 37/39（`gpio16..19`, `irq=24`） | `QUP0_SE4` SPI4 + `MCP2517FD/2518FD` CAN-FD | 热加载 / `boot-enable` |
+| `fv01-dsi-rpi-7inch` / `fv01-csi*` | DSI / CSI | 板载 22P / 30P FPC 座 | 树莓派 7 寸 DSI 屏幕、`IMX477` 与树莓派 CSI 相机 | `boot-enable` |
+
+常用排针管理与外设读写命令（系统已预装 `i2c-tools`、`gpiod` 与 `can-utils`）：
+```bash
+# 1. 查看全部叠加包状态与当前已生成的 I2C / SPI / UART 节点
+fv01-dtoverlay list
+fv01-dtoverlay pins
+
+# 2. 运行时免重启单次热加载 / 热卸载（卸载后引脚立即释放回通用 GPIO）
+sudo fv01-dtoverlay load fv01-rpi-spi12
+sudo fv01-dtoverlay unload fv01-rpi-spi12
+
+# 3. 写入 /etc/fv01-dtoverlay.conf 开机自动热加载并立即生效（开机后仍可随时 unload）
+sudo fv01-dtoverlay enable fv01-rpi-i2c0 --now
+sudo fv01-dtoverlay disable fv01-rpi-i2c0 --now
+
+# 4. 启动早期 U-Boot FDTOVERLAYS 静态叠加（写入 /boot/extlinux/extlinux.conf，重启生效）
+sudo fv01-dtoverlay boot-enable fv01-can-mcp2517fd
+sudo fv01-dtoverlay boot-disable fv01-can-mcp2517fd
+
+# 5. 使用 libgpiod 读写未复用的开放排针 GPIO（先通过 gpiodetect 查看 pinctrl 对应的 gpiochip）
+gpiodetect
+sudo gpioget -c /dev/gpiochip0 <gpio编号>
+sudo gpioset -c /dev/gpiochip0 <gpio编号>=1
+```
+
+> **安全注意事项**：请勿在 `QCS6490` 上读取 `/sys/kernel/debug/gpio`（全量遍历会触碰受 TrustZone / XPU 保护的内部引脚并触发硬件异常复位）；查看排针状态与控制引脚请统一使用 `fv01-dtoverlay pins` 与字符设备工具 `gpioget` / `gpioset`。
+
+### 6.3 散热风扇温控曲线编辑、物理双键与状态指示灯控制
+
+- **系统内编辑温控曲线与物理双键切换**：风扇策略与 FV04 统一由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv01/fan/fan-control.conf`](../../rootfs/board-packages/fv01/fan/fan-control.conf)）配置，设备树 `cpu1-thermal` 参数仅作为早期启动与服务退出时的内核级兜底。可直接编辑 `/etc/fan-control.conf` 修改控制方式（`control = userspace|kernel`）、任意多点温度—占空比曲线（`curve`，默认 `35:35%, 50:50%, 70:75%, 80:100%`，低于首点减 `stop_hysteresis_c` 自动切断 `GPIO82` 5V 供电停转）、调速模式（`step` 阶梯分档或 `linear` 线性无级插值）、降温与停转回差（默认 `2.0 °C` / `5.0 °C`）、PWM 频率（`pwm_freq_hz`，默认 `25000` Hz，范围 `100..100000`）及多热源最高温联动（`sensors`，默认 `cpu1-thermal`，支持扩展为 `cpu*-thermal, gpuss-*-thermal, nspss-*-thermal, nvme`），修改后热重载立即生效；同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`）可在「关闭风扇并切断 5V 供电（`off`）」与「恢复自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/qcom-fv/fan-mode`：
   ```bash
-  # 查看可用叠加包、引脚分配与当前激活状态
-  fv01-dtoverlay list
-  fv01-dtoverlay pins
-
-  # 立即热加载并在 /etc/fv01-dtoverlay.conf 中持久化（开机自动加载，运行期仍可随时 unload）
-  sudo fv01-dtoverlay enable fv01-rpi-i2c0 --now
-  sudo fv01-dtoverlay disable fv01-rpi-i2c0 --now
+  sudo fanctl status        # 查看当前风扇驱动、曲线、峰值温度、占空比与 PWM 频率
+  fanctl check-config       # 校验 /etc/fan-control.conf 语法与数值范围
+  sudo fanctl reload        # 免重启热重载修改后的配置（等价于 sudo systemctl reload fan-control）
+  sudo fanctl off           # 强制关闭风扇并切断 5V 供电
+  sudo fanctl auto          # 恢复自定义曲线自动温控
+  sudo fanctl toggle        # 在 off 与 auto 之间切换
   ```
-- **启动早期静态叠加（适用于 DSI 屏幕、CSI 相机等 `boot-enable` 设备）**：
+- **RGB 状态指示灯**：位于 `/sys/class/leds/{red,green,blue}/` 下（由 PM8350C LPG 驱动），`qcom-fv-status-led` 服务在系统启动后执行三次同步白灯呼吸（约 `6.7s`），随后保持低亮度绿灯常亮（`green/brightness = 1`），关机时自动熄灭全部通道。
+
+### 6.4 动态 EUD 硬件调试与 CoreSight 追踪控制（`fv01-eud`）
+
+开源 `TF-A BL31` 在启动阶段默认关闭高通 Embedded USB Debugger（`EUD`），确保 U-Boot Fastboot 与普通 USB 2.0 数据线零冲突。系统运行期如需开启硬件调试口（`05C6:9500/9501`）或按需加载 CoreSight / STM 追踪模块，可直接调用 `/usr/local/sbin/fv01-eud`：
+
+```bash
+sudo fv01-eud status                    # 查看 EUD、Type-C USB 3.2 Gen 1 UDC 与 CoreSight 当前状态
+sudo fv01-eud on                        # 动态开启 EUD（默认要求已连接 SuperSpeed 线缆，强制开启可加 --force）
+sudo fv01-eud off                       # 动态关闭 EUD 并恢复常规 Type-C 通道
+sudo fv01-eud coresight-on              # 按需加载 CoreSight / QDSS 与 STM 内核模块（coresight-off 卸载）
+sudo fv01-eud trace-stm on              # 开启 CoreSight STM 追踪链路（关闭执行 trace-stm off）
+```
+
+### 6.5 显示、远程桌面、浏览器硬解、GPU/NPU/Docker 直通与系统维护策略
+
+- **按需桌面与 RDP 远程桌面**：`qcom-fv-display-ondemand` 在开机未检测到 HDMI/DP 显示器连接时保持 `gdm.service` 停止（零图形内存占用），热插拔接入显示器后自动启动 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）；也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动控制。启用 GNOME Remote Desktop 时，`qcom-fv-grd-rdpgfx.so` 会自动将画面桥接为 `Fast-Path SurfaceBits` 编码输出，并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
+- **浏览器硬件视频解码与参数扩展**：安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）即可通过 `/dev/video-dec0` 调用 `qcom-venus` V4L2 状态机硬解 H.264 / HEVC 视频；安装官方 Google Chrome 时，`qcom-fv-chrome-flags-sync` 会自动建立升级持久化的 `dpkg-divert` 包装并合并加载 `/etc/opt/chrome/chrome-flags.conf` 与用户级 `~/.config/chrome-flags.conf`。
+- **定制版 `Resources` 监控、GPU/NPU 与 Docker 容器直通**：桌面预装定制版 `resources`（`1.10.2-0ubuntu3.1+fv01`）实时监控 CPU、Adreno 643 GPU、Venus VPU 与 Hexagon `v68` NPU；全局已启用 `Freedreno` OpenGL 4.6、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`RUSTICL_ENABLE=freedreno`）及公开 FastRPC 服务（`cdsprpcd` / `adsprpcd`），支持在 Docker 容器内同时直通 GPU、VPU、NPU 与原生 EL2 `/dev/kvm`：
   ```bash
-  # 自动写入 /boot/extlinux/extlinux.conf 的 FDTOVERLAYS 行，下次重启生效
-  sudo fv01-dtoverlay boot-enable fv01-can-mcp2517fd
+  docker run --rm -it \
+    --device /dev/dri --device /dev/kvm \
+    --device /dev/fastrpc-cdsp --device /dev/fastrpc-adsp \
+    -v /dsp:/dsp:ro -v /usr/local/lib:/usr/local/lib:ro \
+    -e RUSTICL_ENABLE=freedreno \
+    ubuntu:26.04 bash
   ```
+- **静默运行与包锁定保护**：系统默认已关闭 `apt-daily`、`unattended-upgrades` 等全部后台自动更新定时器，并通过 `/etc/apt/preferences.d/nokernel.pref` 与 `apt-mark hold` 锁定主线内核与定制版 `resources` 软件包，防止 `apt upgrade` 覆盖板级组件。
 
-### 6.3 散热风扇与状态指示灯控制
-
-- **风扇温控与物理双键切换**：内核 `fv01-fan` 冷却设备已绑定 `cpu1-thermal` 自动温控（供电开关节点为 `/sys/devices/platform/faiot-fan/fan/fan_power`）；同时按下板载 **音量加 + 音量减** 按键，可在「关闭风扇供电（`off`）」与「恢复自动温控（`auto`）」之间切换，也可通过命令行控制：
-  ```bash
-  sudo /usr/local/sbin/fv01-fan-key-toggle status   # 支持 status | off | auto | toggle
-  ```
-- **RGB 状态灯**：位于 `/sys/class/leds/` 下（由 PM8350C LPG 驱动），板级服务默认在系统启动完成后点亮低亮度绿色常亮指示灯，关机时自动熄灭。
-
-### 6.4 常见问题排查
+### 6.6 常见问题排查
 
 1. **执行 `fastboot` 时设备管理器出现 `05C6:9501` 而非 `18D1:D00D`**：
    - 说明原厂 Bootloader 的 DWC3 USB 端点 0 因非有序热复位停留在异常状态；切勿反复写入 `soft_connect=disconnect`，直接对开发板执行一次**完整断电重上电**即可恢复正常枚举。
 2. **拔掉 HDMI 显示器后希望确认桌面内存占用**：
-   - 跨板共用的 `qcom-fv-display-ondemand`（`udev` 规则与 `systemd` 服务）会在检测到无显示输出连接时保持 `multi-user.target`（不启动 `gdm3`），插入 HDMI/DP 显示器后自动拉起图形登录界面。
-3. **浏览器硬件视频解码**：
-   - 安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）并确认 `/dev/video-dec0` 符号链接存在，浏览器即可调用 `qcom-venus` V4L2 状态机接口硬解 H.264 / HEVC 视频。
+   - 执行 `systemctl status gdm.service` 或 `/usr/local/sbin/qcom-fv-display-ondemand.sh status` 可查看当前显示输出与本地桌面服务状态。

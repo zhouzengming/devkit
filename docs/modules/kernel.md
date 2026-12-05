@@ -88,3 +88,4 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
   - `drivers/soc/qcom/fv01_hh_wdt.c`（`CONFIG_FV01_HH_WDT`）
   - `drivers/power/reset/fv01-warm-reset.c`（双板热复位标志、FV04 非运输模式软关机与免短接 USB EDL）
   - `drivers/virt/gunyah/` 与 `drivers/mailbox/gunyah-msgq.c`（`CONFIG_GUNYAH`，FV04 `/dev/gunyah` 虚拟化栈）
+  - `drivers/media/platform/qcom/iris/`（`CONFIG_VIDEO_QCOM_IRIS`，FV04 Iris VPU3x 硬件编解码：支持 HEVC `Main10` 10-bit `P010` / `QC10C` 编码、`HEVC Tier` 控制及下电/卸载中断同步保护）

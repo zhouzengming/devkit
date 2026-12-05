@@ -9,11 +9,11 @@
 ```text
 rootfs/
 ├── common/                        # 双板共用系统策略覆盖层与板端用户态源码补丁
-│   ├── overlay-base/              # 双板完全一致的 30 项系统策略 (按需桌面、开机指示灯、USB Gadget/DHCP/风扇服务、adbd 垫片、网络/GPU/VPU/dconf/APT/sysctl)
-│   └── userspace-src/             # 公开 fastrpc 补丁 (fastrpc-public-local.patch)、Gunyah 轻量级 VMM 源码 (gunyah-vmm/) 与 Resources 监控补丁
+│   ├── overlay-base/              # 双板完全一致的 36 项系统策略 (按需桌面、开机指示灯、USB Gadget/DHCP、可热重载风扇曲线守护、adbd 与 RDPGFX 智能硬编/桥接垫片、RDP 远程桌面 Polkit 授权规则、Google Chrome flags 自动加载包装器、网络/GPU/VPU/dconf/APT/sysctl)
+│   └── userspace-src/             # 公开 fastrpc 补丁、qcom-va-driver VPU 硬编增强补丁、Gunyah 轻量级 VMM 源码与 Resources 监控补丁
 └── board-packages/                # 仅存放安装至目标系统的单板差异化运行配置与硬件专属脚本
-    ├── fv01/                      # QCS6490 专属：40-Pin fv01-dtoverlay、fv01-eud、NCM+ADB 配置、Hexagon v68、WCD9385+DMIC UCM2
-    └── fv04/                      # QCS8550 专属：5.15/主线双内核隔离单元、NCM+ADB+ACM 配置、VA-API、Hexagon v73、AudioReach UCM2
+    ├── fv01/                      # QCS6490 专属：40-Pin fv01-dtoverlay、fv01-eud、fan-control.conf、NCM+ADB、Hexagon v68、WCD9385+DMIC UCM2
+    └── fv04/                      # QCS8550 专属：5.15/主线双内核隔离单元、fan-control.conf、NCM+ADB+ACM、VA-API 硬编硬解、Hexagon v73、AudioReach UCM2
 ```
 
 ---
