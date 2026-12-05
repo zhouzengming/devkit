@@ -30,6 +30,7 @@ import glob
 import hashlib
 import io
 import json
+import math
 import mmap
 import os
 from pathlib import Path
@@ -263,8 +264,11 @@ def read_fan_snapshot(profile: BoardProfile) -> dict[str, int]:
 
     if profile.fan_mode == "fv01-fan":
         for fdir in glob.glob("/sys/bus/platform/drivers/fv01-fan/*/fan"):
+            raw = read_text(f"{fdir}/pwm_raw")
             duty = read_text(f"{fdir}/pwm_duty")
             pwr = read_text(f"{fdir}/fan_power")
+            if raw.isdigit():
+                snap["pwm"] = max(snap["pwm"], int(raw))
             if duty.isdigit():
                 snap["duty_level"] = max(snap["duty_level"], int(duty))
             if pwr.isdigit():
@@ -272,11 +276,67 @@ def read_fan_snapshot(profile: BoardProfile) -> dict[str, int]:
     return snap
 
 
+def _read_custom_fan_curve_expected_pwm(temp_c: float) -> int | None:
+    """Return expected minimum PWM (0..255) from `/etc/fan-control.conf` if userspace curve is active."""
+    conf_p = Path("/etc/fan-control.conf")
+    if not conf_p.is_file():
+        return None
+    try:
+        import configparser
+
+        raw = conf_p.read_text(encoding="utf-8", errors="ignore")
+        if "[" not in raw:
+            raw = "[fan]\n" + raw
+        cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#", ";"))
+        cp.read_string(raw)
+        sec = cp["fan"] if "fan" in cp else cp[cp.sections()[0]]
+        if sec.get("control", "userspace").strip().lower() != "userspace":
+            return None
+        spec = sec.get("curve", "").strip()
+        if not spec:
+            return None
+        pts: list[tuple[float, int]] = []
+        for tok in spec.replace(",", " ").split():
+            if ":" not in tok:
+                continue
+            ts, ds = tok.split(":", 1)
+            t = float(ts.strip())
+            ds = ds.strip()
+            if ds.endswith("%"):
+                pct = float(ds[:-1])
+                pwm = 0 if pct <= 0.0 else math.ceil(pct * 255.0 / 100.0)
+            else:
+                pwm = int(ds, 10)
+            pts.append((t, min(255, max(0, pwm))))
+        if not pts:
+            return None
+        pts.sort(key=lambda x: x[0])
+        mode = sec.get("curve_mode", "step").strip().lower()
+        eff_t = temp_c - 2.0  # allow 2 C polling margin
+        if eff_t < pts[0][0]:
+            return 0
+        if mode == "linear":
+            if eff_t >= pts[-1][0]:
+                return pts[-1][1]
+            for i in range(len(pts) - 1):
+                t0, p0 = pts[i]
+                t1, p1 = pts[i + 1]
+                if t0 <= eff_t <= t1:
+                    return int(p0 + (p1 - p0) * ((eff_t - t0) / max(0.01, t1 - t0)))
+        exp = 0
+        for t, p in pts:
+            if eff_t >= t:
+                exp = p
+        return exp
+    except Exception:
+        return None
+
+
 def evaluate_fan_and_thermal(profile: BoardProfile, peak_temp: float, peak_fan: dict[str, int]) -> tuple[bool, str]:
     temp_ok = peak_temp < profile.max_safe_temp_c
     fan_tz_temp = (peak_fan["fan_tz_temp_mc"] / 1000.0) if peak_fan.get("fan_tz_temp_mc", -1) > 0 else peak_temp
-    if profile.fan_mode == "fv01-fan":
-        # FV01 cpu1-thermal active trips: 30 / 35 / 45 / 55 C -> states 0 / 1 / 2 / 3 (allow 2 C polling hysteresis)
+    custom_pwm = _read_custom_fan_curve_expected_pwm(fan_tz_temp)
+    if profile.fan_mode == "fv01-fan" and peak_fan["pwm"] == 0 and peak_fan.get("cdev_max", 0) == 3 and custom_pwm is None:
         if fan_tz_temp >= 57.0:
             exp_state = 3
         elif fan_tz_temp >= 47.0:
@@ -285,26 +345,28 @@ def evaluate_fan_and_thermal(profile: BoardProfile, peak_temp: float, peak_fan: 
             exp_state = 1
         else:
             exp_state = 0
-        fan_ok = peak_fan["cdev_state"] >= exp_state and peak_fan["duty_level"] >= max(1, min(3, exp_state))
+        exp_duty = max(1, min(3, exp_state))
+        fan_ok = peak_fan["cdev_state"] >= exp_state and peak_fan["duty_level"] >= exp_duty
         detail = (
             f"peak_temp={peak_temp:.1f}C (fan_tz={fan_tz_temp:.1f}C, {profile.thermal_target_desc}), "
-            f"fv01_fan_state={peak_fan['cdev_state']}/{peak_fan['cdev_max'] or 3} (expected>={exp_state}), "
+            f"fv01_fan_state={peak_fan['cdev_state']}/3 (expected>={exp_state}), "
             f"pwm_duty={peak_fan['duty_level']}/3, fan_power={peak_fan['fan_power']}"
         )
         return temp_ok and fan_ok, detail
 
-    # FV04 cpuss1-thermal active trips: 35 / 50 / 70 / 80 C -> PWM 64 / 128 / 192 / 255 (allow 2 C polling hysteresis)
-    if fan_tz_temp >= 82.0:
+    if custom_pwm is not None:
+        exp_pwm = custom_pwm
+    elif fan_tz_temp >= 82.0:
         exp_pwm = 255
     elif fan_tz_temp >= 72.0:
         exp_pwm = 192
     elif fan_tz_temp >= 52.0:
         exp_pwm = 128
     elif fan_tz_temp >= 37.0:
-        exp_pwm = 64
+        exp_pwm = 90
     else:
         exp_pwm = 0
-    fan_ok = peak_fan["pwm"] >= exp_pwm
+    fan_ok = peak_fan["pwm"] >= exp_pwm and (exp_pwm == 0 or peak_fan["fan_power"] != 0)
     detail = (
         f"peak_temp={peak_temp:.1f}C (fan_tz={fan_tz_temp:.1f}C, {profile.thermal_target_desc}), "
         f"fan_pwm_max={peak_fan['pwm']}/255 (expected>={exp_pwm}, state={peak_fan['cdev_state']}/{peak_fan['cdev_max'] or 4})"

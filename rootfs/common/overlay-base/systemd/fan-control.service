@@ -1,0 +1,15 @@
+[Unit]
+Description=PWM Fan Thermal Curve Controller & Simultaneous Vol+/Vol- Toggle
+ConditionKernelVersion=!5.15.*
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fan-control daemon
+ExecReload=/usr/local/sbin/fan-control reload
+ExecStopPost=-/usr/local/sbin/fan-control release-kernel-fallback
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
