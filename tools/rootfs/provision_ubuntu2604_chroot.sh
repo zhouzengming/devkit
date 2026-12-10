@@ -162,14 +162,11 @@ EOF
     fi
 fi
 
-EXTRA_APT_PKGS=()
-if [[ "${BOARD}" == "fv04" ]]; then
-    EXTRA_APT_PKGS=(
-        gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-        docker.io apparmor apparmor-utils nftables can-utils wireguard-tools
-        cifs-utils nfs-common cryptsetup busybox-static cpio
-    )
-fi
+EXTRA_APT_PKGS=(
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+    docker.io apparmor apparmor-utils nftables can-utils wireguard-tools
+    cifs-utils nfs-common cryptsetup busybox-static cpio
+)
 
 chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive dpkg --configure -a
 chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -190,6 +187,7 @@ chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     mesa-opencl-icd clinfo opencl-headers ocl-icd-opencl-dev \
     glslang-tools spirv-tools vulkan-validationlayers libgbm-dev libdrm-dev \
     mesa-utils vulkan-tools glmark2-es2-wayland wayland-utils v4l-utils \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg \
     "${EXTRA_APT_PKGS[@]}"
 
@@ -477,7 +475,8 @@ install -d "${TARGET_ROOT}/etc/modprobe.d" "${TARGET_ROOT}/etc/modules-load.d" \
            "${TARGET_ROOT}/usr/lib/systemd/system-sleep" \
            "${TARGET_ROOT}/etc/NetworkManager/conf.d" "${TARGET_ROOT}/usr/local/sbin" \
            "${TARGET_ROOT}/usr/local/bin" "${TARGET_ROOT}/var/lib/${BOARD}-fan" \
-           "${TARGET_ROOT}/etc/dconf/profile" "${TARGET_ROOT}/etc/dconf/db/local.d"
+           "${TARGET_ROOT}/etc/dconf/profile" "${TARGET_ROOT}/etc/dconf/db/local.d" \
+           "${TARGET_ROOT}/etc/dconf/db/gdm.d"
 
 # Shared cross-board runtime overlays (rootfs/common/overlay-base)
 install -m 0755 "${OVERLAY_DIR}/systemd/system-sleep/qcom-fv-adbd-resume" \
@@ -486,6 +485,8 @@ install -m 0644 "${OVERLAY_DIR}/modprobe.d/qcom-fv-tc956x.conf" \
     "${TARGET_ROOT}/etc/modprobe.d/qcom-fv-tc956x.conf"
 install -m 0644 "${OVERLAY_DIR}/udev/61-qcom-vpu-dec.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/61-qcom-vpu-dec.rules"
+install -m 0644 "${OVERLAY_DIR}/udev/62-qcom-fv-rfkill.rules" \
+    "${TARGET_ROOT}/etc/udev/rules.d/62-qcom-fv-rfkill.rules"
 install -m 0644 "${OVERLAY_DIR}/udev/90-qcom-fv-display-ondemand.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/90-qcom-fv-display-ondemand.rules"
 install -m 0644 "${OVERLAY_DIR}/udev/99-z-qcom-fv-udc-nowants.rules" \
@@ -523,10 +524,8 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-eject-wrapper.sh" \
     "${TARGET_ROOT}/usr/local/bin/eject"
 install -m 0755 "${OVERLAY_DIR}/scripts/reboot_to_bootloader_clean" \
     "${TARGET_ROOT}/usr/local/sbin/reboot_to_bootloader_clean"
-install -m 0755 "${OVERLAY_DIR}/scripts/fan-control" \
-    "${TARGET_ROOT}/usr/local/sbin/fan-control"
-ln -snf fan-control "${TARGET_ROOT}/usr/local/sbin/fanctl"
 for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
+                   qcom-fv-hdmi-in-bridge.service \
                    qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                    qcom-fv-status-led.service qcom-fv-usb-gadget-setup.service \
                    qcom-fv-usb-gadget-watch.service qcom-fv-usb-ncm-dhcp.service \
@@ -535,11 +534,20 @@ for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.servic
         "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
 done
 
-mkdir -p "${TARGET_ROOT}/usr/local/lib"
+mkdir -p "${TARGET_ROOT}/usr/local/lib" "${TARGET_ROOT}/usr/local/sbin"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "${OVERLAY_DIR}/src/fan-control.c"
+chmod 0755 "${TARGET_ROOT}/usr/local/sbin/fan-control"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -pthread -o /usr/local/sbin/qcom-fv-hdmi-in-bridge -x c - < "${OVERLAY_DIR}/src/qcom-fv-hdmi-in-bridge.c"
+chmod 0755 "${TARGET_ROOT}/usr/local/sbin/qcom-fv-hdmi-in-bridge"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -ldl < "${OVERLAY_DIR}/src/qcom-fv-adbd-shell.c"
 chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-adbd-shell.so"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-grd-rdpgfx.so -x c - -x none -ldl -lpthread < "${OVERLAY_DIR}/src/qcom-fv-grd-rdpgfx.c"
 chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-grd-rdpgfx.so"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-gdm-atfork.so -x c - -x none -ldl -lpthread < "${OVERLAY_DIR}/src/qcom-fv-gdm-atfork.c"
+chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-gdm-atfork.so"
+install -d "${TARGET_ROOT}/etc/systemd/system/gdm.service.d"
+install -m 0644 "${OVERLAY_DIR}/systemd/gdm.service.d/10-qcom-fv-gdm-atfork.conf" \
+    "${TARGET_ROOT}/etc/systemd/system/gdm.service.d/10-qcom-fv-gdm-atfork.conf"
 for grd_dropin_dir in \
     "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d" \
     "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop.service.d" \
@@ -551,6 +559,15 @@ for grd_dropin_dir in \
 done
 install -m 0644 "${OVERLAY_DIR}/systemd/gnome-remote-desktop-system.conf" \
     "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d/10-qcom-fv-system.conf"
+install -d "${TARGET_ROOT}/etc/systemd/user/wireplumber.service.d" \
+           "${TARGET_ROOT}/etc/wireplumber/wireplumber.conf.d" \
+           "${TARGET_ROOT}/usr/share/wireplumber/scripts"
+install -m 0644 "${OVERLAY_DIR}/systemd/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf" \
+    "${TARGET_ROOT}/etc/systemd/user/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf"
+install -m 0644 "${OVERLAY_DIR}/wireplumber/50-qcom-fv-alsa-popfree.conf" \
+    "${TARGET_ROOT}/etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf"
+install -m 0644 "${OVERLAY_DIR}/wireplumber/scripts/qcom-fv-rdp-audio.lua" \
+    "${TARGET_ROOT}/usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua"
 
 sed -i \
   -e 's/^# "\\eOH": beginning-of-line/"\\eOH": beginning-of-line/' \
@@ -569,7 +586,8 @@ fi
 # Standard FastRPC / QAIRT DSP shell symlinks backed by /dsp (dsp_a partition)
 install -d "${TARGET_ROOT}/usr/lib/dsp" "${TARGET_ROOT}/usr/lib/rfsa" \
            "${TARGET_ROOT}/etc/profile.d" "${TARGET_ROOT}/etc/ld.so.conf.d" \
-           "${TARGET_ROOT}/etc/environment.d" "${TARGET_ROOT}/usr/share/drirc.d"
+           "${TARGET_ROOT}/etc/environment.d" "${TARGET_ROOT}/etc/tmpfiles.d" \
+           "${TARGET_ROOT}/usr/share/drirc.d"
 ln -snf /dsp/cdsp "${TARGET_ROOT}/usr/lib/dsp/cdsp"
 ln -snf /dsp/adsp "${TARGET_ROOT}/usr/lib/dsp/adsp"
 ln -snf /dsp/cdsp/fastrpc_shell_3 "${TARGET_ROOT}/usr/lib/dsp/fastrpc_shell_3"
@@ -579,6 +597,7 @@ ln -snf /usr/lib/dsp "${TARGET_ROOT}/usr/lib/rfsa/adsp"
 install -m 0644 "${OVERLAY_DIR}/profile.d/qcom-fv-gpu-opencl.sh" "${TARGET_ROOT}/etc/profile.d/qcom-fv-gpu-opencl.sh"
 install -m 0644 "${OVERLAY_DIR}/drirc.d/10-qcom-fv-adreno.conf" "${TARGET_ROOT}/usr/share/drirc.d/10-qcom-fv-adreno.conf"
 install -m 0644 "${OVERLAY_DIR}/environment.d/60-qcom-fv-gpu.conf" "${TARGET_ROOT}/etc/environment.d/60-qcom-fv-gpu.conf"
+install -m 0644 "${OVERLAY_DIR}/tmpfiles.d/90-qcom-fv-mm-tune.conf" "${TARGET_ROOT}/etc/tmpfiles.d/90-qcom-fv-mm-tune.conf"
 cat > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf" << 'EOF'
 /opt/qairt/lib/aarch64-oe-linux-gcc11.2
 EOF
@@ -635,12 +654,29 @@ install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-lscpu-wrapper.py" "${TARGET_ROOT}
 if [[ "${BOARD}" == "fv01" ]]; then
     install -m 0644 "${BOARD_DIR}/modules-load.d/"*.conf "${TARGET_ROOT}/etc/modules-load.d/"
     install -m 0644 "${BOARD_DIR}/config/fv01-dtoverlay.conf" "${TARGET_ROOT}/etc/fv01-dtoverlay.conf"
+    install -d "${TARGET_ROOT}/etc/profile.d" "${TARGET_ROOT}/etc/environment.d"
+    install -m 0644 "${BOARD_DIR}/profile.d/fv01-vaapi.sh" "${TARGET_ROOT}/etc/profile.d/fv01-vaapi.sh"
+    install -m 0644 "${BOARD_DIR}/environment.d/60-fv01-vaapi.conf" "${TARGET_ROOT}/etc/environment.d/60-fv01-vaapi.conf"
+    if [[ -f "${BOARD_DIR}/chrome/chrome-flags.conf" ]]; then
+        install -d "${TARGET_ROOT}/etc/opt/chrome"
+        install -m 0644 "${BOARD_DIR}/chrome/chrome-flags.conf" "${TARGET_ROOT}/etc/opt/chrome/chrome-flags.conf"
+    fi
     install -m 0755 "${BOARD_DIR}/scripts/fv01-dtoverlay" "${TARGET_ROOT}/usr/local/bin/fv01-dtoverlay"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-eud" "${TARGET_ROOT}/usr/local/sbin/fv01-eud"
 
     for unit in fv01-network-loader.service fv01-renesas-usb3.service fv01-bt-ready.service \
-                fv01-dtoverlay.service adsprpcd.service cdsprpcd.service; do
+                fv01-dtoverlay.service fv01-firstboot-ssh.service adsprpcd.service cdsprpcd.service; do
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
+    done
+
+    for grd_dir in \
+        "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d" \
+        "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop.service.d" \
+        "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop-handover.service.d" \
+        "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop-headless.service.d"; do
+        install -d "${grd_dir}"
+        install -m 0644 "${BOARD_DIR}/systemd/dropins/10-fv01-grd-enable.conf" \
+            "${grd_dir}/10-fv01-grd-enable.conf"
     done
 
     cat > "${TARGET_ROOT}/etc/systemd/system/fv01-firstboot-setcaps.service" << 'EOF'
@@ -670,13 +706,13 @@ else
     install -m 0644 "${BOARD_DIR}/udev/71-fv04-wlan-powersave.rules" "${TARGET_ROOT}/etc/udev/rules.d/71-fv04-wlan-powersave.rules"
     install -m 0644 "${BOARD_DIR}/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" \
         "${TARGET_ROOT}/etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf"
-    install -d "${TARGET_ROOT}/etc/tmpfiles.d" "${TARGET_ROOT}/etc/systemd/sleep.conf.d" "${TARGET_ROOT}/etc/default"
-    install -m 0644 "${BOARD_DIR}/tmpfiles.d/90-fv04-mm-tune.conf" \
-        "${TARGET_ROOT}/etc/tmpfiles.d/90-fv04-mm-tune.conf"
+    install -d "${TARGET_ROOT}/etc/systemd/sleep.conf.d" "${TARGET_ROOT}/etc/default"
     install -m 0644 "${BOARD_DIR}/systemd/sleep.conf.d/90-fv04-s2idle.conf" \
         "${TARGET_ROOT}/etc/systemd/sleep.conf.d/90-fv04-s2idle.conf"
     install -m 0644 "${BOARD_DIR}/default/fv04-wifi-regdom" "${TARGET_ROOT}/etc/default/fv04-wifi-regdom"
+    install -m 0644 "${BOARD_DIR}/profile.d/fv04-gpu-flicker.sh" "${TARGET_ROOT}/etc/profile.d/fv04-gpu-flicker.sh"
     install -m 0644 "${BOARD_DIR}/profile.d/fv04-vaapi.sh" "${TARGET_ROOT}/etc/profile.d/fv04-vaapi.sh"
+    install -m 0644 "${BOARD_DIR}/environment.d/65-fv04-gpu-flicker.conf" "${TARGET_ROOT}/etc/environment.d/65-fv04-gpu-flicker.conf"
     install -m 0644 "${BOARD_DIR}/environment.d/60-fv04-vaapi.conf" "${TARGET_ROOT}/etc/environment.d/60-fv04-vaapi.conf"
     if [[ -f "${BOARD_DIR}/chrome/chrome-flags.conf" ]]; then
         install -d "${TARGET_ROOT}/etc/opt/chrome"
@@ -770,6 +806,10 @@ install -m 0644 "${OVERLAY_DIR}/dconf/99-qcom-fv-power.gschema.override" \
 chroot "${TARGET_ROOT}" glib-compile-schemas --strict /usr/share/glib-2.0/schemas
 install -m 0644 "${OVERLAY_DIR}/dconf/00-qcom-fv-power" \
     "${TARGET_ROOT}/etc/dconf/db/local.d/00-qcom-fv-power"
+install -m 0644 "${OVERLAY_DIR}/dconf/profile-gdm" \
+    "${TARGET_ROOT}/etc/dconf/profile/gdm"
+install -m 0644 "${OVERLAY_DIR}/dconf/00-qcom-fv-gdm" \
+    "${TARGET_ROOT}/etc/dconf/db/gdm.d/00-qcom-fv-gdm"
 chroot "${TARGET_ROOT}" dconf update
 
 cat > "${TARGET_ROOT}/etc/apt/apt.conf.d/10periodic" << 'EOF'
@@ -801,19 +841,16 @@ chroot "${TARGET_ROOT}" chown -R systemd-timesync:systemd-timesync /var/lib/syst
 echo "auto" > "${TARGET_ROOT}/var/lib/fan-control/state"
 
 if [[ "${BOARD}" == "fv01" ]]; then
-    if ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-        cp -f /etc/ssh/ssh_host_*_key "${TARGET_ROOT}/etc/ssh/"
-        cp -f /etc/ssh/ssh_host_*_key.pub "${TARGET_ROOT}/etc/ssh/"
-        chmod 0600 "${TARGET_ROOT}/etc/ssh/"ssh_host_*_key
-        chmod 0644 "${TARGET_ROOT}/etc/ssh/"ssh_host_*_key.pub
-        chown root:root "${TARGET_ROOT}/etc/ssh/"ssh_host_*_key*
-    else
-        chroot "${TARGET_ROOT}" ssh-keygen -A
-    fi
+    rm -f "${TARGET_ROOT}/etc/ssh/"ssh_host_*
+    : > "${TARGET_ROOT}/etc/machine-id"
+    chmod 0444 "${TARGET_ROOT}/etc/machine-id"
+    ln -snf /etc/machine-id "${TARGET_ROOT}/var/lib/dbus/machine-id"
     BOARD_ENABLED_UNITS=(
         fv01-dtoverlay.service
         fv01-renesas-usb3.service
         fv01-firstboot-setcaps.service
+        fv01-firstboot-ssh.service
+        serial-getty@ttyGS0.service
     )
 else
     rm -f "${TARGET_ROOT}/etc/ssh/"ssh_host_*
@@ -839,6 +876,7 @@ chroot "${TARGET_ROOT}" systemctl enable \
     qcom-fv-status-led.service \
     qcom-fv-display-ondemand.service \
     qcom-fv-firstboot-grd.service \
+    qcom-fv-hdmi-in-bridge.service \
     qcom-fv-rdp-proxy.socket \
     qcom-fv-usb-gadget-setup.service \
     adbd.service \

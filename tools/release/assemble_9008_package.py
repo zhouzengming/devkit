@@ -53,6 +53,18 @@ RELEASE_ARTIFACT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
     "fv01": {
         "bl2.mbn": ("bootloader/bl2.mbn",),
         "fip.elf": ("bootloader/fip.elf",),
+        "xbl.elf": ("bootloader/xbl.elf",),
+        "xbl_config_kvm.elf": ("bootloader/xbl_config_kvm.elf",),
+        "aop.mbn": ("bootloader/aop.mbn",),
+        "devcfg.mbn": ("bootloader/devcfg.mbn",),
+        "qupv3fw.elf": ("bootloader/qupv3fw.elf",),
+        "uefi_sec.mbn": ("bootloader/uefi_sec.mbn",),
+        "imagefv.elf": ("bootloader/imagefv.elf",),
+        "shrm.elf": ("bootloader/shrm.elf",),
+        "multi_image.mbn": ("bootloader/multi_image.mbn",),
+        "cpucp.elf": ("bootloader/cpucp.elf",),
+        "tools.fv": ("bootloader/tools.fv",),
+        "XblRamdump.elf": ("bootloader/XblRamdump.elf",),
     },
     "fv04": {
         "u-boot-fv04-uefi.mbn": ("bootloader/u-boot-fv04-uefi.mbn",),
@@ -124,12 +136,70 @@ class BlockRun:
     num_blocks: int
 
 
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def load_fv01_pinned_el2_payloads() -> dict[str, dict[str, Any]]:
+    manifest = REPO_ROOT / "firmware" / "manifests" / "9008" / "fv01" / "openfw-el2-bootchain.json"
+    if not manifest.is_file():
+        return {}
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    return dict(data.get("pinned_9008_payloads", {}))
+
+
+def inspect_fv01_fip_elf(fip_elf_path: Path) -> dict[str, Any]:
+    """Validate that FV01 `fip.elf` is a 64-bit MBNv6 ELF embedding an ARM TF-A FIP with BL31 + BL32 + BL33."""
+    raw = fip_elf_path.read_bytes()
+    if len(raw) < 0x3000 or raw[:4] != b"\x7fELF" or raw[4] != 2 or raw[5] != 1:
+        raise ValueError(f"{fip_elf_path.name} is not a valid 64-bit little-endian MBN ELF")
+    e_phoff = struct.unpack_from("<Q", raw, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", raw, 54)
+    if e_phnum < 3:
+        raise ValueError(f"{fip_elf_path.name} expected >= 3 ELF PHDRs, found {e_phnum}")
+    load_blob = b""
+    for idx in range(e_phnum):
+        p_type, _p_flags, p_off, _p_va, p_pa, p_fsz, _p_msz, _p_align = struct.unpack_from(
+            "<IIQQQQQQ", raw, e_phoff + idx * e_phentsize
+        )
+        if p_type == 1 and p_fsz > 0:
+            if p_pa != 0x9FC00000:
+                raise ValueError(f"{fip_elf_path.name} PT_LOAD paddr={p_pa:#x} != expected 0x9fc00000")
+            load_blob = raw[p_off : p_off + p_fsz]
+            break
+    if len(load_blob) < 176:
+        raise ValueError(f"{fip_elf_path.name} has no valid FIP PT_LOAD payload")
+    toc_magic, toc_serial, _ = struct.unpack_from("<IIQ", load_blob, 0)
+    if toc_magic != 0xAA640001:
+        raise ValueError(f"{fip_elf_path.name} embedded payload lacks ARM TF-A FIP magic 0xaa640001 (got {toc_magic:#x})")
+    seen_uuids: set[str] = set()
+    off = 16
+    while off + 40 <= len(load_blob):
+        u_raw = load_blob[off : off + 16]
+        e_off, e_sz, _ = struct.unpack_from("<QQQ", load_blob, off + 16)
+        off += 40
+        if u_raw == b"\x00" * 16 and e_sz == 0:
+            break
+        if e_off + e_sz > len(load_blob):
+            raise ValueError(f"{fip_elf_path.name} FIP entry exceeds payload bounds ({e_off} + {e_sz} > {len(load_blob)})")
+        seen_uuids.add(u_raw.hex())
+    req_uuids = {
+        "47d4086d4cfe98469b952950cbbd5a00": "BL31 (SOC_FW)",
+        "05d0e18953dc13478d2b500a4b7a3e38": "BL32 (OP-TEE)",
+        "d6d0eea7fcead54b97829934f234b6e4": "BL33 (U-Boot)",
+    }
+    missing = [label for u_hex, label in req_uuids.items() if u_hex not in seen_uuids]
+    if missing:
+        raise ValueError(f"{fip_elf_path.name} FIP ToC missing required image(s): {missing}")
+    return {"fip_toc_serial": hex(toc_serial), "fip_images": ["BL31", "BL32", "BL33"], "fip_elf_bytes": len(raw)}
 
 
 def build_gpt_blobs(lun_spec: dict[str, Any]) -> tuple[bytes, bytes, bytes]:
@@ -764,6 +834,23 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
         "program_tasks_verified": total_tasks,
         "gpt_patch_simulation": "PASS (6 LUNs nominal + grown +1024 sectors)",
     }
+    if board == "fv01":
+        pinned_el2 = load_fv01_pinned_el2_payloads()
+        for fname, spec in sorted(pinned_el2.items()):
+            p = pkg_dir / fname
+            if not p.is_file():
+                raise FileNotFoundError(f"FV01 OpenFW EL2 bootchain missing {fname} in {pkg_dir}")
+            actual_sha = sha256_file(p)
+            expected_sha = str(spec["sha256"]).lower()
+            if actual_sha != expected_sha:
+                raise ValueError(
+                    f"FV01 OpenFW EL2 bootchain mismatch on {fname}: got {p.stat().st_size}B/{actual_sha[:16]}..., "
+                    f"expected {spec['bytes']}B/{expected_sha[:16]}... (OEM EL1/non-KVM boot binary detected!)"
+                )
+        fip_info = inspect_fv01_fip_elf(pkg_dir / "fip.elf")
+        result["fv01_el2_bootchain_audit"] = (
+            f"PASS ({len(pinned_el2)} pinned QCM6490_00150/BL2 binaries + MBNv6 FIP BL31/BL32/BL33 {fip_info['fip_elf_bytes']}B)"
+        )
     if board == "fv04" and (pkg_dir / "devcfg.mbn").is_file():
         qup = inspect_fv04_devcfg_qupac(pkg_dir / "devcfg.mbn")
         if qup["compatible_full_40pin"]:
@@ -895,9 +982,22 @@ def stage_payload_binary(
                         shutil.copy2(shared_cand, dst)
                     return
 
+    fv01_pinned = load_fv01_pinned_el2_payloads() if board == "fv01" else {}
+    expected_el2_sha = str(fv01_pinned.get(filename, {}).get("sha256", "")).lower()
+
+    def _matches_expected_el2_file(cand_path: Path) -> bool:
+        if not expected_el2_sha:
+            return True
+        return sha256_file(cand_path) == expected_el2_sha
+
+    def _matches_expected_el2_bytes(blob: bytes) -> bool:
+        if not expected_el2_sha:
+            return True
+        return sha256_bytes(blob) == expected_el2_sha
+
     for rel_cand in RELEASE_ARTIFACT_CANDIDATES.get(board, {}).get(filename, ()):
         cand = release_dir / rel_cand
-        if cand.is_file():
+        if cand.is_file() and _matches_expected_el2_file(cand):
             if cand.resolve() != dst.resolve():
                 shutil.copy2(cand, dst)
             return
@@ -905,18 +1005,26 @@ def stage_payload_binary(
     backup_aliases = PARTITION_BACKUP_CANDIDATES.get(board, {}).get(filename, ())
     for src_item in firmware_sources:
         if src_item.is_file():
-            if src_item.name == filename:
+            if src_item.name == filename and _matches_expected_el2_file(src_item):
                 if src_item.resolve() != dst.resolve():
                     shutil.copy2(src_item, dst)
                 return
             if src_item.name in backup_aliases:
-                dst.write_bytes(_trim_partition_backup_bytes(src_item.read_bytes(), filename))
-                return
+                trimmed = _trim_partition_backup_bytes(src_item.read_bytes(), filename)
+                if _matches_expected_el2_bytes(trimmed):
+                    dst.write_bytes(trimmed)
+                    return
             if src_item.suffix.lower() == ".zip":
                 with zipfile.ZipFile(src_item) as zf:
                     for member in zf.namelist():
                         mname = PurePosixPath(member).name
                         if mname == filename and not member.endswith("/"):
+                            if expected_el2_sha:
+                                mbytes = zf.read(member)
+                                if not _matches_expected_el2_bytes(mbytes):
+                                    continue
+                                dst.write_bytes(mbytes)
+                                return
                             with zf.open(member) as zfh, dst.open("wb") as out_fh:
                                 shutil.copyfileobj(zfh, out_fh, length=1024 * 1024)
                             return
@@ -924,11 +1032,11 @@ def stage_payload_binary(
 
         if src_item.is_dir():
             direct = src_item / filename
-            if direct.is_file():
+            if direct.is_file() and _matches_expected_el2_file(direct):
                 if direct.resolve() != dst.resolve():
                     shutil.copy2(direct, dst)
                 return
-            matches = [p for p in src_item.rglob(filename) if p.is_file()]
+            matches = [p for p in src_item.rglob(filename) if p.is_file() and _matches_expected_el2_file(p)]
             if matches:
                 if matches[0].resolve() != dst.resolve():
                     shutil.copy2(matches[0], dst)
@@ -936,8 +1044,10 @@ def stage_payload_binary(
             for alias in backup_aliases:
                 bkp_direct = src_item / alias
                 if bkp_direct.is_file():
-                    dst.write_bytes(_trim_partition_backup_bytes(bkp_direct.read_bytes(), filename))
-                    return
+                    trimmed = _trim_partition_backup_bytes(bkp_direct.read_bytes(), filename)
+                    if _matches_expected_el2_bytes(trimmed):
+                        dst.write_bytes(trimmed)
+                        return
 
     if filename == "logfs_ufs_8mb.bin":
         dst.write_bytes(_synthesize_empty_logfs_fat12())

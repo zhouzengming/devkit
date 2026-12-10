@@ -354,6 +354,7 @@ def evaluate_fan_and_thermal(profile: BoardProfile, peak_temp: float, peak_fan: 
         )
         return temp_ok and fan_ok, detail
 
+    first_trip_c, first_pwm = (42.0, 51) if profile.board_id == "fv01" else (37.0, 90)
     if custom_pwm is not None:
         exp_pwm = custom_pwm
     elif fan_tz_temp >= 82.0:
@@ -362,8 +363,8 @@ def evaluate_fan_and_thermal(profile: BoardProfile, peak_temp: float, peak_fan: 
         exp_pwm = 192
     elif fan_tz_temp >= 52.0:
         exp_pwm = 128
-    elif fan_tz_temp >= 37.0:
-        exp_pwm = 90
+    elif fan_tz_temp >= first_trip_c:
+        exp_pwm = first_pwm
     else:
         exp_pwm = 0
     fan_ok = peak_fan["pwm"] >= exp_pwm and (exp_pwm == 0 or peak_fan["fan_power"] != 0)
@@ -851,15 +852,19 @@ def main() -> int:
     )
 
     # B5. V4L2 M2M Hardware H.264 & HEVC 1080p Encode + Decode
+    # Explicitly configure V4L2 Level 4.0 (H.264=11, HEVC=5) + 4/8 Mbps VBR so
+    # GStreamer 1.28+ does not leave qcom-venus at its kernel default Level 1.0 / 1 Mbps on 1080p30.
+    vpu_h264_ctrl = 'c,video_bitrate=4000000,video_peak_bitrate=8000000,h264_level=11;'
+    vpu_hevc_ctrl = 'c,video_bitrate=4000000,video_peak_bitrate=8000000,hevc_level=5;'
     rc_v264, _, _ = run_cmd(
         "gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-        "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink",
+        f"! v4l2h264enc extra-controls=\"{vpu_h264_ctrl}\" ! h264parse ! v4l2h264dec ! fakesink",
         timeout=35,
         shell=True,
     )
     rc_v265, _, _ = run_cmd(
         "gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-        "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink",
+        f"! v4l2h265enc extra-controls=\"{vpu_hevc_ctrl}\" ! h265parse ! v4l2h265dec ! fakesink",
         timeout=35,
         shell=True,
     )
@@ -1054,9 +1059,9 @@ def main() -> int:
         f"clinfo --list | grep -F '{profile.gl_cl_gpu_token}' >/dev/null && echo DK_CL_OK; "
         f"eglinfo -B | grep -F '{profile.gl_cl_gpu_token}' >/dev/null && echo DK_EGL_OK; "
         "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-        "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink && echo DK_VPU264_OK; "
+        f"! v4l2h264enc extra-controls='{vpu_h264_ctrl}' ! h264parse ! v4l2h264dec ! fakesink && echo DK_VPU264_OK; "
         "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-        "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink && echo DK_VPU265_OK; "
+        f"! v4l2h265enc extra-controls='{vpu_hevc_ctrl}' ! h265parse ! v4l2h265dec ! fakesink && echo DK_VPU265_OK; "
         + b8_qairt_tail
     )
     rc_dk, dk_out, dk_err = (1, "", "docker image import failed")
@@ -1114,7 +1119,7 @@ def main() -> int:
         while time.time() < stress_deadline:
             rc, _, err = run_cmd(
                 "gst-launch-1.0 -q videotestsrc num-buffers=90 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-                "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink",
+                f"! v4l2h264enc extra-controls=\"{vpu_h264_ctrl}\" ! h264parse ! v4l2h264dec ! fakesink",
                 timeout=40,
                 shell=True,
             )
@@ -1123,7 +1128,7 @@ def main() -> int:
                 break
             rc2, _, err2 = run_cmd(
                 "gst-launch-1.0 -q videotestsrc num-buffers=90 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-                "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink",
+                f"! v4l2h265enc extra-controls=\"{vpu_hevc_ctrl}\" ! h265parse ! v4l2h265dec ! fakesink",
                 timeout=40,
                 shell=True,
             )
@@ -1256,9 +1261,9 @@ def main() -> int:
             f"vulkaninfo --summary | grep -E '{profile.vk_gpu_regex}' >/dev/null; "
             f"clinfo --list | grep -F '{profile.gl_cl_gpu_token}' >/dev/null; "
             "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-            "! v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink; "
+            f"! v4l2h264enc extra-controls='{vpu_h264_ctrl}' ! h264parse ! v4l2h264dec ! fakesink; "
             "gst-launch-1.0 -q videotestsrc num-buffers=45 ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1 "
-            "! v4l2h265enc ! h265parse ! v4l2h265dec ! fakesink; "
+            f"! v4l2h265enc extra-controls='{vpu_hevc_ctrl}' ! h265parse ! v4l2h265dec ! fakesink; "
             + dk_stress_qairt
         )
         while time.time() < stress_deadline:

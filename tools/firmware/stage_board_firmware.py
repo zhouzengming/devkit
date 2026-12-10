@@ -68,7 +68,7 @@ def fetch_upstream_or_cached(rel_url: str, local_candidates: list[Path], *, prox
         if cand.is_file():
             return cand.read_bytes(), f"cached:{cand.relative_to(REPO_ROOT).as_posix() if cand.is_relative_to(REPO_ROOT) else cand}"
     url = f"{LINUX_FIRMWARE_PLAIN}/{rel_url}"
-    return fetch_bytes_with_proxy(url, proxy=proxy, timeout=45.0), url
+    return fetch_bytes_with_proxy(url, proxy=proxy, timeout=180.0), url
 
 
 # ---------------------------------------------------------------------------
@@ -434,13 +434,14 @@ for p in \
   /lib/firmware/a660_zap.elf /lib/firmware/qcom/fv01/a660_zap.elf \
   /lib/firmware/a660_zap.mdt /lib/firmware/a660_zap.b00 /lib/firmware/a660_zap.b01 /lib/firmware/a660_zap.b02 \
   /lib/firmware/K2026090.mem /lib/firmware/renesas_usb_fw.mem \
-  /lib/firmware/qcom/vpu-2.0/venus.mbn \
+  /lib/firmware/qcom/vpu-2.0/venus.mbn /lib/firmware/vpu20_1v.mbn \
   /lib/firmware/adsp.mdt /lib/firmware/adsp.b* /lib/firmware/qcom/qcs6490/adsp.mbn \
   /lib/firmware/cdsp.mdt /lib/firmware/cdsp.b* /lib/firmware/qcom/qcs6490/cdsp.mbn \
   /firmware/image/adsp.mdt /firmware/image/adsp.b* \
   /firmware/image/cdsp.mdt /firmware/image/cdsp.b* \
   /firmware/image/adspr.jsn /firmware/image/adsps.jsn /firmware/image/adspua.jsn /firmware/image/battmgr.jsn /firmware/image/cdspr.jsn \
   /firmware/image/amss20.bin /firmware/image/m3.bin /firmware/image/regdb.bin \
+  /firmware/image/bdwlan.e* \
   /bt_firmware/image \
   /tmp/qupfw_a.bin; do
   [ -e "$p" ] && set -- "$@" "$p"
@@ -577,7 +578,13 @@ def load_fv04_sources_from_backup(backup_dir: Path, prev_stage: Path, rootfs_fw_
     return mem_fs
 
 
-def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def stage_fv01(
+    mem_fs: dict[str, bytes],
+    stage_root: Path,
+    *,
+    prev_stage: Path | None = None,
+    proxy: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
 
     def put(rel_path: str, data: bytes, source_desc: str) -> None:
@@ -636,14 +643,27 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
     put("qcom/a660_gmu.bin", gmu, gmu_src)
     put("qcom/fv01/a660_zap.elf", zap_elf, zap_src)
 
+    venus_local_cands = (
+        [prev_stage / "qcom/vpu-2.0/venus.mbn", prev_stage / "venus-mainline-vpu-2.0.mbn"]
+        if prev_stage is not None
+        else []
+    )
     if "/lib/firmware/qcom/vpu-2.0/venus.mbn" in mem_fs:
         venus_mbn = mem_fs["/lib/firmware/qcom/vpu-2.0/venus.mbn"]
         venus_src = "/lib/firmware/qcom/vpu-2.0/venus.mbn"
     elif "/cached/venus.mbn" in mem_fs:
         venus_mbn = mem_fs["/cached/venus.mbn"]
-        venus_src = f"{LINUX_FIRMWARE_PLAIN}/qcom/vpu-2.0/venus.mbn"
+        venus_src = "cached:firmware/staging/fv01/qcom/vpu-2.0/venus.mbn"
     else:
-        venus_mbn, venus_src = fetch_upstream_or_cached("qcom/vpu-2.0/venus.mbn", [], proxy=proxy)
+        try:
+            # Upstream linux-firmware WHENCE maps qcom/vpu-2.0/venus.mbn -> qcom/vpu/vpu20_p1.mbn
+            venus_mbn, venus_src = fetch_upstream_or_cached("qcom/vpu/vpu20_p1.mbn", venus_local_cands, proxy=proxy)
+        except Exception:
+            if "/lib/firmware/vpu20_1v.mbn" in mem_fs:
+                venus_mbn = mem_fs["/lib/firmware/vpu20_1v.mbn"]
+                venus_src = "/lib/firmware/vpu20_1v.mbn"
+            else:
+                raise
     verify_single_file_elf(venus_mbn)
     put("qcom/vpu-2.0/venus.mbn", venus_mbn, venus_src)
 
@@ -671,7 +691,12 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
         wcn6855_b2_src = f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + FV01 /firmware/image/bdwlan.e* entries"
         added_wcn6855 = 0
     else:
-        up_11k_b2, _ = fetch_upstream_or_cached("ath11k/WCN6855/hw2.0/board-2.bin", [], proxy=proxy)
+        b2_local_cands = (
+            [prev_stage / "ath11k/WCN6855/hw2.0/board-2.bin", prev_stage / "ath11k/WCN6855/hw2.1/board-2.bin"]
+            if prev_stage is not None
+            else []
+        )
+        up_11k_b2, up_11k_src = fetch_upstream_or_cached("ath11k/WCN6855/hw2.0/board-2.bin", b2_local_cands, proxy=proxy)
         b2_entries_11k, b2_other_11k = parse_ath_board2(up_11k_b2, ATH_BOARD_MAGIC_11K)
         added_wcn6855 = 0
         for k, v in sorted(mem_fs.items()):
@@ -682,12 +707,11 @@ def stage_fv01(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
                 except ValueError:
                     continue
                 key = f"bus=pci,qmi-chip-id=2,qmi-board-id={bid}"
-                if key not in b2_entries_11k:
-                    b2_entries_11k[key] = v
-                    added_wcn6855 += 1
+                b2_entries_11k[key] = v
+                added_wcn6855 += 1
         wcn6855_b2 = build_ath_board2(b2_entries_11k, b2_other_11k, ATH_BOARD_MAGIC_11K)
         wcn6855_b2_src = (
-            f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + {added_wcn6855} FV01 bdwlan.e* entries"
+            f"{up_11k_src} + {added_wcn6855} FV01 bdwlan.e* entries"
         )
     put("ath11k/WCN6855/hw2.1/board-2.bin", wcn6855_b2, wcn6855_b2_src)
 
@@ -899,7 +923,7 @@ def main() -> int:
 
     try:
         if args.board == "fv01":
-            files_list, extra_meta = stage_fv01(mem_fs, tmp_stage, proxy=host_proxy)
+            files_list, extra_meta = stage_fv01(mem_fs, tmp_stage, prev_stage=stage_root, proxy=host_proxy)
         else:
             files_list, extra_meta = stage_fv04(mem_fs, tmp_stage, proxy=host_proxy)
     except Exception:

@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
 import socket
@@ -37,8 +39,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from typing import Any
+import urllib.parse
+import zlib
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
@@ -75,6 +80,211 @@ UBUNTU_BASE_INDEX_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/r
 GOOGLE_CHROME_ARM64_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb"
 
 SPARSE_RECEIVER_MAGIC = b"DKSP0001"
+
+DIRECT_MIRROR_SUFFIXES = (
+    ".cn",
+    "aliyun.com",
+    "aliyuncs.com",
+    "tsinghua.edu.cn",
+    "ustc.edu.cn",
+    "bfsu.edu.cn",
+    "tencent.com",
+    "huaweicloud.com",
+)
+
+
+class AdbHttpProxyBridge:
+    """Ephemeral host HTTP/CONNECT proxy exposed to a USB-only board via `adb reverse`.
+
+    Activates ONLY when transport is USB ADB and the target board has no direct outbound
+    network route (e.g. a freshly flashed factory board connected solely over USB).
+    Domestic Ubuntu mirrors connect directly from the host PC; overseas hosts chain via
+    `upstream_proxy` if configured.
+    """
+
+    def __init__(self, serial: str, upstream_proxy: str = "", remote_port: int = 18080) -> None:
+        self.serial = serial
+        self.upstream_proxy = upstream_proxy if upstream_proxy != "direct" else ""
+        self.remote_port = remote_port
+        self.local_port = 0
+        self._srv: socket.socket | None = None
+        self._stop = False
+        self._up_host = ""
+        self._up_port = 0
+        if self.upstream_proxy:
+            parsed = urllib.parse.urlsplit(self.upstream_proxy)
+            if parsed.hostname and parsed.port:
+                self._up_host = parsed.hostname
+                self._up_port = parsed.port
+
+    @property
+    def board_proxy_url(self) -> str:
+        return f"http://127.0.0.1:{self.remote_port}"
+
+    def start(self) -> str:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(64)
+        self._srv = srv
+        self.local_port = srv.getsockname()[1]
+        t = threading.Thread(target=self._accept_loop, name="dk-adb-http-proxy", daemon=True)
+        t.start()
+        self.ensure_reverse()
+        return self.board_proxy_url
+
+    def ensure_reverse(self) -> None:
+        if self.local_port > 0:
+            subprocess.run(
+                ["adb", "-s", self.serial, "reverse", f"tcp:{self.remote_port}", f"tcp:{self.local_port}"],
+                capture_output=True,
+                timeout=15,
+                check=True,
+            )
+
+    def close(self) -> None:
+        self._stop = True
+        if self._srv is not None:
+            try:
+                self._srv.close()
+            except OSError:
+                pass
+            self._srv = None
+        if self.local_port > 0:
+            subprocess.run(
+                ["adb", "-s", self.serial, "reverse", "--remove", f"tcp:{self.remote_port}"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+
+    def _accept_loop(self) -> None:
+        assert self._srv is not None
+        while not self._stop:
+            try:
+                cli, _ = self._srv.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._handle_client, args=(cli,), daemon=True).start()
+
+    def _use_upstream_for(self, host: str) -> bool:
+        if not (self._up_host and self._up_port):
+            return False
+        low = host.lower().strip(".")
+        return not any(low == s.lstrip(".") or low.endswith(s) for s in DIRECT_MIRROR_SUFFIXES)
+
+    def _open_backend(self, target_host: str, target_port: int, is_connect: bool) -> tuple[socket.socket, bool]:
+        if self._use_upstream_for(target_host):
+            up = socket.create_connection((self._up_host, self._up_port), timeout=20.0)
+            if is_connect:
+                req = f"CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\n\r\n".encode("ascii")
+                up.sendall(req)
+                resp = b""
+                while b"\r\n\r\n" not in resp and len(resp) < 16384:
+                    chunk = up.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                first_line = resp.split(b"\r\n", 1)[0]
+                if b" 200 " not in first_line:
+                    up.close()
+                    raise OSError(f"Upstream CONNECT failed: {first_line!r}")
+                return up, False
+            return up, True
+        return socket.create_connection((target_host, target_port), timeout=20.0), False
+
+    @staticmethod
+    def _pump_bidirectional(a: socket.socket, b: socket.socket) -> None:
+        sockets = [a, b]
+        while True:
+            rlist, _, _ = select.select(sockets, [], [], 120.0)
+            if not rlist:
+                break
+            for src in rlist:
+                dst = b if src is a else a
+                data = src.recv(65536)
+                if not data:
+                    return
+                dst.sendall(data)
+
+    def _handle_client(self, cli: socket.socket) -> None:
+        up: socket.socket | None = None
+        try:
+            cli.settimeout(30.0)
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 65536:
+                chunk = cli.recv(8192)
+                if not chunk:
+                    return
+                buf += chunk
+            hdr_raw, rest = buf.split(b"\r\n\r\n", 1)
+            lines = hdr_raw.split(b"\r\n")
+            parts = lines[0].decode("latin1").split(" ")
+            if len(parts) < 3:
+                return
+            method, target_uri, version = parts[0], parts[1], parts[2]
+            if method.upper() == "CONNECT":
+                hp = target_uri.rsplit(":", 1)
+                thost = hp[0].strip("[]")
+                tport = int(hp[1]) if len(hp) == 2 else 443
+                up, _ = self._open_backend(thost, tport, is_connect=True)
+                cli.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                if rest:
+                    up.sendall(rest)
+                self._pump_bidirectional(cli, up)
+                return
+
+            parsed = urllib.parse.urlsplit(target_uri)
+            thost = parsed.hostname or ""
+            tport = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if not thost:
+                for ln in lines[1:]:
+                    if ln.lower().startswith(b"host:"):
+                        hval = ln.split(b":", 1)[1].strip().decode("latin1")
+                        hp = hval.rsplit(":", 1)
+                        thost = hp[0].strip("[]")
+                        if len(hp) == 2 and hp[1].isdigit():
+                            tport = int(hp[1])
+                        break
+            if not thost:
+                return
+
+            up, keep_abs_uri = self._open_backend(thost, tport, is_connect=False)
+            if keep_abs_uri:
+                out_first = lines[0]
+            else:
+                rel_path = parsed.path or "/"
+                if parsed.query:
+                    rel_path += f"?{parsed.query}"
+                out_first = f"{method} {rel_path} {version}".encode("latin1")
+
+            out_hdrs = [out_first]
+            has_conn = False
+            for ln in lines[1:]:
+                low_ln = ln.lower()
+                if low_ln.startswith(b"proxy-connection:"):
+                    continue
+                if low_ln.startswith(b"connection:"):
+                    out_hdrs.append(b"Connection: close")
+                    has_conn = True
+                else:
+                    out_hdrs.append(ln)
+            if not has_conn:
+                out_hdrs.append(b"Connection: close")
+            up.sendall(b"\r\n".join(out_hdrs) + b"\r\n\r\n" + rest)
+            self._pump_bidirectional(cli, up)
+        except OSError:
+            pass
+        finally:
+            try:
+                cli.close()
+            except OSError:
+                pass
+            if up is not None:
+                try:
+                    up.close()
+                except OSError:
+                    pass
 
 
 class BoardTransport:
@@ -174,14 +384,33 @@ class BoardTransport:
             with tempfile.TemporaryDirectory(prefix="dk-adb-sh-") as tdir:
                 lsh = Path(tdir) / "run.sh"
                 lsh.write_bytes(script.encode("utf-8"))
-                r_push = subprocess.run(
-                    ["adb", "-s", serial, "push", str(lsh), remote_sh],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    check=False,
-                )
-                if r_push.returncode != 0:
+                staged_ok = False
+                for attempt in range(3):
+                    r_push = subprocess.run(
+                        ["adb", "-s", serial, "push", str(lsh), remote_sh],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    if r_push.returncode == 0:
+                        staged_ok = True
+                        break
+                    r_b64 = subprocess.run(
+                        ["adb", "-s", serial, "shell", f"printf %s {b64} | base64 -d > {remote_sh}"],
+                        capture_output=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    if r_b64.returncode == 0:
+                        staged_ok = True
+                        break
+                    if attempt < 2:
+                        time.sleep(1.5)
+                        subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=15, check=False)
+                        if self._remote_is_root:
+                            ensure_adb_root(serial)
+                if not staged_ok:
                     subprocess.run(
                         ["adb", "-s", serial, "shell", f"printf %s {b64} | base64 -d > {remote_sh}"],
                         capture_output=True,
@@ -337,14 +566,23 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
     def push_tar_bytes(self, tar_bytes: bytes, remote_dir: str, *, timeout_s: int = 300) -> None:
         self.run_script(f"set -eu; mkdir -p {shlex.quote(remote_dir)}", timeout_s=30, as_root=False)
         if not self.host:
-            remote_tar = f"{self.remote_tmp_dir}/.dk_push_{os.getpid()}.tar"
+            is_gz = tar_bytes[:2] == b"\x1f\x8b"
+            if not is_gz and len(tar_bytes) >= 1024 * 1024:
+                payload = gzip.compress(tar_bytes, compresslevel=3)
+                is_gz = True
+            else:
+                payload = tar_bytes
+            ext = ".tar.gz" if is_gz else ".tar"
+            tar_flag = "-xzf" if is_gz else "-xf"
+            eff_timeout = max(timeout_s, int(len(payload) / (512 * 1024)) + 240)
+            remote_tar = f"{self.remote_tmp_dir}/.dk_push_{os.getpid()}{ext}"
             with tempfile.TemporaryDirectory(prefix="dk-adb-push-") as tdir:
-                ltar = Path(tdir) / "payload.tar"
-                ltar.write_bytes(tar_bytes)
-                self.push_file_stream(ltar, remote_tar, timeout_s=timeout_s)
+                ltar = Path(tdir) / f"payload{ext}"
+                ltar.write_bytes(payload)
+                self.push_file_stream(ltar, remote_tar, timeout_s=eff_timeout)
             self.run_script(
-                f"set -eu; tar -xf {shlex.quote(remote_tar)} -C {shlex.quote(remote_dir)}; rm -f {shlex.quote(remote_tar)}",
-                timeout_s=timeout_s,
+                f"set -eu; tar {tar_flag} {shlex.quote(remote_tar)} -C {shlex.quote(remote_dir)}; rm -f {shlex.quote(remote_tar)}",
+                timeout_s=max(timeout_s, 600),
                 as_root=False,
             )
             return
@@ -357,6 +595,7 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
             raise RuntimeError(f"Failed pushing tar stream to {remote_dir}:\n{err}")
 
     def push_file_stream(self, local_path: Path, remote_path: str, *, timeout_s: int = 600) -> None:
+        eff_timeout = max(timeout_s, int(local_path.stat().st_size / (512 * 1024)) + 240)
         parent = str(Path(remote_path).parent.as_posix())
         self.run_script(f"set -eu; mkdir -p {shlex.quote(parent)}", timeout_s=30, as_root=False)
         if not self.host:
@@ -365,20 +604,20 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                 ["adb", "-s", serial, "push", str(local_path), remote_path],
                 capture_output=True,
                 text=True,
-                timeout=timeout_s,
+                timeout=eff_timeout,
                 check=False,
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"`adb push` failed for {local_path} -> {remote_path}:\n{proc.stdout}\n{proc.stderr}")
             return
 
-        remote_cmd = f"timeout {timeout_s}s sh -c {shlex.quote(f'cat > {shlex.quote(remote_path)}')}"
+        remote_cmd = f"timeout {eff_timeout}s sh -c {shlex.quote(f'cat > {shlex.quote(remote_path)}')}"
         with local_path.open("rb") as fh:
             proc = subprocess.run(
                 [*self._base_cmd(exec_out=False), remote_cmd],
                 stdin=fh,
                 capture_output=True,
-                timeout=timeout_s + 30,
+                timeout=eff_timeout + 30,
                 check=False,
             )
         if proc.returncode != 0:
@@ -436,8 +675,8 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                 if src is not None:
                     target.write_bytes(src.read())
 
-    def pull_sparse_file(self, remote_path: str, local_path: Path, *, timeout_s: int = 1800) -> dict[str, int | str]:
-        """Stream only allocated SEEK_DATA..SEEK_HOLE extents over an 8-bit-clean channel (SSH pipe or ADB TCP forward)."""
+    def pull_sparse_file(self, remote_path: str, local_path: Path, *, timeout_s: int = 3600) -> dict[str, int | str]:
+        """Stream only allocated SEEK_DATA..SEEK_HOLE extents (zlib-compressed on the wire) over SSH pipe or ADB exec-out."""
         local_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_local = local_path.with_name(f".{local_path.name}.part")
         tmp_local.unlink(missing_ok=True)
@@ -447,6 +686,19 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
             subprocess.run(["fsutil", "sparse", "setflag", str(tmp_local), "1"], capture_output=True, timeout=10, check=False)
 
         stream_body = (
+            "class ZOut:\n"
+            "    def __init__(self, raw):\n"
+            "        self.raw = raw\n"
+            "        self.c = zlib.compressobj(1)\n"
+            "    def write(self, b):\n"
+            "        d = self.c.compress(b)\n"
+            "        if d:\n"
+            "            self.raw.write(d)\n"
+            "    def flush(self):\n"
+            "        d = self.c.flush()\n"
+            "        if d:\n"
+            "            self.raw.write(d)\n"
+            "        self.raw.flush()\n"
             "def send_sparse(out, p):\n"
             "    fd = os.open(p, os.O_RDONLY)\n"
             "    sz = os.fstat(fd).st_size\n"
@@ -483,7 +735,7 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
         remote_err_file = ""
 
         try:
-            sender_py = f"import hashlib, os, struct, sys\n{stream_body}\nsend_sparse(sys.stdout.buffer, {remote_path!r})\n"
+            sender_py = f"import hashlib, os, struct, sys, zlib\n{stream_body}\nsend_sparse(ZOut(sys.stdout.buffer), {remote_path!r})\n"
             if self.host:
                 remote_cmd = f"timeout {timeout_s}s python3 -c {shlex.quote(sender_py)}"
                 proc = subprocess.Popen([*self._base_cmd(exec_out=True), remote_cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -508,16 +760,23 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                 )
 
             assert proc.stdout is not None
+            decomp = zlib.decompressobj()
+            uz_buf = bytearray()
+            raw_eof = False
 
             def read_exact(n: int) -> bytes:
+                nonlocal raw_eof
                 buf = bytearray()
                 while len(buf) < n:
                     if time.monotonic() > deadline:
                         raise TimeoutError(f"Timed out pulling sparse image {remote_path}")
-                    assert proc is not None and proc.stdout is not None
-                    chunk = proc.stdout.read(min(4 * 1024 * 1024, n - len(buf)))
-                    if not chunk:
-                        err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                    if uz_buf:
+                        take = min(len(uz_buf), n - len(buf))
+                        buf.extend(uz_buf[:take])
+                        del uz_buf[:take]
+                        continue
+                    if raw_eof or decomp.eof:
+                        err = proc.stderr.read().decode("utf-8", errors="replace") if (proc and proc.stderr) else ""
                         if remote_err_file and not self.host:
                             r_cat = subprocess.run(
                                 ["adb", "-s", self.resolve_adb(), "shell", f"cat {remote_err_file} 2>/dev/null || true"],
@@ -528,7 +787,19 @@ chroot "$BR" /bin/bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UT
                             )
                             err = f"{err}\n{r_cat.stdout}".strip()
                         raise RuntimeError(f"Unexpected EOF in sparse stream ({len(buf)}/{n}): {err}")
-                    buf.extend(chunk)
+                    assert proc is not None and proc.stdout is not None
+                    raw_chunk = proc.stdout.read(262144)
+                    if not raw_chunk:
+                        raw_eof = True
+                        tail = decomp.flush()
+                        if tail:
+                            uz_buf.extend(tail)
+                        continue
+                    uz_buf.extend(decomp.decompress(raw_chunk))
+                    if decomp.eof:
+                        tail = decomp.flush()
+                        if tail:
+                            uz_buf.extend(tail)
                 return bytes(buf)
 
             transferred = 0
@@ -718,15 +989,27 @@ def has_device_backup(board: str) -> bool:
 
 
 def discover_default_firmware_sources(board: str) -> list[Path]:
-    """Discover local backup directories FIRST (prioritizing 2025-12-12+ on FV04), then vendor ROM dirs/zips."""
+    """Discover local backup directories FIRST (prioritizing 2025-12-12+ on FV04, OpenFW EL2 on FV01), then vendor ROM dirs/zips."""
     sources: list[Path] = []
     rec_root = REPO_ROOT / "resources" / board / "recovery"
+    rom_root = REPO_ROOT / "resources" / board / "roms"
+
+    if board == "fv01":
+        if rec_root.is_dir():
+            for d in sorted(rec_root.iterdir(), reverse=True):
+                if d.is_dir() and "openfw" in d.name.lower() and "pre-openfw" not in d.name.lower():
+                    sources.append(d)
+        if rom_root.is_dir():
+            for d in sorted(rom_root.rglob("*")):
+                if d.is_dir() and "openfw" in d.name.lower() and (any(d.glob("*.elf")) or any(d.glob("*.mbn"))):
+                    if d not in sources:
+                        sources.append(d)
+
     if rec_root.is_dir():
         for d in sorted(rec_root.iterdir(), reverse=True):
-            if d.is_dir():
+            if d.is_dir() and d not in sources:
                 sources.append(d)
 
-    rom_root = REPO_ROOT / "resources" / board / "roms"
     if rom_root.is_dir():
         # Prefer unpacked directories first, then .zip archives
         for d in sorted(rom_root.rglob("*")):
@@ -771,6 +1054,7 @@ def build_missing_userspace_debs(
     local_out_dir: Path,
     build_qcom_va: bool,
     build_resources: bool,
+    chroot_proxy_url: str = "",
 ) -> list[Path]:
     """Compile missing board userspace `.deb` packages (`qcom-va-driver`, `resources`) on-the-fly
     inside an ephemeral `overlayfs` mounted over `buildroot_dir` so neither the persistent
@@ -834,7 +1118,12 @@ mkdir -p "$MERGED/etc/apt/apt.conf.d"
 cat > "$MERGED/etc/apt/apt.conf.d/99devkit-keep-cache" << 'KEOF'
 Binary::apt::APT::Keep-Downloaded-Packages "true";
 APT::Keep-Downloaded-Packages "true";
+APT::Sandbox::User "root";
+APT::Sandbox::Seccomp "false";
 KEOF
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' {shlex.quote(chroot_proxy_url)} {shlex.quote(chroot_proxy_url)} >> "$MERGED/etc/apt/apt.conf.d/99devkit-keep-cache"
+fi
 
 rm -f "$MERGED/etc/resolv.conf"
 {{
@@ -854,6 +1143,9 @@ exit 101
 PEOF
 chmod 0755 "$MERGED/usr/sbin/policy-rc.d"
 FAST_MIRROR="$(chroot "$MERGED" /bin/bash -c '
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    export http_proxy={shlex.quote(chroot_proxy_url)} https_proxy={shlex.quote(chroot_proxy_url)}
+fi
 best="http://ports.ubuntu.com/ubuntu-ports/"
 best_spd=0
 for m in http://ports.ubuntu.com/ubuntu-ports/ http://mirrors.aliyun.com/ubuntu-ports/ http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports/ http://mirrors.ustc.edu.cn/ubuntu-ports/; do
@@ -870,6 +1162,9 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export DEBIAN_FRONTEND=noninteractive
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    export http_proxy={shlex.quote(chroot_proxy_url)} https_proxy={shlex.quote(chroot_proxy_url)} HTTP_PROXY={shlex.quote(chroot_proxy_url)} HTTPS_PROXY={shlex.quote(chroot_proxy_url)}
+fi
 
 if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
     sed -i -e "s/^Types: deb$/Types: deb deb-src/" -e "s|^URIs: .*|URIs: '"$FAST_MIRROR"'|" /etc/apt/sources.list.d/ubuntu.sources
@@ -896,7 +1191,7 @@ if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*+{board}_*.de
         cd /tmp/pkgbuild/qva/qcom-va-driver
         if [ -f /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch ]; then
             patch -p1 --forward < /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch || true
-            head -n 1 debian/changelog | grep -q "+{board})" || sed -i "1s/)/+{board})/" debian/changelog
+            sed -i -E "1s/(\\+[a-z0-9]+)?\\)/+{board})/" debian/changelog
         fi
         DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us
     )
@@ -1131,8 +1426,11 @@ def main() -> int:
     need_qcom_va = (
         not args.skip_rootfs
         and not args.skip_userspace_debs
-        and board == "fv04"
-        and not any(p.name.startswith("qcom-va-driver_") for p in all_extra_debs)
+        and board in ("fv01", "fv04")
+        and not any(
+            p.name.startswith("qcom-va-driver_") and f"+{board}" in p.name
+            for p in all_extra_debs
+        )
     )
     need_resources = (
         not args.skip_rootfs
@@ -1232,8 +1530,8 @@ def main() -> int:
             prep_args.extend(["--buildroot-archive", args.buildroot_archive])
         if args.from_ubuntu_base:
             prep_args.append("--from-ubuntu-base")
-        if args.ubuntu_base_tar:
-            prep_args.extend(["--ubuntu-base-tar", str(args.ubuntu_base_tar.resolve())])
+            if args.ubuntu_base_tar:
+                prep_args.extend(["--ubuntu-base-tar", str(args.ubuntu_base_tar.resolve())])
         if args.host:
             prep_args.extend(["--host", args.host, "--user", args.user])
             if args.ssh_key:
@@ -1371,6 +1669,45 @@ def main() -> int:
 
         defcfg = str(cfg["kernel"]["defconfig"])
         frag = str(cfg["kernel"]["fragment"])
+        extra_fw_blobs: list[str] = []
+        for kcfg_name in (defcfg, frag):
+            kcfg_path = REPO_ROOT / "kernel" / "linux" / "arch" / "arm64" / "configs" / kcfg_name
+            if kcfg_path.is_file():
+                for raw_ln in kcfg_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    s_ln = raw_ln.strip()
+                    if s_ln.startswith('CONFIG_EXTRA_FIRMWARE="') and s_ln.endswith('"'):
+                        val = s_ln[len('CONFIG_EXTRA_FIRMWARE="') : -1].strip()
+                        extra_fw_blobs = [x for x in val.split() if x]
+        if extra_fw_blobs:
+            transport.run_script(
+                f"set -eu; rm -rf {shlex.quote(remote_work)}/kfw; mkdir -p {shlex.quote(remote_work)}/kfw; chmod 0777 {shlex.quote(remote_work)}/kfw",
+                timeout_s=30,
+                as_root=True,
+            )
+            kfw_entries: list[tuple[Path, str]] = []
+            missing_kfw: list[str] = []
+            for rel_fw in extra_fw_blobs:
+                cand_fw = fw_stage_dir / rel_fw
+                if cand_fw.is_file() and cand_fw.stat().st_size > 0:
+                    kfw_entries.append((cand_fw, rel_fw))
+                else:
+                    missing_kfw.append(rel_fw)
+            if kfw_entries:
+                transport.push_tar_bytes(build_tar_from_paths(kfw_entries), f"{remote_work}/kfw", timeout_s=60)
+            if missing_kfw:
+                q_missing = " ".join(shlex.quote(x) for x in missing_kfw)
+                seed_sh = (
+                    f"set -eu; KFW={shlex.quote(remote_work)}/kfw; "
+                    f"for rel in {q_missing}; do "
+                    '  mkdir -p "$KFW/$(dirname "$rel")"; '
+                    '  for base in /lib/firmware /usr/lib/firmware; do '
+                    '    if [ -s "$base/$rel" ]; then cp -Lf "$base/$rel" "$KFW/$rel"; break; fi; '
+                    "  done; "
+                    '  if [ ! -s "$KFW/$rel" ]; then echo "MISSING_KFW:$rel" >&2; exit 1; fi; '
+                    "done"
+                )
+                transport.run_script(seed_sh, timeout_s=30, as_root=True)
+
         kbuild_inner = f"""
 set -euo pipefail
 KSRC=/work/linux-src
@@ -1384,6 +1721,10 @@ printf '%s\\n' {shlex.quote(kernel_tree_id)} > "$KSRC/.devkit-tree-id"
 rm -rf "$KMOD" "$KSTAGE"
 mkdir -p "$KOUT" "$KMOD" "$KSTAGE/overlays"
 make -C "$KSRC" ARCH=arm64 O="$KOUT" {shlex.quote(defcfg)} {shlex.quote(frag)}
+if [ -d /work/kfw ] && grep -q '^CONFIG_EXTRA_FIRMWARE="' "$KOUT/.config"; then
+    sed -i 's|^CONFIG_EXTRA_FIRMWARE_DIR=.*|CONFIG_EXTRA_FIRMWARE_DIR="/work/kfw"|' "$KOUT/.config"
+    make -C "$KSRC" ARCH=arm64 O="$KOUT" olddefconfig
+fi
 make -C "$KSRC" ARCH=arm64 O="$KOUT" -j"$(nproc)" Image dtbs modules
 make -C "$KSRC" ARCH=arm64 O="$KOUT" INSTALL_MOD_PATH="$KMOD" INSTALL_MOD_STRIP=1 modules_install
 KREL="$(cat "$KOUT/include/config/kernel.release")"
@@ -1391,8 +1732,12 @@ cp -f "$KOUT/arch/arm64/boot/Image" "$KSTAGE/Image-$KREL"
 for d in "$KOUT"/arch/arm64/boot/dts/qcom/*{board}*.dtb; do
     [ -f "$d" ] && cp -f "$d" "$KSTAGE/"
 done
-for o in "$KOUT"/arch/arm64/boot/dts/qcom/*{board}*.dtbo; do
-    [ -f "$o" ] && cp -f "$o" "$KSTAGE/overlays/"
+for o in "$KOUT"/arch/arm64/boot/dts/qcom/*{board}*.dtbo "$KOUT"/arch/arm64/boot/dts/qcom/kodiak-el2.dtbo; do
+    if [ -f "$o" ]; then
+        if [ "{board}" = "fv01" ] || [ "$(basename "$o")" != "kodiak-el2.dtbo" ]; then
+            cp -f "$o" "$KSTAGE/overlays/"
+        fi
+    fi
 done
 chmod -R a+rX "$KSTAGE"
 echo "KERNEL_RELEASE=$KREL"
@@ -1504,6 +1849,16 @@ echo "KERNEL_RELEASE=$KREL"
     )
     uboot_tree_id = ""
     uboot_fp = ""
+    fv01_el2_fip_inputs: list[Path] = []
+    if board == "fv01":
+        for el2_fn in ("bl2.mbn", "bl31.bin", "tee-raw.bin"):
+            for el2_dir in (
+                REPO_ROOT / "release" / "fv01" / "bootloader",
+                REPO_ROOT / "resources" / "fv01" / "recovery" / "openfw-el2-20261119",
+            ):
+                if (el2_dir / el2_fn).is_file():
+                    fv01_el2_fip_inputs.append(el2_dir / el2_fn)
+                    break
     if not args.skip_uboot:
         uboot_tree_id, _ = git_tree_fingerprint(REPO_ROOT / "uefi" / "u-boot" / "src")
         u_cfg_sha = hash_paths(
@@ -1512,18 +1867,24 @@ echo "KERNEL_RELEASE=$KREL"
                 REPO_ROOT / "firmware" / "manifests" / f"{board}-abl-dtbo-symbol-map.json",
                 REPO_ROOT / "tools" / "bootimg",
                 dtb_for_uboot,
+                *fv01_el2_fip_inputs,
             ]
         )
         uboot_fp = hashlib.sha256(f"{uboot_tree_id}|{u_cfg_sha}|{args.tfa_src}|{args.optee_src}".encode("utf-8")).hexdigest()
 
     rel_bdir = rel_board_dir / "bootloader"
+    expected_rel_bootloader = (
+        [rel_bdir / "bl2.mbn", rel_bdir / "fip.elf"]
+        if board == "fv01"
+        else [rel_bdir / "u-boot-fv04-uefi.mbn", rel_bdir / "u-boot-fv04-chainload.img"]
+    )
     can_resume_uboot = (
         resume
         and not args.skip_uboot
         and bool(uboot_fp)
         and ckpt.get("uboot_fp") == uboot_fp
         and rel_bdir.is_dir()
-        and any(p.is_file() for p in rel_bdir.iterdir())
+        and all(p.is_file() for p in expected_rel_bootloader)
     )
 
     if args.skip_uboot:
@@ -1564,6 +1925,8 @@ echo "KERNEL_RELEASE=$KREL"
         ]
         if dtb_for_uboot.is_file():
             helper_entries.append((dtb_for_uboot, f"scratch/{board}/images/{canon_dtb_name}"))
+        for el2_p in fv01_el2_fip_inputs:
+            helper_entries.append((el2_p, f"release/fv01/bootloader/{el2_p.name}"))
         transport.push_tar_bytes(build_tar_from_paths(helper_entries), u_remote, timeout_s=120)
 
         env_extra = ""
@@ -1629,7 +1992,7 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
         all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
         need_qcom_va = (
             not args.skip_userspace_debs
-            and board == "fv04"
+            and board in ("fv01", "fv04")
             and not any(
                 p.name.startswith("qcom-va-driver_") and f"+{board}" in p.name
                 for p in all_extra_debs
@@ -1641,198 +2004,226 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
         )
 
         r_stage = f"{remote_work}/rootfs-devkit"
-        if need_qcom_va or need_resources:
-            deb_stage_entries: list[tuple[Path, str]] = [
-                (REPO_ROOT / "rootfs" / "common" / "userspace-src", "rootfs/common/userspace-src"),
-            ]
-            if need_qcom_va:
-                qva_local = ensure_host_git_repo(
-                    label="qcom-va-driver",
-                    dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
-                    repo_url=QCOM_VA_DRIVER_REPO,
-                    git_proxy=host_proxy,
-                )
-                deb_stage_entries.append((qva_local, "qcom-va-driver"))
-            transport.run_script(
-                f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
-                timeout_s=60,
-                as_root=True,
-            )
-            transport.push_tar_bytes(
-                build_tar_from_paths(deb_stage_entries),
-                r_stage,
-                timeout_s=120,
-            )
-            built_debs = build_missing_userspace_debs(
-                transport=transport,
-                board=board,
-                buildroot_dir=buildroot_dir,
-                remote_work=remote_work,
-                local_out_dir=scratch_img_dir / "debstage",
-                build_qcom_va=need_qcom_va,
-                build_resources=need_resources,
-            )
-            if built_debs:
-                run_host_py(
-                    "tools/release/stage_board_release.py",
-                    ["--board", board, "--package", *(str(p) for p in built_debs)],
-                    timeout_s=180,
-                )
-            bundled_debs = select_bundled_debs(
-                rel_pkg_dir,
-                include_ungoogled_chromium=bool(args.install_ungoogled_chromium),
-            )
-            all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
-
-        ensure_host_git_repo(
-            label="fastrpc-public",
-            dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
-            repo_url=FASTRPC_PUBLIC_REPO,
-            commit=FASTRPC_PUBLIC_COMMIT,
-            git_proxy=host_proxy,
-        )
-
-        qairt_desc = ""
-        if args.qairt_src:
-            qsrc_r = args.qairt_src.resolve()
-            qairt_desc = f"{qsrc_r}:{qsrc_r.stat().st_mtime_ns}"
-
-        rootfs_input_sha = hash_paths(
-            [
-                REPO_ROOT / "rootfs" / "common",
-                REPO_ROOT / "rootfs" / "board-packages" / board,
-                REPO_ROOT / "tools" / "rootfs",
-                REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf",
-                rel_kdir,
-                *all_extra_debs,
-            ]
-        )
-        rootfs_fp = hashlib.sha256(
-            f"{rootfs_input_sha}|{fw_manifest_sha}|{kernel_fp}|{sys_bytes}|"
-            f"{bool(args.install_google_chrome)}|{bool(args.install_ungoogled_chromium)}|"
-            f"{args.default_user}|{args.default_pass}|{qairt_desc}|"
-            f"{json.dumps(legacy_qupv3_disable_nodes)}".encode("utf-8")
-        ).hexdigest()
-
-        remote_ext4 = f"{remote_work}/{board}-ubuntu2604.ext4"
-        remote_rootfs_fp_file = f"{remote_work}/.rootfs-ready-fp"
-        can_resume_host_rootfs = (
-            resume
-            and ckpt.get("rootfs_fp") == rootfs_fp
-            and rootfs_img.is_file()
-            and rootfs_img.stat().st_size == sys_bytes
-        )
-
-        if can_resume_host_rootfs:
-            print(f"[4/6] [resume] Local ext4 rootfs image matches input fingerprint; reusing {rootfs_img}", flush=True)
-        else:
-            remote_ready_fp = ""
-            if resume:
-                remote_ready_fp = transport.run_script(
-                    f"if [ -s {shlex.quote(remote_ext4)} ] && [ -f {shlex.quote(remote_rootfs_fp_file)} ]; then cat {shlex.quote(remote_rootfs_fp_file)}; fi",
-                    timeout_s=20,
-                    as_root=False,
-                ).strip()
-
-            if resume and remote_ready_fp == rootfs_fp:
+        adb_proxy_bridge: AdbHttpProxyBridge | None = None
+        chroot_proxy_url = ""
+        if not transport.host:
+            net_probe = transport.run_script(
+                "if ip route show default 2>/dev/null | grep -q '^default '; then "
+                "if command -v curl >/dev/null 2>&1; then "
+                "curl -fsSL -r 0-63 --connect-timeout 2 --max-time 4 -o /dev/null http://mirrors.aliyun.com/ubuntu-ports/ls-lR.gz && echo DIRECT_OK || echo NEED_TUNNEL; "
+                "elif command -v wget >/dev/null 2>&1; then "
+                "wget -q --spider --timeout=4 http://mirrors.aliyun.com/ubuntu-ports/ls-lR.gz && echo DIRECT_OK || echo NEED_TUNNEL; "
+                "else echo DIRECT_OK; fi; "
+                "else echo NEED_TUNNEL; fi",
+                timeout_s=15,
+                as_root=False,
+            ).strip()
+            if "DIRECT_OK" not in net_probe:
+                adb_proxy_bridge = AdbHttpProxyBridge(serial=transport.resolve_adb(), upstream_proxy=host_proxy)
+                chroot_proxy_url = adb_proxy_bridge.start()
                 print(
-                    f"[4/6] [resume] Verified remote ext4 image on board matches fingerprint; resuming sparse pull -> {rootfs_img} ...",
+                    f"      [net] Target board has no direct outbound Internet route; enabled ephemeral USB `adb reverse` HTTP tunnel ({chroot_proxy_url})",
                     flush=True,
                 )
-            else:
-                print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs via isolated {buildroot_dir} ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
+
+        try:
+            if need_qcom_va or need_resources:
+                deb_stage_entries: list[tuple[Path, str]] = [
+                    (REPO_ROOT / "rootfs" / "common" / "userspace-src", "rootfs/common/userspace-src"),
+                ]
+                if need_qcom_va:
+                    qva_local = ensure_host_git_repo(
+                        label="qcom-va-driver",
+                        dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
+                        repo_url=QCOM_VA_DRIVER_REPO,
+                        git_proxy=host_proxy,
+                    )
+                    deb_stage_entries.append((qva_local, "qcom-va-driver"))
                 transport.run_script(
-                    f"set -eu; rm -rf {shlex.quote(r_stage)} {shlex.quote(remote_rootfs_fp_file)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
+                    f"set -eu; rm -rf {shlex.quote(r_stage)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
                     timeout_s=60,
                     as_root=True,
                 )
+                transport.push_tar_bytes(
+                    build_tar_from_paths(deb_stage_entries),
+                    r_stage,
+                    timeout_s=120,
+                )
+                if adb_proxy_bridge is not None:
+                    adb_proxy_bridge.ensure_reverse()
+                built_debs = build_missing_userspace_debs(
+                    transport=transport,
+                    board=board,
+                    buildroot_dir=buildroot_dir,
+                    remote_work=remote_work,
+                    local_out_dir=scratch_img_dir / "debstage",
+                    build_qcom_va=need_qcom_va,
+                    build_resources=need_resources,
+                    chroot_proxy_url=chroot_proxy_url,
+                )
+                if built_debs:
+                    run_host_py(
+                        "tools/release/stage_board_release.py",
+                        ["--board", board, "--package", *(str(p) for p in built_debs)],
+                        timeout_s=180,
+                    )
+                bundled_debs = select_bundled_debs(
+                    rel_pkg_dir,
+                    include_ungoogled_chromium=bool(args.install_ungoogled_chromium),
+                )
+                all_extra_debs = [*bundled_debs, *(p.resolve() for p in args.extra_deb)]
 
-                rootfs_bundle_entries: list[tuple[Path, str]] = [
-                    (REPO_ROOT / "rootfs" / "common", "rootfs/common"),
-                    (REPO_ROOT / "rootfs" / "board-packages" / board, f"rootfs/board-packages/{board}"),
-                    (REPO_ROOT / "tools" / "rootfs", "tools/rootfs"),
-                    (REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf", f"uefi/extlinux/{board}.conf"),
-                    (fw_stage_dir, f"firmware/staging/{board}"),
+            ensure_host_git_repo(
+                label="fastrpc-public",
+                dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
+                repo_url=FASTRPC_PUBLIC_REPO,
+                commit=FASTRPC_PUBLIC_COMMIT,
+                git_proxy=host_proxy,
+            )
+
+            qairt_desc = ""
+            if args.qairt_src:
+                qsrc_r = args.qairt_src.resolve()
+                qairt_desc = f"{qsrc_r}:{qsrc_r.stat().st_mtime_ns}"
+
+            rootfs_input_sha = hash_paths(
+                [
+                    REPO_ROOT / "rootfs" / "common",
+                    REPO_ROOT / "rootfs" / "board-packages" / board,
+                    REPO_ROOT / "tools" / "rootfs",
+                    REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf",
+                    rel_kdir,
+                    *all_extra_debs,
                 ]
-                if rel_kdir.is_dir() and any(rel_kdir.iterdir()):
-                    rootfs_bundle_entries.append((rel_kdir, "prebuilt-kernel"))
-                if board == "fv04" and legacy_qupv3_disable_nodes:
-                    if runtime_fv04_dtb is None:
-                        base_dtb = rel_kdir / canon_dtb_name
-                        if base_dtb.is_file():
-                            patched_dtb_bytes, _ = disable_fdt_nodes(base_dtb.read_bytes(), legacy_qupv3_disable_nodes)
-                            runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
-                            runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
-                    if runtime_fv04_dtb is not None and runtime_fv04_dtb.is_file():
-                        rootfs_bundle_entries.append((runtime_fv04_dtb, "runtime-fv04.dtb"))
-                for deb in all_extra_debs:
-                    rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
+            )
+            rootfs_fp = hashlib.sha256(
+                f"{rootfs_input_sha}|{fw_manifest_sha}|{kernel_fp}|{sys_bytes}|"
+                f"{bool(args.install_google_chrome)}|{bool(args.install_ungoogled_chromium)}|"
+                f"{args.default_user}|{args.default_pass}|{qairt_desc}|"
+                f"{json.dumps(legacy_qupv3_disable_nodes)}".encode("utf-8")
+            ).hexdigest()
 
-                cache_root = f"{buildroot_dir}-cache"
-                cached_ubase = f"{cache_root}/ubuntu-base-26.04-arm64.tar.gz"
-                cached_chrome = f"{cache_root}/downloads/google-chrome-stable_current_arm64.deb"
+            remote_ext4 = f"{remote_work}/{board}-ubuntu2604.ext4"
+            remote_rootfs_fp_file = f"{remote_work}/.rootfs-ready-fp"
+            can_resume_host_rootfs = (
+                resume
+                and ckpt.get("rootfs_fp") == rootfs_fp
+                and rootfs_img.is_file()
+                and rootfs_img.stat().st_size == sys_bytes
+            )
 
-                if args.install_google_chrome and host_proxy and host_proxy != "direct":
-                    has_board_chrome = (
-                        transport.run_script(
-                            f"if [ -s {shlex.quote(cached_chrome)} ]; then echo YES; else echo NO; fi",
-                            timeout_s=20,
-                            as_root=False,
-                        ).strip()
-                        == "YES"
+            if can_resume_host_rootfs:
+                print(f"[4/6] [resume] Local ext4 rootfs image matches input fingerprint; reusing {rootfs_img}", flush=True)
+            else:
+                remote_ready_fp = ""
+                if resume:
+                    remote_ready_fp = transport.run_script(
+                        f"if [ -s {shlex.quote(remote_ext4)} ] && [ -f {shlex.quote(remote_rootfs_fp_file)} ]; then cat {shlex.quote(remote_rootfs_fp_file)}; fi",
+                        timeout_s=20,
+                        as_root=False,
+                    ).strip()
+
+                if resume and remote_ready_fp == rootfs_fp:
+                    print(
+                        f"[4/6] [resume] Verified remote ext4 image on board matches fingerprint; resuming sparse pull -> {rootfs_img} ...",
+                        flush=True,
                     )
-                    if not has_board_chrome:
-                        chrome_local = download_url_verified(
-                            GOOGLE_CHROME_ARM64_DEB_URL,
-                            REPO_ROOT / "scratch" / "shared" / "google-chrome-stable_current_arm64.deb",
-                            min_bytes=50 * 1024 * 1024,
-                            allow_404=False,
-                            timeout_s=300,
-                            proxy=host_proxy,
+                else:
+                    print(f"[4/6] Provisioning clean Ubuntu 26.04 LTS rootfs via isolated {buildroot_dir} ({sys_bytes / (1024**3):.2f} GiB logical)...", flush=True)
+                    transport.run_script(
+                        f"set -eu; rm -rf {shlex.quote(r_stage)} {shlex.quote(remote_rootfs_fp_file)}; mkdir -p {shlex.quote(r_stage)}/debs; chmod -R 0777 {shlex.quote(remote_work)}",
+                        timeout_s=60,
+                        as_root=True,
+                    )
+
+                    rootfs_bundle_entries: list[tuple[Path, str]] = [
+                        (REPO_ROOT / "rootfs" / "common", "rootfs/common"),
+                        (REPO_ROOT / "rootfs" / "board-packages" / board, f"rootfs/board-packages/{board}"),
+                        (REPO_ROOT / "tools" / "rootfs", "tools/rootfs"),
+                        (REPO_ROOT / "uefi" / "extlinux" / f"{board}.conf", f"uefi/extlinux/{board}.conf"),
+                        (fw_stage_dir, f"firmware/staging/{board}"),
+                    ]
+                    if rel_kdir.is_dir() and any(rel_kdir.iterdir()):
+                        rootfs_bundle_entries.append((rel_kdir, "prebuilt-kernel"))
+                    if board == "fv04" and legacy_qupv3_disable_nodes:
+                        if runtime_fv04_dtb is None:
+                            base_dtb = rel_kdir / canon_dtb_name
+                            if base_dtb.is_file():
+                                patched_dtb_bytes, _ = disable_fdt_nodes(base_dtb.read_bytes(), legacy_qupv3_disable_nodes)
+                                runtime_fv04_dtb = scratch_img_dir / "qcs8550-fv04-runtime.dtb"
+                                runtime_fv04_dtb.write_bytes(patched_dtb_bytes)
+                        if runtime_fv04_dtb is not None and runtime_fv04_dtb.is_file():
+                            rootfs_bundle_entries.append((runtime_fv04_dtb, "runtime-fv04.dtb"))
+                    for deb in all_extra_debs:
+                        rootfs_bundle_entries.append((deb, f"debs/{deb.name}"))
+
+                    cache_root = f"{buildroot_dir}-cache"
+                    cached_ubase = f"{cache_root}/ubuntu-base-26.04-arm64.tar.gz"
+                    cached_chrome = f"{cache_root}/downloads/google-chrome-stable_current_arm64.deb"
+
+                    if args.install_google_chrome and ((host_proxy and host_proxy != "direct") or bool(chroot_proxy_url)):
+                        has_board_chrome = (
+                            transport.run_script(
+                                f"if [ -s {shlex.quote(cached_chrome)} ]; then echo YES; else echo NO; fi",
+                                timeout_s=20,
+                                as_root=False,
+                            ).strip()
+                            == "YES"
                         )
-                        if chrome_local is not None and chrome_local.is_file():
-                            rootfs_bundle_entries.append((chrome_local, "debs/google-chrome-stable_current_arm64.deb"))
+                        if not has_board_chrome:
+                            chrome_local = download_url_verified(
+                                GOOGLE_CHROME_ARM64_DEB_URL,
+                                REPO_ROOT / "scratch" / "shared" / "google-chrome-stable_current_arm64.deb",
+                                min_bytes=50 * 1024 * 1024,
+                                allow_404=False,
+                                timeout_s=300,
+                                proxy=host_proxy,
+                            )
+                            if chrome_local is not None and chrome_local.is_file():
+                                rootfs_bundle_entries.append((chrome_local, "debs/google-chrome-stable_current_arm64.deb"))
 
-                transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
+                    transport.push_tar_bytes(build_tar_from_paths(rootfs_bundle_entries), r_stage, timeout_s=600)
 
-                if args.ubuntu_base_tar:
-                    transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
-                elif host_proxy and host_proxy != "direct":
-                    has_board_ubase = (
-                        transport.run_script(
-                            f"if [ -s {shlex.quote(cached_ubase)} ]; then echo YES; else echo NO; fi",
-                            timeout_s=20,
-                            as_root=False,
-                        ).strip()
-                        == "YES"
-                    )
-                    if not has_board_ubase:
-                        local_ubase = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared", proxy=host_proxy)
-                        transport.push_file_stream(local_ubase, f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
+                    if args.ubuntu_base_tar:
+                        transport.push_file_stream(args.ubuntu_base_tar.resolve(), f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
+                    elif (host_proxy and host_proxy != "direct") or bool(chroot_proxy_url):
+                        has_board_ubase = (
+                            transport.run_script(
+                                f"if [ -s {shlex.quote(cached_ubase)} ]; then echo YES; else echo NO; fi",
+                                timeout_s=20,
+                                as_root=False,
+                            ).strip()
+                            == "YES"
+                        )
+                        if not has_board_ubase:
+                            local_ubase = fetch_ubuntu_base_on_host(REPO_ROOT / "scratch" / "shared", proxy=host_proxy)
+                            transport.push_file_stream(local_ubase, f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
 
-                chroot_qairt = ""
-                if args.qairt_src:
-                    qsrc = args.qairt_src.resolve()
-                    if qsrc.is_file():
-                        transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
-                        chroot_qairt = f"/work/{qsrc.name}"
-                    else:
-                        qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
-                        print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
-                        q_dirname = qsrc.name if qsrc.name.startswith("qairt") else f"qairt-{qsrc.name}"
-                        with tarfile.open(qtar_local, mode="w") as tf:
-                            tf.add(str(qsrc), arcname=q_dirname)
-                        try:
-                            transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
-                            chroot_qairt = "/work/qairt-bundle.tar"
-                        finally:
-                            qtar_local.unlink(missing_ok=True)
+                    chroot_qairt = ""
+                    if args.qairt_src:
+                        qsrc = args.qairt_src.resolve()
+                        if qsrc.is_file():
+                            transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
+                            chroot_qairt = f"/work/{qsrc.name}"
+                        else:
+                            qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
+                            print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
+                            q_dirname = qsrc.name if qsrc.name.startswith("qairt") else f"qairt-{qsrc.name}"
+                            with tarfile.open(qtar_local, mode="w") as tf:
+                                tf.add(str(qsrc), arcname=q_dirname)
+                            try:
+                                transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
+                                chroot_qairt = "/work/qairt-bundle.tar"
+                            finally:
+                                qtar_local.unlink(missing_ok=True)
 
-                install_chrome_flag = "1" if args.install_google_chrome else "0"
-                helpers = buildroot_shell_functions(buildroot_dir)
+                    install_chrome_flag = "1" if args.install_google_chrome else "0"
+                    helpers = buildroot_shell_functions(buildroot_dir)
+                    if adb_proxy_bridge is not None:
+                        adb_proxy_bridge.ensure_reverse()
 
-                # Reuse cached ubuntu-base + persistent APT & Chrome download caches across retries!
-                rootfs_outer_script = f"""
+                    # Reuse cached ubuntu-base + persistent APT & Chrome download caches across retries!
+                    rootfs_outer_script = f"""
 set -euo pipefail
 {helpers}
 WORK={shlex.quote(remote_work)}
@@ -1871,6 +2262,9 @@ mount --bind "$CACHE_ROOT" "$BR/cache"
 chroot "$BR" /bin/bash -c '
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    export http_proxy={shlex.quote(chroot_proxy_url)} https_proxy={shlex.quote(chroot_proxy_url)}
+fi
 UBASE=/work/ubuntu-base-26.04-arm64.tar.gz
 if [ ! -s "$UBASE" ]; then
     TNAME="$(curl -fsSL --max-time 30 {shlex.quote(UBUNTU_BASE_INDEX_URL)} | grep -oE "ubuntu-base-26\\.04(\\.[0-9]+)?-base-arm64\\.tar\\.gz" | head -n 1)"
@@ -1880,7 +2274,11 @@ if [ ! -s "$UBASE" ]; then
 fi
 rm -f /work/{board}-ubuntu2604.ext4
 truncate -s {sys_bytes} /work/{board}-ubuntu2604.ext4
-mkfs.ext4 -F -b 4096 -O ^metadata_csum_seed -L "{board}-rootfs" /work/{board}-ubuntu2604.ext4 >/dev/null
+case "$(uname -r)" in
+    4.*|5.[0-9].*|5.1[0-4].*) MKFS_OPTS="^metadata_csum_seed,^orphan_file" ;;
+    *)                        MKFS_OPTS="^metadata_csum_seed" ;;
+esac
+mkfs.ext4 -F -b 4096 -O "$MKFS_OPTS" -L "{board}-rootfs" /work/{board}-ubuntu2604.ext4 >/dev/null
 '
 
 # 2. Loop-mount target ext4 image onto $BR/mnt/target (visible inside $BR as /mnt/target)
@@ -1893,7 +2291,12 @@ mount --bind "$APT_CACHE" "$BR/mnt/target/var/cache/apt/archives"
 cat > "$BR/mnt/target/etc/apt/apt.conf.d/99devkit-keep-cache" << 'KEOF'
 Binary::apt::APT::Keep-Downloaded-Packages "true";
 APT::Keep-Downloaded-Packages "true";
+APT::Sandbox::User "root";
+APT::Sandbox::Seccomp "false";
 KEOF
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' {shlex.quote(chroot_proxy_url)} {shlex.quote(chroot_proxy_url)} >> "$BR/mnt/target/etc/apt/apt.conf.d/99devkit-keep-cache"
+fi
 
 # If --skip-kernel was used and /lib/modules was only on the running board, seed it before entering $BR
 if [ ! -d "$WORK/kmod/lib/modules" ] && [ -d "/lib/modules/7.3.1-{board}" ]; then
@@ -1906,6 +2309,9 @@ fi
 chroot "$BR" /bin/bash -c '
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ -n {shlex.quote(chroot_proxy_url)} ]; then
+    export http_proxy={shlex.quote(chroot_proxy_url)} https_proxy={shlex.quote(chroot_proxy_url)} HTTP_PROXY={shlex.quote(chroot_proxy_url)} HTTPS_PROXY={shlex.quote(chroot_proxy_url)}
+fi
 MNT=/mnt/target
 RSTAGE=/work/rootfs-devkit
 ROOT_UUID="$(blkid -s UUID -o value /work/{board}-ubuntu2604.ext4)"
@@ -2030,17 +2436,20 @@ chmod 0644 /work/{board}-ubuntu2604.ext4
 printf '%s\\n' {shlex.quote(rootfs_fp)} > {shlex.quote(remote_rootfs_fp_file)}
 echo "ROOTFS_READY"
 """
-                transport.run_script(rootfs_outer_script, timeout_s=5400, as_root=True)
+                    transport.run_script(rootfs_outer_script, timeout_s=5400, as_root=True)
 
-            print(f"      Streaming sparse ext4 extents from board -> {rootfs_img} ...", flush=True)
-            pull_stats = transport.pull_sparse_file(remote_ext4, rootfs_img, timeout_s=1800)
-            print(
-                f"      Pulled {pull_stats['transferred_bytes'] / (1024**3):.2f} GiB across "
-                f"{pull_stats['extents']} extents (SHA-256 {str(pull_stats['extent_sha256'])[:16]}...)",
-                flush=True,
-            )
-            ckpt["rootfs_fp"] = rootfs_fp
-            save_bundle_checkpoint(ckpt_path, ckpt)
+                print(f"      Streaming sparse ext4 extents from board -> {rootfs_img} ...", flush=True)
+                pull_stats = transport.pull_sparse_file(remote_ext4, rootfs_img, timeout_s=3600)
+                print(
+                    f"      Pulled {pull_stats['transferred_bytes'] / (1024**3):.2f} GiB across "
+                    f"{pull_stats['extents']} extents (SHA-256 {str(pull_stats['extent_sha256'])[:16]}...)",
+                    flush=True,
+                )
+                ckpt["rootfs_fp"] = rootfs_fp
+                save_bundle_checkpoint(ckpt_path, ckpt)
+        finally:
+            if adb_proxy_bridge is not None:
+                adb_proxy_bridge.close()
 
     if need_board and args.clean_board_work:
         print(f"      Cleaning bundle workdir {remote_work} on target board (keeping {buildroot_dir} intact)...", flush=True)

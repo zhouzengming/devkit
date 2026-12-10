@@ -85,18 +85,64 @@ if [[ "${BOARD}" == "fv01" ]]; then
         "${BUILD_TMP}/tfa/qti_kodiak/release/fiptool" create \
             --soc-fw "${BUILD_TMP}/tfa/qti_kodiak/release/bl31.bin" \
             --tos-fw "${BUILD_TMP}/optee/core/tee-raw.bin" \
-            --nt-fw "${OUT_DIR}/u-boot-fv01-nodtb.bin" \
-            --nt-fw-config "${OUT_DIR}/qcs6490-fv01-uboot.dtb" \
+            --nt-fw "${OUT_DIR}/u-boot-fv01.bin" \
             "${OUT_DIR}/fip.bin"
-        "${WORK_SRC}/tools/qcom/mkmbn/mkmbn.py" -s 7 -l 0x1c000000 -o "${OUT_DIR}/bl2.mbn" \
+        python3 "${WORK_SRC}/tools/qcom/mkmbn/mkmbn.py" -s -l 0x1c000000 -o "${OUT_DIR}/bl2.mbn" \
             "${BUILD_TMP}/tfa/qti_kodiak/release/bl2.bin"
-        "${WORK_SRC}/tools/qcom/mkmbn/mkmbn.py" -s 9 -l 0x9fc00000 -o "${OUT_DIR}/fip.elf" \
+        python3 "${WORK_SRC}/tools/qcom/mkmbn/mkmbn.py" -l 0x9fc00000 -o "${OUT_DIR}/fip.elf" \
             "${OUT_DIR}/fip.bin"
     else
-        echo "[2/2] Skipping TF-A/OP-TEE FIP assembly (set TFA_SRC and OPTEE_SRC to build bl2.mbn + fip.elf)."
+        PREBUILT_BL31="${PREBUILT_BL31:-}"
+        PREBUILT_BL32="${PREBUILT_BL32:-}"
+        PREBUILT_BL2="${PREBUILT_BL2:-}"
+        for bdir in \
+            "${PREBUILT_EL2_DIR:-}" \
+            "${DEVKIT_ROOT}/release/fv01/bootloader" \
+            "${DEVKIT_ROOT}/resources/fv01/recovery/openfw-el2-20261119"; do
+            [[ -n "${bdir}" && -d "${bdir}" ]] || continue
+            [[ -n "${PREBUILT_BL31}" ]] || [[ ! -f "${bdir}/bl31.bin" ]] || PREBUILT_BL31="${bdir}/bl31.bin"
+            [[ -n "${PREBUILT_BL32}" ]] || [[ ! -f "${bdir}/tee-raw.bin" ]] || PREBUILT_BL32="${bdir}/tee-raw.bin"
+            [[ -n "${PREBUILT_BL2}" ]]  || [[ ! -f "${bdir}/bl2.mbn" ]] || PREBUILT_BL2="${bdir}/bl2.mbn"
+        done
+
+        if [[ -n "${PREBUILT_BL31}" && -f "${PREBUILT_BL31}" && -n "${PREBUILT_BL32}" && -f "${PREBUILT_BL32}" ]]; then
+            echo "[2/2] Assembling FV01 EL2 fip.bin & test-signed fip.elf with newly built U-Boot..."
+            python3 - "${PREBUILT_BL31}" "${PREBUILT_BL32}" "${OUT_DIR}/u-boot-fv01.bin" "${OUT_DIR}/fip.bin" <<'PY'
+import struct, sys
+from pathlib import Path
+
+UUID_BL31 = bytes.fromhex("47d4086d4cfe98469b952950cbbd5a00")
+UUID_BL32 = bytes.fromhex("05d0e18953dc13478d2b500a4b7a3e38")
+UUID_BL33 = bytes.fromhex("d6d0eea7fcead54b97829934f234b6e4")
+
+items = [
+    (UUID_BL31, Path(sys.argv[1]).read_bytes()),
+    (UUID_BL32, Path(sys.argv[2]).read_bytes()),
+    (UUID_BL33, Path(sys.argv[3]).read_bytes()),
+]
+hdr = bytearray(struct.pack("<IIQ", 0xAA640001, 0x12345678, 0))
+cur_off = 16 + (len(items) + 1) * 40
+for u, data in items:
+    hdr.extend(u)
+    hdr.extend(struct.pack("<QQQ", cur_off, len(data), 0))
+    cur_off += len(data)
+hdr.extend(b"\x00" * 16)
+hdr.extend(struct.pack("<QQQ", cur_off, 0, 0))
+Path(sys.argv[4]).write_bytes(bytes(hdr) + b"".join(d for _, d in items))
+PY
+            python3 "${WORK_SRC}/tools/qcom/mkmbn/mkmbn.py" -l 0x9fc00000 -o "${OUT_DIR}/fip.elf" "${OUT_DIR}/fip.bin"
+            if [[ -n "${PREBUILT_BL2}" && -f "${PREBUILT_BL2}" ]]; then
+                cp -f "${PREBUILT_BL2}" "${OUT_DIR}/bl2.mbn"
+            fi
+        else
+            echo "[2/2] Skipping TF-A/OP-TEE FIP assembly (provide bl31.bin + tee-raw.bin in release/fv01/bootloader/ or set TFA_SRC and OPTEE_SRC)."
+        fi
     fi
 
-    sha256sum "${OUT_DIR}/u-boot-fv01-nodtb.bin" "${OUT_DIR}/qcs6490-fv01-uboot.dtb" "${OUT_DIR}/u-boot-fv01.bin"
+    SHAS=("${OUT_DIR}/u-boot-fv01-nodtb.bin" "${OUT_DIR}/qcs6490-fv01-uboot.dtb" "${OUT_DIR}/u-boot-fv01.bin")
+    [[ -f "${OUT_DIR}/bl2.mbn" ]] && SHAS+=("${OUT_DIR}/bl2.mbn")
+    [[ -f "${OUT_DIR}/fip.elf" ]] && SHAS+=("${OUT_DIR}/fip.elf")
+    sha256sum "${SHAS[@]}"
 else
     echo "[1/3] Building FV04 chainload U-Boot (qcom_fv_defconfig + fv04.config)..."
     make -C "${WORK_SRC}" O="${BUILD_TMP}/out-chainload" CROSS_COMPILE="${CROSS_COMPILE}" qcom_fv_defconfig fv04.config

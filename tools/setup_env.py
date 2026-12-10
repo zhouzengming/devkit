@@ -634,11 +634,18 @@ def run_board_root_script(
         + shlex.quote(
             "if [ \"$(id -u)\" = \"0\" ]; then bash " + remote_sh + "; rc=$?; "
             f"else (sudo -n true 2>/dev/null || printf '%s\\n' {qpass} | sudo -S -p '' -v >/dev/null 2>&1); "
-            f"sudo -n bash {remote_sh}; rc=$?; fi; rm -f {remote_sh}; exit $rc"
+            f"sudo -n bash {remote_sh}; rc=$?; fi; rm -f {remote_sh}; printf '\\n__DK_RC__:%s\\n' \"$rc\"; exit $rc"
         )
     )
     proc = run_cmd(["adb", "-s", serial, "shell", exec_line], timeout=float(timeout_s + 30), check=True)
-    return f"adb:{serial}", proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    out_txt = proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    m_rc = re.findall(r"__DK_RC__:(\d+)", out_txt)
+    if m_rc:
+        remote_rc = int(m_rc[-1])
+        out_txt = re.sub(r"\n?__DK_RC__:\d+\n?", "\n", out_txt)
+        if remote_rc != 0:
+            raise RuntimeError(f"Remote board script failed on adb:{serial} (rc={remote_rc}):\n{out_txt[-4000:].strip()}")
+    return f"adb:{serial}", out_txt
 
 
 def push_file_to_board(
@@ -671,9 +678,10 @@ def push_file_to_board(
         return
 
     serial = resolve_adb_serial(adb_serial)
+    eff_timeout = max(timeout_s, int(local_path.stat().st_size / (512 * 1024)) + 240)
     parent = str(Path(remote_path).parent.as_posix())
     run_cmd(["adb", "-s", serial, "shell", f"mkdir -p {shlex.quote(parent)}"], timeout=20.0, check=True)
-    run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(timeout_s), check=True)
+    run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(eff_timeout), check=True)
 
 
 def pull_file_from_board(

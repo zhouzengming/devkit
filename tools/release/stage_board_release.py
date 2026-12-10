@@ -49,7 +49,7 @@ def classify_artifact(path: Path) -> str:
         return f"kernel/overlays/{name}"
     if (
         low.startswith(("u-boot", "bl2", "bl31", "fip", "tee", "openfw", "xbl"))
-        or low.endswith((".mbn", ".elf"))
+        or low.endswith((".mbn", ".elf", ".fv"))
     ):
         return f"bootloader/{name}"
     if (

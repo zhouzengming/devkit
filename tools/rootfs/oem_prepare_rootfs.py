@@ -168,6 +168,8 @@ def main() -> int:
     )
     for rdp_key in ("rdp-tls.crt", "rdp-tls.key"):
         (grd_cert_dir / rdp_key).unlink(missing_ok=True)
+    for usb_latch in ("fv01-postflash-usb-checked", "fv01-usb-compliance-latch"):
+        (root / "var" / "lib" / "misc" / usb_latch).unlink(missing_ok=True)
 
     machine_id = root / "etc" / "machine-id"
     machine_id.write_bytes(b"")

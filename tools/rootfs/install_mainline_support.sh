@@ -125,6 +125,7 @@ case "$MODE" in
               /etc/profile.d/fv04-gpu-opencl.sh \
               /etc/sysctl.d/60-fv04-console-loglevel.conf \
               /etc/sysctl.d/90-fv04.conf \
+              /etc/tmpfiles.d/90-fv04-mm-tune.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf \
               /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf
 
@@ -137,8 +138,12 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
-        install -m 0755 "$OVERLAY/scripts/fan-control" /usr/local/sbin/fan-control
-        ln -snf fan-control /usr/local/sbin/fanctl
+        gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "$OVERLAY/src/fan-control.c"
+        chmod 0755 /usr/local/sbin/fan-control
+        if [ -f "$OVERLAY/src/qcom-fv-hdmi-in-bridge.c" ] && command -v gcc >/dev/null 2>&1; then
+            gcc -O2 -Wall -Wextra -Werror -pthread -o /usr/local/sbin/qcom-fv-hdmi-in-bridge -x c - < "$OVERLAY/src/qcom-fv-hdmi-in-bridge.c"
+            chmod 0755 /usr/local/sbin/qcom-fv-hdmi-in-bridge
+        fi
         ln -snf fan-control /usr/local/sbin/fv04-fan-key-toggle-dual.py
         [ -f /etc/fan-control.conf ] || install -m 0644 "$BP/fan/fan-control.conf" /etc/fan-control.conf
         install -m 0755 "$BP/scripts/fv04-part-mount.sh" /usr/local/sbin/fv04-part-mount.sh
@@ -150,6 +155,7 @@ case "$MODE" in
         install -m 0644 "$BP/modprobe.d/fv04-msm.conf" /etc/modprobe.d/fv04-msm.conf
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
         install -m 0644 "$OVERLAY/udev/61-qcom-vpu-dec.rules" /etc/udev/rules.d/61-qcom-vpu-dec.rules
+        install -m 0644 "$OVERLAY/udev/62-qcom-fv-rfkill.rules" /etc/udev/rules.d/62-qcom-fv-rfkill.rules
         install -m 0644 "$BP/udev/71-fv04-wlan-powersave.rules" /etc/udev/rules.d/71-fv04-wlan-powersave.rules
         install -m 0644 "$OVERLAY/udev/90-qcom-fv-display-ondemand.rules" /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules
         install -m 0644 "$BP/udev/90-fv04-ufs-boot-luns.rules" /etc/udev/rules.d/90-fv04-ufs-boot-luns.rules
@@ -166,12 +172,14 @@ case "$MODE" in
         install -m 0644 "$BP/systemd/sleep.conf.d/90-fv04-s2idle.conf" /etc/systemd/sleep.conf.d/90-fv04-s2idle.conf
         install -m 0644 "$OVERLAY/drirc.d/10-qcom-fv-adreno.conf" /usr/share/drirc.d/10-qcom-fv-adreno.conf
         install -m 0644 "$OVERLAY/environment.d/60-qcom-fv-gpu.conf" /etc/environment.d/60-qcom-fv-gpu.conf
+        [ -f "$BP/environment.d/65-fv04-gpu-flicker.conf" ] && install -m 0644 "$BP/environment.d/65-fv04-gpu-flicker.conf" /etc/environment.d/65-fv04-gpu-flicker.conf
         install -m 0644 "$BP/environment.d/60-fv04-vaapi.conf" /etc/environment.d/60-fv04-vaapi.conf
         install -m 0644 "$OVERLAY/profile.d/qcom-fv-gpu-opencl.sh" /etc/profile.d/qcom-fv-gpu-opencl.sh
+        [ -f "$BP/profile.d/fv04-gpu-flicker.sh" ] && install -m 0644 "$BP/profile.d/fv04-gpu-flicker.sh" /etc/profile.d/fv04-gpu-flicker.sh
         [ -f "$BP/profile.d/fv04-vaapi.sh" ] && install -m 0644 "$BP/profile.d/fv04-vaapi.sh" /etc/profile.d/fv04-vaapi.sh
         install -m 0644 "$OVERLAY/sysctl.d/60-qcom-fv-console-loglevel.conf" /etc/sysctl.d/60-qcom-fv-console-loglevel.conf
         install -m 0644 "$OVERLAY/sysctl.d/90-qcom-fv.conf" /etc/sysctl.d/90-qcom-fv.conf
-        install -m 0644 "$BP/tmpfiles.d/90-fv04-mm-tune.conf" /etc/tmpfiles.d/90-fv04-mm-tune.conf
+        install -m 0644 "$OVERLAY/tmpfiles.d/90-qcom-fv-mm-tune.conf" /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf
         if [ -f "$OVERLAY/gnome/monitors.xml" ]; then
             if id gdm >/dev/null 2>&1 && [ ! -f /var/lib/gdm3/.config/monitors.xml ]; then
                 install -d -m 0755 -o gdm -g gdm /var/lib/gdm3/.config
@@ -191,6 +199,7 @@ case "$MODE" in
         rm -f /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
 
         for unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
+                    qcom-fv-hdmi-in-bridge.service \
                     qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                     qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                     fan-control.service; do
@@ -223,6 +232,21 @@ case "$MODE" in
             /etc/systemd/system/user@.service.d/10-qcom-fv-reap-gdm.conf
         install -m 0644 "$OVERLAY/systemd/gnome-remote-desktop-system.conf" \
             /etc/systemd/system/gnome-remote-desktop.service.d/10-qcom-fv-system.conf
+        mkdir -p /etc/systemd/user/wireplumber.service.d \
+                 /etc/wireplumber/wireplumber.conf.d \
+                 /usr/share/wireplumber/scripts
+        install -m 0644 "$OVERLAY/systemd/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf" \
+            /etc/systemd/user/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf
+        install -m 0644 "$OVERLAY/wireplumber/50-qcom-fv-alsa-popfree.conf" \
+            /etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf
+        install -m 0644 "$OVERLAY/wireplumber/scripts/qcom-fv-rdp-audio.lua" \
+            /usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua
+        if command -v dconf >/dev/null 2>&1 && [ -f "$OVERLAY/dconf/00-qcom-fv-gdm" ]; then
+            mkdir -p /etc/dconf/profile /etc/dconf/db/gdm.d
+            install -m 0644 "$OVERLAY/dconf/profile-gdm" /etc/dconf/profile/gdm
+            install -m 0644 "$OVERLAY/dconf/00-qcom-fv-gdm" /etc/dconf/db/gdm.d/00-qcom-fv-gdm
+            dconf update >/dev/null 2>&1 || true
+        fi
         install -m 0644 "$BP/systemd/dropins/10-fv04-adbd-order.conf" \
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-grd-enable.conf" \
@@ -265,11 +289,12 @@ case "$MODE" in
             gnome-initial-setup-upgrade-login.service \
             gnome-initial-setup-copy-worker.service 2>/dev/null || true
         sysctl --system >/dev/null 2>&1 || true
-        systemd-tmpfiles --create /etc/tmpfiles.d/90-fv04-mm-tune.conf >/dev/null 2>&1 || true
+        systemd-tmpfiles --create /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf >/dev/null 2>&1 || true
         systemctl disable gnome-remote-desktop.service 2>/dev/null || true
         systemctl enable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                          fan-control.service fv04-bt-ready.service \
                          qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
+                         qcom-fv-hdmi-in-bridge.service \
                          qcom-fv-rdp-proxy.socket fv04-network-loader.service \
                          fv04-wifi-regdom.service fv04-boot-diag-capture.service \
                          serial-getty@ttyGS0.service
@@ -285,6 +310,7 @@ case "$MODE" in
                           fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
                           fan-control.service qcom-fv-display-ondemand.service fv04-display-ondemand.service \
                           qcom-fv-firstboot-grd.service fv04-firstboot-grd.service \
+                          qcom-fv-hdmi-in-bridge.service \
                           qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                           fv04-network-loader.service fv04-wifi-regdom.service \
                           fv04-boot-diag-capture.service serial-getty@ttyGS0.service 2>/dev/null || true
@@ -299,6 +325,11 @@ case "$MODE" in
               /etc/systemd/user/gnome-remote-desktop.service.d/10-qcom-fv-rdpgfx.conf \
               /etc/systemd/user/gnome-remote-desktop-handover.service.d/10-qcom-fv-rdpgfx.conf \
               /etc/systemd/user/gnome-remote-desktop-headless.service.d/10-qcom-fv-rdpgfx.conf \
+              /etc/systemd/user/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf \
+              /etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf \
+              /usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua \
+              /etc/dconf/profile/gdm \
+              /etc/dconf/db/gdm.d/00-qcom-fv-gdm \
               /etc/systemd/system/user@.service.d/10-qcom-fv-reap-gdm.conf \
               /etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf \
               /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf \
@@ -314,6 +345,9 @@ case "$MODE" in
               /etc/systemd/user/gnome-remote-desktop.service.d \
               /etc/systemd/user/gnome-remote-desktop-handover.service.d \
               /etc/systemd/user/gnome-remote-desktop-headless.service.d \
+              /etc/systemd/user/wireplumber.service.d \
+              /etc/wireplumber/wireplumber.conf.d \
+              /etc/wireplumber \
               /etc/systemd/system/user@.service.d \
               /etc/systemd/system/getty@tty1.service.d \
               /etc/systemd/system/fv04-fan-key-toggle.service.d \
@@ -335,9 +369,9 @@ case "$MODE" in
               /usr/local/sbin/fv04-*.sh \
               /usr/local/sbin/qcom-fv-*.sh \
               /usr/local/sbin/qcom-fv-chrome-flags-sync \
+              /usr/local/sbin/qcom-fv-hdmi-in-bridge \
               /usr/local/sbin/fv04-wifi-regdom \
               /usr/local/sbin/fan-control \
-              /usr/local/sbin/fanctl \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \
               /etc/apt/apt.conf.d/90qcom-fv-chrome-flags \
@@ -348,6 +382,7 @@ case "$MODE" in
               /etc/modprobe.d/fv04-tc956x.conf \
               /etc/modprobe.d/fv04-msm.conf \
               /etc/udev/rules.d/61-qcom-vpu-dec.rules \
+              /etc/udev/rules.d/62-qcom-fv-rfkill.rules \
               /etc/udev/rules.d/71-fv04-wlan-powersave.rules \
               /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules \
               /etc/udev/rules.d/90-fv04-display-ondemand.rules \
@@ -355,12 +390,16 @@ case "$MODE" in
               /usr/share/drirc.d/10-qcom-fv-adreno.conf \
               /etc/environment.d/60-qcom-fv-gpu.conf \
               /etc/environment.d/60-fv04-gpu.conf \
+              /etc/environment.d/65-fv04-gpu-flicker.conf \
               /etc/environment.d/60-fv04-vaapi.conf \
               /etc/profile.d/qcom-fv-gpu-opencl.sh \
               /etc/profile.d/fv04-gpu-opencl.sh \
+              /etc/profile.d/fv04-gpu-flicker.sh \
               /etc/sysctl.d/60-qcom-fv-console-loglevel.conf \
               /etc/sysctl.d/60-fv04-console-loglevel.conf \
               /etc/sysctl.d/90-qcom-fv.conf \
+              /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf \
+              /etc/tmpfiles.d/90-fv04-mm-tune.conf \
               /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf \
               /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
