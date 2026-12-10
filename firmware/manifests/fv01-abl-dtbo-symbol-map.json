@@ -1378,7 +1378,7 @@
     "clk_virt": "/interconnect",
     "cnoc2": "/soc@0/interconnect@1500000",
     "cnoc3": "/soc@0/interconnect@1502000",
-    "csiphy0_ep": "/soc@0/isp@acb3000/ports/port@0/endpoint",
+    "csiphy3_ep": "/soc@0/isp@acb3000/ports/port@3/endpoint",
     "cti0": "/soc@0/cti@6010000",
     "cti0_swao": "/soc@0/cti@6b00000",
     "cti1_swao": "/soc@0/cti@6b01000",

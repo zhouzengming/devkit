@@ -4,7 +4,7 @@
   "pil_squash_verified": true,
   "ath11k_board2_added_fv01_entries": 163,
   "staging_dir": "firmware/staging/fv01",
-  "extraction_mode": "backup",
+  "extraction_mode": "adb",
   "file_count": 112,
   "total_bytes": 67414943,
   "files": [
@@ -22,7 +22,7 @@
     },
     {
       "staged": "ath11k/WCN6855/hw2.1/board-2.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0/board-2.bin + 163 FV01 bdwlan.e* entries",
+      "source": "cached:firmware/staging/fv01/ath11k/WCN6855/hw2.1/board-2.bin + 163 FV01 bdwlan.e* entries",
       "bytes": 17254312,
       "sha256": "0645e7b81995ed213a717464297702288c846f820f0669133fbfdc6ff2c52f33"
     },
@@ -670,7 +670,7 @@
     },
     {
       "staged": "qcom/vpu-2.0/venus.mbn",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/vpu-2.0/venus.mbn",
+      "source": "cached:firmware/staging/fv01/qcom/vpu-2.0/venus.mbn",
       "bytes": 2031620,
       "sha256": "4b48c6f93f6678dbb4de56419a930497afd37f459ee1c1827f24b1979070854e"
     },

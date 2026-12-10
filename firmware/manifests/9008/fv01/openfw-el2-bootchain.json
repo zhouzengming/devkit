@@ -1,0 +1,68 @@
+{
+  "board": "fv01",
+  "description": "FV01 (QCS6490) OpenFW EL2/KVM signed base bootchain (QCM6490_bootbinaries_00150 BOOT.MXF.1.0.c1-00569-KODIAKLA-1 + OpenFW TF-A v2.15 BL2/BL31 + OP-TEE v4.11 BL32)",
+  "pinned_9008_payloads": {
+    "xbl.elf": {
+      "bytes": 864576,
+      "sha256": "070a64243837ce5ad770a7be523fb982e03438fdc2e0377c40d7d96f1d13be63"
+    },
+    "xbl_config_kvm.elf": {
+      "bytes": 327904,
+      "sha256": "34d6c539ab511efc18b147a8685d4f728234b01bafcd6acc4901f67f3e45fc9c"
+    },
+    "bl2.mbn": {
+      "bytes": 29416,
+      "sha256": "77cbbbc13d42d74d5d17c8c60f09c98a8bd0f9f0901ca7573f6eeb2cf774bddb"
+    },
+    "aop.mbn": {
+      "bytes": 200784,
+      "sha256": "da6d7b56f9fb5bced799141a24646c59351163f3f94a1a06bfa3369dce1eee94"
+    },
+    "devcfg.mbn": {
+      "bytes": 49088,
+      "sha256": "747e60296dad83c2d31ece4c9ba90ce5412a650c219849c96899b745b7d7357f"
+    },
+    "qupv3fw.elf": {
+      "bytes": 57269,
+      "sha256": "aa2891c246075a7955e0ca0161313a405712eff1050dee7f7293a70856cf70fc"
+    },
+    "uefi_sec.mbn": {
+      "bytes": 203810,
+      "sha256": "45c0f2e39088411c956942cbf4687889a6566d315342193bd963696d6e2ae3a2"
+    },
+    "imagefv.elf": {
+      "bytes": 20480,
+      "sha256": "9808e7ff7a44d9fdf367c7472ed25d023b55506e751c18e23e9a977ab2ffa477"
+    },
+    "shrm.elf": {
+      "bytes": 40992,
+      "sha256": "d71c0dea00c0042a19d8829b419c5086f11e2735db5564904c6d64e9342b977e"
+    },
+    "multi_image.mbn": {
+      "bytes": 12176,
+      "sha256": "ac4d50874232cf8d6a399ff1a3ec0d2a03f3d60d7c41013e26d132a59c9f48b0"
+    },
+    "cpucp.elf": {
+      "bytes": 192672,
+      "sha256": "859db0fbe444e97bf2c7bce2f63dbc7487ab70e2b3676776676e841c3ca3663d"
+    },
+    "tools.fv": {
+      "bytes": 393216,
+      "sha256": "4399581a274530297f8de6dcadc2ce6c376aec810405eae3d20436c02232384d"
+    },
+    "XblRamdump.elf": {
+      "bytes": 196592,
+      "sha256": "2e9c66e1bda6b11449d1aa88a4c7b05f2516775b4f55a3711e05bb4f6df21e69"
+    }
+  },
+  "fip_components": {
+    "bl31.bin": {
+      "bytes": 153264,
+      "sha256": "f7a03b97a04f5f7dddfe6800e0ce1329dfc1432815da030198399bbddb49228c"
+    },
+    "tee-raw.bin": {
+      "bytes": 548848,
+      "sha256": "4f6aca4b070856ab7b77bcdb231637f00c755bc7d830656f1a9e3cf8b6486d1f"
+    }
+  }
+}
