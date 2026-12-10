@@ -22,5 +22,8 @@ regular-auto-launch-interval=36500
 hide-reboot-notification=true
 show-livepatch-status-icon=false
 
-[com.ubuntu.update-manager]
+[apps.update-manager]
 check-dist-upgrades=false
+
+[org.gnome.desktop.sound]
+event-sounds=false

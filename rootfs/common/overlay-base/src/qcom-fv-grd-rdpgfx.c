@@ -2,12 +2,12 @@
 /*
  * RDPGFX -> Fast-Path SurfaceBits (NSCodec / RemoteFX / Raw) bridge & smart
  * H.264/AVC capability router for GNOME Remote Desktop on Qualcomm boards
- * (FV01 QCS6490 without VA-API encode / FV04 QCS8550 with Iris VPU VA-API
- * H.264 hardware encode).
+ * (FV01 QCS6490 Venus VPU 2.0 & FV04 QCS8550 Iris VPU 3.0 with VA-API H.264
+ * hardware encode, with automatic fallback when VA-API encode is absent).
  *
  * Why this interposer is needed:
- *   1. FV01 (QCS6490 Venus) has no VA-API H.264 encoder entrypoint, so GNOME
- *      Remote Desktop 50.x encodes frames with RemoteFX Progressive
+ *   1. If no VA-API H.264 encoder entrypoint is installed, GNOME Remote
+ *      Desktop 50.x encodes frames with RemoteFX Progressive
  *      (RDPGFX_CODECID_CAPROGRESSIVE = 0x0009), yet still echoes H.264/AVC
  *      flags in RDPGFX CapsConfirm.
  *   2. On Windows 11 hosts with EnableHardwareMode=1 (default) and Qualcomm
@@ -20,20 +20,20 @@
  * How it works (zero external headers required at build time):
  *   - Probes /dev/dri/renderD128 via libva-drm/libva once per daemon process
  *     to detect whether VAProfileH264High + VAEntrypointEncSlice with GRD's
- *     required packed headers (0x17) is available (true on FV04 Iris VPU with
- *     qcom-va-driver >= 1.2.0-1+fv04, false on FV01).
+ *     required packed headers (0x17) is available (true on FV01 Venus VPU and
+ *     FV04 Iris VPU when qcom-va-driver >= 1.2.0-1+fv01/+fv04 is installed).
  *   - Default mode (QCOM_FV_GRD_MODE unset or "auto"):
- *       * Boards with VA-API H.264 hardware encode (FV04) use native RDPGFX
- *         with zero-copy Turnip Vulkan + Iris VPU H.264 (AVC444v2 / AVC420)
- *         directly for all RDP clients (Windows mstsc.exe, Linux FreeRDP /
- *         Remmina / Connections, macOS / iOS Windows App). (On Windows 11
- *         ARM64 + IDD virtual display hosts where mstsc.exe's local D3D11
- *         presenter shows a black screen, set client registry
+ *       * Boards with VA-API H.264 hardware encode (FV01 / FV04) use native
+ *         RDPGFX with zero-copy Turnip Vulkan + Venus/Iris VPU H.264
+ *         (AVC444v2 / AVC420) directly for all RDP clients (Windows mstsc.exe,
+ *         Linux FreeRDP / Remmina / Connections, macOS / iOS Windows App).
+ *         (On Windows 11 ARM64 + IDD virtual display hosts where mstsc.exe's
+ *         local D3D11 presenter shows a black screen, set client registry
  *         HKCU\Software\Microsoft\Terminal Server Client\EnableHardwareMode=0
  *         or set server QCOM_FV_GRD_MODE=bridge.)
- *       * Boards without VA-API H.264 encode (FV01) automatically use the
+ *       * When VA-API H.264 encode is absent, automatically falls back to the
  *         Fast-Path SurfaceBits (NSCodec / RemoteFX / Raw) bridge (or
- *         sanitize AVC flags when SurfaceCommands are unavailable).
+ *         sanitizes AVC flags when SurfaceCommands are unavailable).
  *   - QCOM_FV_GRD_MODE=rdpgfx forces native RDPGFX for all clients (preserving
  *     hardware H.264 AVC444v2/AVC420 when VA-API H.264 encode is available, or
  *     sanitizing AVC flags when unavailable).

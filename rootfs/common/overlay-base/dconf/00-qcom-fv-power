@@ -24,3 +24,6 @@ show-livepatch-status-icon=false
 
 [apps/update-manager]
 check-dist-upgrades=false
+
+[org/gnome/desktop/sound]
+event-sounds=false

@@ -1,0 +1,4 @@
+# Grant netdev desktop users read-write access to /dev/rfkill in both local
+# seat0 sessions and seatless GNOME Remote Desktop (RDP) sessions so GNOME
+# Settings -> Bluetooth (gsd-rfkill) works identically over RDP and HDMI/DP.
+KERNEL=="rfkill", SUBSYSTEM=="misc", GROUP="netdev", MODE="0664"
