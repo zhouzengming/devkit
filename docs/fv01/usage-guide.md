@@ -227,14 +227,14 @@ sudo gpioset -c /dev/gpiochip0 <gpio编号>=1
 
 ### 6.3 散热风扇温控曲线编辑、物理双键与状态指示灯控制
 
-- **系统内编辑温控曲线与物理双键切换**：风扇策略与 FV04 统一由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv01/fan/fan-control.conf`](../../rootfs/board-packages/fv01/fan/fan-control.conf)）配置，设备树 `cpu1-thermal` 参数仅作为早期启动与服务退出时的内核级兜底。可直接编辑 `/etc/fan-control.conf` 修改控制方式（`control = userspace|kernel`）、任意多点温度—占空比曲线（`curve`，默认 `35:35%, 50:50%, 70:75%, 80:100%`，低于首点减 `stop_hysteresis_c` 自动切断 `GPIO82` 5V 供电停转）、调速模式（`step` 阶梯分档或 `linear` 线性无级插值）、降温与停转回差（默认 `2.0 °C` / `5.0 °C`）、PWM 频率（`pwm_freq_hz`，默认 `25000` Hz，范围 `100..100000`）及多热源最高温联动（`sensors`，默认 `cpu1-thermal`，支持扩展为 `cpu*-thermal, gpuss-*-thermal, nspss-*-thermal, nvme`），修改后热重载立即生效；同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`）可在「关闭风扇并切断 5V 供电（`off`）」与「恢复自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
+- **系统内编辑温控曲线与物理双键切换**：风扇策略与 FV04 统一由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv01/fan/fan-control.conf`](../../rootfs/board-packages/fv01/fan/fan-control.conf)）配置，设备树 `cpu1-thermal` 参数仅作为早期启动与服务退出时的内核级兜底。可直接编辑 `/etc/fan-control.conf` 修改控制方式（`control = userspace|kernel`）、任意多点温度—占空比曲线（`curve`，默认 `35:30%, 50:50%, 70:75%, 80:100%`，低于首点减 `stop_hysteresis_c` 自动切断 `GPIO82` 5V 供电停转）、调速模式（`step` 阶梯分档或 `linear` 线性无级插值）、降温与停转回差（默认 `2.0 °C` / `5.0 °C`）、PWM 频率（`pwm_freq_hz`，默认 `25000` Hz，范围 `100..100000`）及多热源最高温联动（`sensors`，默认 `cpu1-thermal`，支持扩展为 `cpu*-thermal, gpuss-*-thermal, nspss-*-thermal, nvme`），修改后热重载立即生效；同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`）可在「关闭风扇并切断 5V 供电（`off`）」与「恢复自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
-  sudo fanctl status        # 查看当前风扇驱动、曲线、峰值温度、占空比与 PWM 频率
-  fanctl check-config       # 校验 /etc/fan-control.conf 语法与数值范围
-  sudo fanctl reload        # 免重启热重载修改后的配置（等价于 sudo systemctl reload fan-control）
-  sudo fanctl off           # 强制关闭风扇并切断 5V 供电
-  sudo fanctl auto          # 恢复自定义曲线自动温控
-  sudo fanctl toggle        # 在 off 与 auto 之间切换
+  sudo fan-control status   # 查看当前风扇驱动、曲线、峰值温度、占空比与 PWM 频率
+  fan-control check-config  # 校验 /etc/fan-control.conf 语法与数值范围
+  sudo fan-control reload   # 免重启热重载修改后的配置（等价于 sudo systemctl reload fan-control）
+  sudo fan-control off      # 强制关闭风扇并切断 5V 供电
+  sudo fan-control auto     # 恢复自定义曲线自动温控
+  sudo fan-control toggle   # 在 off 与 auto 之间切换
   ```
 - **RGB 状态指示灯**：位于 `/sys/class/leds/{red,green,blue}/` 下（由 PM8350C LPG 驱动），`qcom-fv-status-led` 服务在系统启动后执行三次同步白灯呼吸（约 `6.7s`），随后保持低亮度绿灯常亮（`green/brightness = 1`），关机时自动熄灭全部通道。
 
@@ -252,8 +252,9 @@ sudo fv01-eud trace-stm on              # 开启 CoreSight STM 追踪链路（�
 
 ### 6.5 显示、远程桌面、浏览器硬解、GPU/NPU/Docker 直通与系统维护策略
 
-- **按需桌面与 RDP 套接字自动唤醒 / 注销回收**：未接物理显示器且无远程连接时保持 `gdm.service` 与 `gnome-remote-desktop.service` 停止（零图形内存占用）；当热插拔接入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求（由 `qcom-fv-rdp-proxy.socket` 唤醒并转发至内部 `127.0.0.1:3390`）时自动拉起 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）。直接关闭 RDP 窗口时保留后台已登录桌面会话，点击「注销」且无显示器连接时自动停止 `gnome-remote-desktop` 与 `gdm` 回收内存（也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动查看或控制）。`qcom-fv-grd-rdpgfx.so` 会自动将 RDP 画面桥接为 `Fast-Path SurfaceBits` 编码输出，并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
-- **浏览器硬件视频解码与参数扩展**：安装双板定制版 `ungoogled-chromium`（构建方法见 [`../modules/rootfs.md`](../modules/rootfs.md)）即可通过 `/dev/video-dec0` 调用 `qcom-venus` V4L2 状态机硬解 H.264 / HEVC 视频；安装官方 Google Chrome 时，`qcom-fv-chrome-flags-sync` 会自动建立升级持久化的 `dpkg-divert` 包装并合并加载 `/etc/opt/chrome/chrome-flags.conf` 与用户级 `~/.config/chrome-flags.conf`。
+- **按需桌面与 RDP 套接字自动唤醒 / VPU H.264 硬编 / 注销回收**：未接物理显示器且无远程连接时保持 `gdm.service` 与 `gnome-remote-desktop.service` 停止（零图形内存占用）；当热插拔接入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求（由 `qcom-fv-rdp-proxy.socket` 唤醒并转发至内部 `127.0.0.1:3390`）时自动拉起 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）。直接关闭 RDP 窗口时保留后台已登录桌面会话，点击「注销」且无显示器连接时自动停止 `gnome-remote-desktop` 与 `gdm` 回收内存（也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动查看或控制）。板端预装 `qcom-va-driver`（`>= 1.2.0-1+fv01`）后，`qcom-fv-grd-rdpgfx.so` 默认直连 **Turnip Vulkan 零拷贝 + `qcom-venus`（`/dev/video-enc0`）硬件 H.264（`AVC444v2` / `AVC420`）编码管线**（未装 VA-API 驱动或客户端不支持 H.264 时自动回退至 `Fast-Path SurfaceBits`），并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
+- **HDMI-IN 采集与热插拔自动同步（`/dev/video20`）**：`fv01-lt6911c` 驱动在上电与唤醒时自动向 `LT6911C` Shadow SRAM 装载 256 字节高刷 EDID（不改写芯片外挂 SPI Flash），支持 `3840×2160@30Hz`、`2560×1440@60Hz`、`1920×1080@120/100/75/60Hz` 及 `1280×720@120/100/60Hz` 等 HDMI 1.4b（`<= 340 MHz` TMDS）信号输入，并针对窄水平消隐（`HBLANK < 1.5 µs`，如 `1920×1080@120Hz` 与 `2560×1440@60Hz` CVT-RB）时序自动提升 MIPI D-PHY `byte_clk` 与行缓存读取延迟，消除奇数行丢弃导致的画面纵向压缩；后台 `qcom-fv-hdmi-in-bridge.service` 基于内核 `V4L2_EVENT_SOURCE_CHANGE` 事件自动同步 `CAMSS` 链路并映射为即选即用的 `/dev/video20`（设备名 `FV01 HDMI-IN`，`YUYV` 格式，`max_buffers=4` + `latest_frame=1` 零排队延迟防撕裂缓冲，OBS / Chrome / FFmpeg 可直接选用，无客户端采集时自动释放底层 `/dev/video0`）。
+- **VA-API 硬件视频编解码、OBS 零拷贝高刷录制与播放器/浏览器硬解**：预装 `qcom-va-driver`（`1.2.0-1+fv01`）后，OBS Studio（`ffmpeg_vaapi_tex` / `hevc_ffmpeg_vaapi_tex` OpenGL DMA-BUF 纹理零拷贝，通过驱动内可写导出缓冲池轮转、持久 `EGLImage` 驻留注册、异步栅栏 FIFO 提交工作线程、按帧率步进的微秒级 V4L2 时间戳、`CBR/VBR` 默认 `min_qp = 14` 码控下限及 `>60 fps` 高刷频点/总线带宽提升，配合 OBS 录像编码器「FFmpeg 选项」设置 `async_depth=6` 支持在活跃 RDP 会话下以 `12 ~ 20 Mbps` 清晰稳定录制 `1920×1080@100fps` 高动态 HEVC/H.264 画面）、VLC / mpv / FFmpeg（`h264_vaapi` / `hevc_vaapi` / `-hwaccel vaapi`，驱动自动为高刷解码会话投票提升 VPU 频点与总线带宽并动态溢出扩展 `CAPTURE` 帧池）、GStreamer（`vah264enc` / `vah265enc` / `vah264dec` / `vah265dec` / `vavp9dec`）与官方 Google Chrome（通过 `qcom-fv-chrome-flags-sync` 自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`）及双板定制版 `ungoogled-chromium` 均可直接调用 `/dev/video-dec0` 与 `/dev/video-enc0` 硬件编解码。
 - **定制版 `Resources` 监控、GPU/NPU 与 Docker 容器直通**：桌面预装定制版 `resources`（`1.10.2-0ubuntu3.1+fv01`）实时监控 CPU、Adreno 643 GPU、Venus VPU 与 Hexagon `v68` NPU；全局已启用 `Freedreno` OpenGL 4.6、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`RUSTICL_ENABLE=freedreno`）及公开 FastRPC 服务（`cdsprpcd` / `adsprpcd`），支持在 Docker 容器内同时直通 GPU、VPU、NPU 与原生 EL2 `/dev/kvm`：
   ```bash
   docker run --rm -it \

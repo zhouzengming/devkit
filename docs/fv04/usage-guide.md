@@ -167,12 +167,12 @@ sudo poweroff
   - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpuss1-thermal`，支持扩展为 `cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
 - **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
-  sudo fanctl status        # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
-  fanctl check-config       # 修改 /etc/fan-control.conf 后做语法与参数范围校验
-  sudo fanctl reload        # 免重启热重载配置立即生效（等价于 sudo systemctl reload fan-control）
-  sudo fanctl off           # 手动强制停转并切断风扇 5V 供电
-  sudo fanctl auto          # 恢复自动温控模式
-  sudo fanctl toggle        # 在 off 与 auto 之间切换
+  sudo fan-control status   # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
+  fan-control check-config  # 修改 /etc/fan-control.conf 后做语法与参数范围校验
+  sudo fan-control reload   # 免重启热重载配置立即生效（等价于 sudo systemctl reload fan-control）
+  sudo fan-control off      # 手动强制停转并切断风扇 5V 供电
+  sudo fan-control auto     # 恢复自动温控模式
+  sudo fan-control toggle   # 在 off 与 auto 之间切换
   ```
 
 ### 5.3 40-Pin 排针功能控制（I2C / SPI / UART / GPIO / CAN-FD）
@@ -247,7 +247,7 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
 ### 5.6 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
 
 - **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示 8 核三丛集 CPU、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
-- **Adreno 740 GPU 与公开 FastRPC 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（已设置 `RUSTICL_ENABLE=freedreno`）及 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/60-qcom-fv-gpu.conf`），同时默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接，安装 QAIRT SDK 至 `/opt/qairt` 后即可直接运行 Hexagon HTP `v73` 模型推理）：
+- **Adreno 740 GPU 与公开 FastRPC 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`/etc/environment.d/60-qcom-fv-gpu.conf` 设置 `RUSTICL_ENABLE=freedreno`）及 Adreno 740 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/65-fv04-gpu-flicker.conf`），同时默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接，安装 QAIRT SDK 至 `/opt/qairt` 后即可直接运行 Hexagon HTP `v73` 模型推理）：
   ```bash
   vulkaninfo --summary                      # 验证 Turnip Adreno 740 Vulkan 1.4
   clinfo --list                             # 验证 RustiCL Adreno 740 OpenCL 3.0

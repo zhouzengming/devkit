@@ -84,7 +84,7 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
   - `drivers/hwmon/fv01-fan.c`（`CONFIG_FV01_FAN`）
   - `drivers/pci/pwrctrl/fv01_m2_pwr.c`（`CONFIG_PCI_PWRCTRL_FV01_M2`）
   - `drivers/regulator/fv01_pcie_power.c`（`CONFIG_REGULATOR_FV01_PCIE_POWER`）
-  - `drivers/media/i2c/fv01-lt6911c.c`（`CONFIG_VIDEO_FV01_LT6911C`）
+  - `drivers/media/i2c/fv01-lt6911c.c`（`CONFIG_VIDEO_FV01_LT6911C`，双板 `LT6911C` HDMI-IN 桥接驱动：无信号低功耗待机、上电自动向 Shadow SRAM 装载 256 字节高刷 EDID，以及窄水平消隐时序下的自适应 MIPI `byte_clk` 与行缓存读取延迟补偿，支持 `3840×2160@30Hz`、`2560×1440@60Hz`、`1920×1080@120/100/75/60Hz` 与 `1280×720@120/100/60Hz` 满幅输入）
   - `drivers/soc/qcom/fv01_hh_wdt.c`（`CONFIG_FV01_HH_WDT`）
   - `drivers/power/reset/fv01-warm-reset.c`（双板热复位标志、FV04 非运输模式软关机与免短接 USB EDL）
   - `drivers/virt/gunyah/` 与 `drivers/mailbox/gunyah-msgq.c`（`CONFIG_GUNYAH`，FV04 `/dev/gunyah` 虚拟化栈）

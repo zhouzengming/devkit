@@ -49,10 +49,10 @@
 | 功能模块 | 双板共用特性（FV01 & FV04） | 单板专属特性 |
 | :--- | :--- | :--- |
 | **Type-C 单线复合运维** | 单根数据线同时提供 **USB ADB + `usb0` CDC-NCM 虚拟网卡（板端固定 `172.16.42.1/24` 并开启自动 DHCP）+ `/dev/ttyGS0` 虚拟串口**；支持命令行免短接切入 Fastboot 或 `9008` EDL | — |
-| **可热重载风扇温控与双键开关** | 直接编辑 `/etc/fan-control.conf` 自定义任意多点温度曲线、`step`/`linear` 调速、回差、默认 `25 kHz` PWM 频率及多传感器最高温联动，`sudo fanctl reload` 免重启热生效；同时按下**音量加 + 音量减**物理按键一键切换风扇开关并切断 5V 供电（跨重启保留） | FV04 内核 `pwm-gpio` 定时器固定亲和 `CPU0` 能效核，停转与满速自动停表零中断 |
+| **可热重载风扇温控与双键开关** | 直接编辑 `/etc/fan-control.conf` 自定义任意多点温度曲线、`step`/`linear` 调速、回差、默认 `25 kHz` PWM 频率及多传感器最高温联动，`sudo fan-control reload` 免重启热生效；同时按下**音量加 + 音量减**物理按键一键切换风扇开关并切断 5V 供电（跨重启保留） | • **FV01**：默认 `35°C` 起转（首档 `30%` 低噪转速，`<30°C` 停转断电）<br>• **FV04**：默认 `35°C` 起转（首档 `35%`），内核 `pwm-gpio` 定时器固定亲和 `CPU0` 能效核 |
 | **40-Pin 排针与扩展接口控制** | 原生暴露 `libgpiod` 字符设备（`gpiodetect` / `gpioget` / `gpioset`）、`i2c-dev`、`spidev` 与 `ttyHS*` 高速串口，预装 `i2c-tools`、`gpiod` 与 `can-utils` | • **FV01**：通过 `fv01-dtoverlay` 免重启热加载 / 卸载 RPi 40-Pin 与高通 40-Pin 的 I2C/SPI/UART 叠加包，或配置启动静态叠加（CAN / DSI / CSI）<br>• **FV04**：40-Pin 三路 I2C（`i2c-6..8`）、四路 UART（`ttyHS2..5`）与 `spidev0.0` 开机原生就绪，另附 `fv04-can-mcp2517fd.dtbo` CAN-FD 叠加包 |
-| **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver` 支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-venus` 支持 H.264/HEVC V4L2 硬件编解码 |
-| **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | • **FV04**：`qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Iris VPU H.264 硬编<br>• **FV01**：自动桥接至 `Fast-Path SurfaceBits` 编码输出 |
+| **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver`（`qcom-iris`）支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-va-driver`（`qcom-venus`）支持 H.264/HEVC/VP9 零拷贝硬解及 H.264 / HEVC VA-API 硬编 |
+| **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | 双板 `qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Venus / Iris VPU H.264 硬编（未装 VA-API 驱动时自动回退至 `Fast-Path SurfaceBits`） |
 | **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
 | **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
 
@@ -60,9 +60,9 @@
 
 ```bash
 # 1. 散热风扇状态查询、模式切换与 /etc/fan-control.conf 修改后热重载（亦可同时按住板载「音量加 + 音量减」切换）
-sudo fanctl status                  # 查看当前曲线、传感器峰值温度、占空比与 PWM 频率（默认 25000 Hz）
-sudo fanctl off                     # 强制停转风扇并切断 5V 供电（恢复自动温控执行 sudo fanctl auto 或 toggle）
-fanctl check-config && sudo fanctl reload
+sudo fan-control status             # 查看当前曲线、传感器峰值温度、占空比与 PWM 频率（默认 25000 Hz）
+sudo fan-control off                # 强制停转风扇并切断 5V 供电（恢复自动温控执行 sudo fan-control auto 或 toggle）
+fan-control check-config && sudo fan-control reload
 
 # 2. 40-Pin 排针控制（FV01 使用 fv01-dtoverlay 免重启热切换复用功能；FV04 总线开机原生常开）
 fv01-dtoverlay list && fv01-dtoverlay pins               # [FV01] 查看可用 40-Pin 叠加包与当前激活引脚节点
