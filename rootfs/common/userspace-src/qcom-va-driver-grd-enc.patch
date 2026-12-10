@@ -1,28 +1,48 @@
 diff --git a/debian/changelog b/debian/changelog
-index 2b5c377..8e2a1c3 100644
+index 2b5c377..87f4586 100644
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,12 @@
+@@ -1,3 +1,31 @@
 +qcom-va-driver (1.2.0-1+fv04) unstable; urgency=medium
 +
 +  * Support packed header compatibility (raw AUD/SEI prefix preservation and
 +    advisory SPS/PPS/Slice packed buffers) and H.264 SubMbPartPel hints for
-+    GNOME Remote Desktop VA-API hardware AVC420 encoding.
++    GNOME Remote Desktop VA-API hardware AVC420/AVC444v2 encoding.
 +  * Reduce VUI frame-rate rational fractions by GCD before VIDIOC_S_PARM.
++  * Support Qualcomm Venus VPU 2.0 (qcom-venus, QCS6490/FV01) stateful V4L2
++    decode and encode alongside Iris VPU 3.0 (iris_driver, QCS8550/FV04).
++  * Overlap GPU DMA-BUF fence waits with V4L2 encoding via an asynchronous
++    FIFO submission worker, retain active EGLDisplay DMA-BUF image registrations
++    across writable surface exports to eliminate synchronous msm_gem_close GPU
++    stalls, skip redundant CPU cache flushes on unmapped GPU DmaHeap surfaces,
++    and remove spurious reconstruction surface sync stalls.
++  * Pace V4L2 encoder buffer timestamps by configured frame rate for accurate
++    Venus/Iris HFI CBR/VBR rate-control budget replenishment, raise the
++    default unspecified CBR/VBR min_qp floor to 14 to prevent static-to-motion
++    CABAC stalls, and boost Venus OPP/interconnect load vote after initial
++    OUTPUT QBUF for >60 fps real-time encoding while preserving concurrent
++    session headroom.
++  * Rotate writable encoder input backing buffers across recycled VA surfaces
++    while V4L2 OUTPUT DMA is in flight, scale Venus VPU decode OPP/bandwidth
++    for high-frame-rate playback, spill excess client-retained decode surfaces
++    past Venus's 32-buffer CAPTURE limit into standalone DmaHeap buffers, and
++    deliver non-empty Venus hardware-concealed frames without neutral-gray
++    flashes.
 +
-+ -- DevKit Maintainers <devkit@local>  Sat, 05 Dec 2026 12:00:00 +0800
++ -- DevKit Maintainers <devkit@local>  Thu, 10 Dec 2026 02:00:00 +0800
 +
  qcom-va-driver (1.2.0-1) unstable; urgency=medium
  
    * Add HEVC Main10 encoding from P010 input when Iris supports it.
 diff --git a/src/backend.cpp b/src/backend.cpp
-index 7dc7ee2..6719228 100644
+index 7dc7ee2..911ef61 100644
 --- a/src/backend.cpp
 +++ b/src/backend.cpp
-@@ -5,9 +5,16 @@
+@@ -5,9 +5,17 @@
  #include <sys/ioctl.h>
  #include <fcntl.h>
  #include <unistd.h>
++#include <algorithm>
 +#include <cerrno>
  #include <climits>
  
@@ -36,7 +56,7 @@ index 7dc7ee2..6719228 100644
  Buffer::~Buffer() {
      if (acquired_fd >= 0) {
          close(acquired_fd);
-@@ -127,7 +134,11 @@ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
+@@ -127,7 +135,11 @@ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
      case VAConfigAttribRateControl:
          return VA_RC_CQP | VA_RC_CBR | VA_RC_VBR;
      case VAConfigAttribEncPackedHeaders:
@@ -49,7 +69,178 @@ index 7dc7ee2..6719228 100644
      case VAConfigAttribEncInterlaced:
          return VA_ENC_INTERLACED_NONE;
      case VAConfigAttribEncMaxRefFrames:
-@@ -649,7 +660,10 @@ API(create_buffer,
+@@ -148,7 +160,9 @@ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
+         return VA_ATTRIB_NOT_SUPPORTED;
+     }
+ }
+-static unsigned profile_format(VAProfile p) {
++static unsigned profile_format(const Driver &d, VAProfile p) {
++    if (!d.decoder_p010)
++        return VA_RT_FORMAT_YUV420;
+     if (p == VAProfileVP9Profile2)
+         return VA_RT_FORMAT_YUV420_10;
+     // HEVC Main10 and AV1 Main accept both 8-bit and 10-bit surfaces.
+@@ -156,14 +170,17 @@ static unsigned profile_format(VAProfile p) {
+         return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10;
+     return VA_RT_FORMAT_YUV420;
+ }
+-static unsigned render_formats(VAProfile profile, VAEntrypoint entrypoint) {
++static unsigned render_formats(const Driver &d, VAProfile profile, VAEntrypoint entrypoint) {
+     if (entrypoint == VAEntrypointEncSlice)
+         return encode_attribute(VAConfigAttribRTFormat, profile);
+     return entrypoint == VAEntrypointVideoProc
+                ? (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_RGB32)
+-               : profile_format(profile);
++               : profile_format(d, profile);
+ }
+-static unsigned profile_fourcc(VAProfile p) {
++static unsigned profile_fourcc(const Driver &d, VAProfile p,
++                               VAEntrypoint entrypoint = VAEntrypointVLD) {
++    if (entrypoint == VAEntrypointVLD && !d.decoder_p010)
++        return VA_FOURCC_NV12;
+     return is_10bit(p) || is_av1(p) ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+ }
+ static auto surface(Driver &d, VASurfaceID id) {
+@@ -175,17 +192,27 @@ static auto context(Driver &d, VAContextID id) {
+ static auto buffer(Driver &d, VABufferID id) {
+     return lookup(d.buffers, id, VA_STATUS_ERROR_INVALID_BUFFER);
+ }
+-static VAStatus synchronize_encode(const std::shared_ptr<EncodeTask> &task,
++static VAStatus synchronize_encode(Driver &d, const std::shared_ptr<EncodeTask> &task,
+                                    uint64_t timeout = VA_TIMEOUT_INFINITE) {
+     if (!task)
+         return VA_STATUS_SUCCESS;
+-    if (task->pending) {
++    if (task->pending.load(std::memory_order_acquire)) {
+         auto encoder = task->encoder.lock();
+         check(bool(encoder), "surface encoder no longer exists", VA_STATUS_ERROR_INVALID_CONTEXT);
+-        if (!encoder->sync(task, timeout))
++        d.mutex.unlock();
++        bool done = false;
++        try {
++            done = encoder->sync(task, timeout);
++        } catch (...) {
++            d.mutex.lock();
++            throw;
++        }
++        d.mutex.lock();
++        if (!done)
+             return VA_STATUS_ERROR_TIMEDOUT;
+     }
+-    check(task->status == VA_STATUS_SUCCESS, "asynchronous encoding failed", task->status);
++    VAStatus status = task->status.load(std::memory_order_acquire);
++    check(status == VA_STATUS_SUCCESS, "asynchronous encoding failed", status);
+     return VA_STATUS_SUCCESS;
+ }
+ static void synchronize(Driver &d, const std::shared_ptr<Surface> &s) {
+@@ -200,7 +227,7 @@ static void synchronize(Driver &d, const std::shared_ptr<Surface> &s) {
+         }
+         d.mutex.lock();
+     }
+-    synchronize_encode(s->encode_task);
++    synchronize_encode(d, s->encode_task);
+     check(!s->pending, "surface decoder no longer exists", VA_STATUS_ERROR_INVALID_CONTEXT);
+     if (s->status)
+         throw Error(s->status, "surface contains a decoding error");
+@@ -267,7 +294,8 @@ static std::shared_ptr<Memory> allocate_undecoded_surface(VADriverContextP ctx,
+     // lifetime. A consumer may keep its fd without calling export again.
+     check(ctx->drm_state, "surface allocation requires a DRM display");
+     int fd = static_cast<drm_state *>(ctx->drm_state)->fd;
+-    return allocate_surface(fd, s.width, s.height, s.fourcc);
++    auto *d = static_cast<Driver *>(ctx->pDriverData);
++    return allocate_surface(fd, s.width, s.height, s.fourcc, d && d->is_venus);
+ }
+ 
+ API(query_profiles, (VADriverContextP ctx, VAProfile *out, int *count), (void)d;
+@@ -298,7 +326,7 @@ API(
+     for (int i = 0; i < count; ++i) {
+         if (entry == VAEntrypointVideoProc) {
+             attrs[i].value = attrs[i].type == VAConfigAttribRTFormat
+-                                 ? render_formats(profile, entry)
++                                 ? render_formats(d, profile, entry)
+                              : (attrs[i].type == VAConfigAttribMaxPictureWidth ||
+                                 attrs[i].type == VAConfigAttribMaxPictureHeight)
+                                  ? 8192
+@@ -311,7 +339,7 @@ API(
+         }
+         switch (attrs[i].type) {
+         case VAConfigAttribRTFormat:
+-            attrs[i].value = profile_format(profile);
++            attrs[i].value = profile_format(d, profile);
+             break;
+         case VAConfigAttribDecAV1Features:
+             attrs[i].value = is_av1(profile) ? 0 : VA_ATTRIB_NOT_SUPPORTED;
+@@ -354,7 +382,7 @@ API(
+                 config.rate_control = attrs[i].value;
+             }
+         } else if (attrs[i].type == VAConfigAttribRTFormat)
+-            check(attrs[i].value && !(attrs[i].value & ~render_formats(p, e)),
++            check(attrs[i].value && !(attrs[i].value & ~render_formats(d, p, e)),
+                   "unsupported render format", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+         else if (e == VAEntrypointVLD && attrs[i].type == VAConfigAttribDecSliceMode)
+             check(attrs[i].value == VA_DEC_SLICE_MODE_NORMAL, "unsupported slice mode",
+@@ -373,7 +401,7 @@ API(query_config,
+     (VADriverContextP ctx, VAConfigID id, VAProfile *p, VAEntrypoint *e, VAConfigAttrib *a, int *n),
+     auto config = lookup(d.configs, id, VA_STATUS_ERROR_INVALID_CONFIG);
+     *p = config.profile; *e = config.entrypoint;
+-    a[0] = {VAConfigAttribRTFormat, render_formats(*p, *e)}; *n = 1;
++    a[0] = {VAConfigAttribRTFormat, render_formats(d, *p, *e)}; *n = 1;
+     if (*e == VAEntrypointEncSlice) a[(*n)++] = {VAConfigAttribRateControl, config.rate_control};
+     return VA_STATUS_SUCCESS;)
+ API(
+@@ -385,7 +413,7 @@ API(
+     VASurfaceAttribType types[] = {VASurfaceAttribPixelFormat, VASurfaceAttribMinWidth,
+                                    VASurfaceAttribMinHeight, VASurfaceAttribMaxWidth,
+                                    VASurfaceAttribMaxHeight, VASurfaceAttribMemoryType};
+-    unsigned values[] = {profile_fourcc(profile), 128, 128, 8192, 8192,
++    unsigned values[] = {profile_fourcc(d, profile, config.entrypoint), 128, 128, 8192, 8192,
+                          VA_SURFACE_ATTRIB_MEM_TYPE_VA | VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME |
+                              VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2};
+     if (config.entrypoint == VAEntrypointVideoProc) {
+@@ -410,7 +438,7 @@ API(
+         a[n] = a[0];
+         a[n++].value.value.i = VA_FOURCC_RGBA;
+     } else if (values[0] != VA_FOURCC_NV12 &&
+-               (render_formats(profile, config.entrypoint) & VA_RT_FORMAT_YUV420)) {
++               (render_formats(d, profile, config.entrypoint) & VA_RT_FORMAT_YUV420)) {
+         a[n] = a[0];
+         a[n++].value.value.i = VA_FOURCC_NV12;
+     } if (!attrs) {
+@@ -614,6 +642,8 @@ API(
+           "invalid context dimensions", VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED);
+     auto c = std::make_shared<Context>(); c->profile = config.profile;
+     c->entrypoint = config.entrypoint; c->encode_settings.rate_control = config.rate_control;
++    if (config.rate_control == VA_RC_CBR || config.rate_control == VA_RC_VBR)
++        c->encode_settings.min_qp = 14;
+     c->encode_settings.hevc = is_hevc(c->profile);
+     c->encode_settings.main10 = c->profile == VAProfileHEVCMain10;
+     if (c->entrypoint == VAEntrypointEncSlice)
+@@ -627,7 +657,23 @@ API(
+     d.contexts[*result] = c; return VA_STATUS_SUCCESS;)
+ API(
+     destroy_context, (VADriverContextP ctx, VAContextID id), auto c = context(d, id);
+-    d.contexts.erase(id); if (c->encoder) c->encoder->finish();
++    d.contexts.erase(id); if (c->encoder) {
++        d.mutex.unlock();
++        try {
++            c->encoder->finish();
++        } catch (...) {
++            d.mutex.lock();
++            throw;
++        }
++        d.mutex.lock();
++        d.export_pool.erase(
++            std::remove_if(d.export_pool.begin(), d.export_pool.end(),
++                           [](const std::shared_ptr<Memory> &m) {
++                               return m.use_count() == 1 &&
++                                      m->encoder_refs.load(std::memory_order_acquire) == 0;
++                           }),
++            d.export_pool.end());
++    }
+     if (!c->decoder) return VA_STATUS_SUCCESS;
+     // FFmpeg can destroy its decoder context while downstream still owns the
+     // last VA frames. Complete pending pictures before closing the V4L2 session;
+@@ -649,7 +695,10 @@ API(create_buffer,
            : encoding
                ? (type == VAEncSequenceParameterBufferType ||
                   type == VAEncPictureParameterBufferType || type == VAEncSliceParameterBufferType ||
@@ -61,19 +252,492 @@ index 7dc7ee2..6719228 100644
                : (type == VAPictureParameterBufferType || type == VAIQMatrixBufferType ||
                   type == VASliceParameterBufferType || type == VASliceDataBufferType),
            "unsupported buffer type", VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE);
+@@ -663,14 +712,14 @@ API(set_elements, (VADriverContextP ctx, VABufferID id, unsigned count), auto b
+     b->elements = count; return VA_STATUS_SUCCESS;)
+ API(map_buffer, (VADriverContextP ctx, VABufferID id, void **data),
+     check(data, "null mapped pointer", VA_STATUS_ERROR_INVALID_PARAMETER);
+-    auto b = buffer(d, id); synchronize_encode(b->encode_task); *data = b->map();
++    auto b = buffer(d, id); synchronize_encode(d, b->encode_task); *data = b->map();
+     return VA_STATUS_SUCCESS;)
+ API(sync_buffer, (VADriverContextP ctx, VABufferID id, uint64_t timeout),
+     if (d.buffers.find(id) == d.buffers.end()) return VA_STATUS_ERROR_INVALID_BUFFER;
+     auto b = buffer(d, id);
+     check(b->type == VAEncCodedBufferType, "only coded buffers can be synchronized",
+           VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE);
+-    auto status = synchronize_encode(b->encode_task, timeout);
++    auto status = synchronize_encode(d, b->encode_task, timeout);
+     if (status != VA_STATUS_SUCCESS) return status;
+     check(b->coded_ready, "coded buffer has no completed picture",
+           VA_STATUS_ERROR_OPERATION_FAILED);
+@@ -696,14 +745,18 @@ API(
+     if (c->entrypoint == VAEntrypointVLD && c->profile == VAProfileHEVCMain10 && !c->decoder)
+         c->internal_profile = s->fourcc == VA_FOURCC_NV12 ? VAProfileHEVCMain : VAProfileHEVCMain10;
+     if (c->entrypoint == VAEntrypointVLD && !c->decoder) {
+-        c->decode_fourcc = is_av1(c->profile) ? s->fourcc : profile_fourcc(c->internal_profile);
++        c->decode_fourcc = is_av1(c->profile)
++                               ? s->fourcc
++                               : profile_fourcc(d, c->internal_profile, VAEntrypointVLD);
+         check(c->decode_fourcc == VA_FOURCC_NV12 || c->decode_fourcc == VA_FOURCC_P010,
+               "unsupported decoder surface format", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+     }
+     check(c->entrypoint == VAEntrypointVideoProc
+               ? (s->fourcc == VA_FOURCC_NV12 || s->fourcc == VA_FOURCC_P010)
+-              : s->fourcc == (c->entrypoint == VAEntrypointVLD ? c->decode_fourcc
+-                                                            : profile_fourcc(c->internal_profile)),
++              : s->fourcc ==
++                    (c->entrypoint == VAEntrypointVLD
++                         ? c->decode_fourcc
++                         : profile_fourcc(d, c->internal_profile, c->entrypoint)),
+           "surface format does not match context", VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+     // Defer decoder creation until the target surface format is known.
+     if (c->entrypoint == VAEntrypointVLD && !c->decoder) {
+@@ -711,7 +764,8 @@ API(
+             s->fourcc == VA_FOURCC_NV12 ? VA_RT_FORMAT_YUV420 : VA_RT_FORMAT_YUV420_10;
+         int render_fd = ctx->drm_state ? static_cast<drm_state *>(ctx->drm_state)->fd : -1;
+         c->decoder = std::make_shared<Decoder>(d.device, c->width, c->height, c->decode_surfaces,
+-                                               c->internal_profile, rt_format, render_fd);
++                                               c->internal_profile, rt_format, render_fd,
++                                               d.is_venus);
+     } if (s->pending || (s->encode_task && s->encode_task->pending)) synchronize(d, s);
+     check(!s->derived_images, "surface has derived images", VA_STATUS_ERROR_SURFACE_BUSY);
+     if (c->entrypoint == VAEntrypointEncSlice) {
+@@ -891,7 +945,11 @@ API(
+         check(coded->type == VAEncCodedBufferType && coded->context_id == id,
+               "invalid encode output buffer", VA_STATUS_ERROR_INVALID_BUFFER);
+         auto reconstruction = surface(d, c->encode_picture.reconstruction(c->encode_settings.hevc));
+-        synchronize_encode(reconstruction->encode_task);
++        // Stateful V4L2 firmware owns internal DPB reference buffers and never
++        // touches the VA reconstruction surface's storage. Avoid stalling
++        // deeper async pipelines (such as FFmpeg's 2-surface recon ring) here;
++        // explicit vaSyncSurface/vaQuerySurfaceStatus on reconstruction remain
++        // tracked via reconstruction->encode_task below.
+         if (!c->encoder) {
+             check(ctx->drm_state, "encoding requires a DRM display");
+             c->encoder = std::make_shared<Encoder>(
+@@ -899,7 +957,7 @@ API(
+                 c->encode_settings.hevc ? std::min(c->width, target->width) : c->width,
+                 c->encode_settings.hevc ? std::min(c->height, target->height) : c->height,
+                 c->profile, c->encode_settings, c->encode_picture,
+-                static_cast<drm_state *>(ctx->drm_state)->fd);
++                static_cast<drm_state *>(ctx->drm_state)->fd, d.encoder_is_venus);
+         }
+         auto task = c->encoder->encode(c->encode_settings, c->encode_picture, target, coded);
+         task->encoder = c->encoder;
+@@ -926,7 +984,12 @@ API(
+             c->decoder->submit(bytes, target);
+         } else if (is_hevc(c->profile)) {
+             auto next_state = c->hevc;
+-            auto bytes = hevc_bitstream(c->internal_profile, c->hevc_picture, next_state);
++            VAProfile hevc_prof =
++                (d.is_venus && c->profile == VAProfileHEVCMain10 && c->hevc_picture.has_params &&
++                 c->hevc_picture.params.bit_depth_luma_minus8 == 2)
++                    ? VAProfileHEVCMain10
++                    : c->internal_profile;
++            auto bytes = hevc_bitstream(hevc_prof, c->hevc_picture, next_state);
+             c->decoder->submit(bytes, target);
+             c->hevc = std::move(next_state);
+         } else {
+@@ -1117,7 +1180,52 @@ API(
+     check(out, "null surface descriptor", VA_STATUS_ERROR_INVALID_PARAMETER);
+     check(type == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2, "export requires DRM PRIME2",
+           VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE);
+-    auto s = surface(d, id); synchronize(d, s);
++    auto s = surface(d, id);
++    if ((flags & VA_EXPORT_SURFACE_WRITE_ONLY) && !s->pending && !s->token) {
++        if (s->encode_task && s->encode_task->pending.load(std::memory_order_acquire)) {
++            if (auto enc = s->encode_task->encoder.lock()) {
++                d.mutex.unlock();
++                try {
++                    enc->refresh();
++                } catch (...) {
++                    d.mutex.lock();
++                    throw;
++                }
++                d.mutex.lock();
++            }
++        }
++        if (s->memory && s->memory->encoder_refs.load(std::memory_order_acquire) > 0) {
++            if (std::find(d.export_pool.begin(), d.export_pool.end(), s->memory) ==
++                d.export_pool.end())
++                d.export_pool.push_back(s->memory);
++            std::shared_ptr<Memory> replacement;
++            for (const auto &cand : d.export_pool) {
++                if (cand != s->memory && cand.use_count() == 1 &&
++                    cand->encoder_refs.load(std::memory_order_acquire) == 0 &&
++                    cand->width == s->width && cand->height == s->height &&
++                    cand->fourcc == s->fourcc) {
++                    replacement = cand;
++                    break;
++                }
++            }
++            if (!replacement && d.export_pool.size() < 12) {
++                replacement = allocate_undecoded_surface(ctx, *s);
++                d.export_pool.push_back(replacement);
++            }
++            if (replacement) {
++                s->memory = std::move(replacement);
++                s->encode_task.reset();
++            } else {
++                synchronize(d, s);
++            }
++        } else if (s->memory) {
++            s->encode_task.reset();
++        } else {
++            synchronize(d, s);
++        }
++    } else {
++        synchronize(d, s);
++    }
+     // GPU producers such as Sunshine render into exported encoder input.
+     // Independent storage is writable: Iris CAPTURE allocations
+     // may still be decoder references and have cached CPU aliases.
+@@ -1161,7 +1269,8 @@ API(
+         desc.layers[0].pitch[0] = desc.layers[0].pitch[1] = m->stride;
+         desc.layers[0].offset[0] = m->data_offset;
+         desc.layers[0].offset[1] = m->chroma();
+-    } return VA_STATUS_SUCCESS;)
++    } if (flags & VA_EXPORT_SURFACE_WRITE_ONLY) pin_writable_egl_export(*m, desc);
++    return VA_STATUS_SUCCESS;)
+ 
+ API(
+     query_vpp_filters,
+@@ -1209,8 +1318,8 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
+     using namespace irisva;
+     try {
+         auto d = std::make_unique<Driver>();
+-        d->device = find_device(d->av1);
+-        d->encoder_device = find_encoder_device();
++        d->device = find_device(d->av1, d->decoder_p010, d->is_venus);
++        d->encoder_device = find_encoder_device(&d->encoder_is_venus);
+         d->encoder_main10 =
+             !d->encoder_device.empty() && encoder_supports_main10(d->encoder_device);
+         ctx->version_major = VA_MAJOR_VERSION;
+@@ -1222,7 +1331,8 @@ extern "C" VAStatus __vaDriverInit_1_0(VADriverContextP ctx) {
+         ctx->max_image_formats = 5;
+         ctx->max_subpic_formats = 1;
+         ctx->max_display_attributes = 1;
+-        ctx->str_vendor = "Iris V4L2 stateful VA-API backend";
++        ctx->str_vendor = d->is_venus ? "Qualcomm Venus V4L2 stateful VA-API backend"
++                                      : "Iris V4L2 stateful VA-API backend";
+         auto &v = *ctx->vtable;
+         if (ctx->vtable_vpp && vpp_supported(VAProfileNone, VAEntrypointVideoProc)) {
+             auto &vpp = *ctx->vtable_vpp;
+diff --git a/src/cpu-copy.cpp b/src/cpu-copy.cpp
+index fe078d5..4df3c04 100644
+--- a/src/cpu-copy.cpp
++++ b/src/cpu-copy.cpp
+@@ -22,4 +22,5 @@ void SurfaceCopier::copy(const std::shared_ptr<Memory> &dst, const std::shared_p
+         impl_ = std::make_unique<Impl>();
+     copy_surface(*dst, *src, w, h);
+ }
++void pin_writable_egl_export(Memory &, const VADRMPRIMESurfaceDescriptor &) {}
+ } // namespace irisva
+diff --git a/src/decoder.cpp b/src/decoder.cpp
+index 1b13105..ec51a02 100644
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -47,6 +47,7 @@ Memory::~Memory() {
+     // Release device imports while their backing storage is still alive.
+     vpp_registration.reset();
+     vulkan_registration.reset();
++    egl_registration.reset();
+     if (mapping)
+         munmap(mapping, size);
+     if (fd >= 0)
+@@ -60,7 +61,7 @@ uint8_t *Memory::map() {
+     }
+     return static_cast<uint8_t *>(mapping);
+ }
+-std::string find_device(bool &av1) {
++std::string find_device(bool &av1, bool &p010, bool &is_venus) {
+     std::vector<std::string> paths;
+     if (const char *p = std::getenv("IRIS_VAAPI_DEVICE"))
+         paths.push_back(p);
+@@ -76,9 +77,9 @@ std::string find_device(bool &av1) {
+         if (fd < 0)
+             continue;
+         v4l2_capability cap{};
+-        bool match = false, has_av1 = false;
++        bool match = false, has_av1 = false, has_p010 = false, venus = false;
+         if (!call(fd, VIDIOC_QUERYCAP, &cap) &&
+-            !strcmp(reinterpret_cast<char *>(cap.driver), "iris_driver")) {
++            is_qcom_v4l2_driver(reinterpret_cast<char *>(cap.driver), &venus)) {
+             unsigned caps =
+                 cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities;
+             if (caps & V4L2_CAP_VIDEO_M2M_MPLANE) {
+@@ -91,20 +92,50 @@ std::string find_device(bool &av1) {
+                         has_av1 = true;
+                     ++fmt.index;
+                 }
++                if (match) {
++                    v4l2_fmtdesc cap_fmt{};
++                    cap_fmt.type = CAPTURE;
++                    while (!call(fd, VIDIOC_ENUM_FMT, &cap_fmt)) {
++                        if (cap_fmt.pixelformat == V4L2_PIX_FMT_P010)
++                            has_p010 = true;
++                        ++cap_fmt.index;
++                    }
++                    if (!has_p010) {
++                        v4l2_format out_fmt{};
++                        out_fmt.type = OUTPUT;
++                        out_fmt.fmt.pix_mp.width = 1920;
++                        out_fmt.fmt.pix_mp.height = 1080;
++                        out_fmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_HEVC;
++                        out_fmt.fmt.pix_mp.num_planes = 1;
++                        if (!call(fd, VIDIOC_S_FMT, &out_fmt)) {
++                            cap_fmt = {};
++                            cap_fmt.type = CAPTURE;
++                            while (!call(fd, VIDIOC_ENUM_FMT, &cap_fmt)) {
++                                if (cap_fmt.pixelformat == V4L2_PIX_FMT_P010)
++                                    has_p010 = true;
++                                ++cap_fmt.index;
++                            }
++                        }
++                    }
++                }
+             }
+         }
+         close(fd);
+         if (match) {
+             av1 = has_av1;
++            p010 = has_p010;
++            is_venus = venus;
+             return path;
+         }
+     }
+-    throw Error(VA_STATUS_ERROR_OPERATION_FAILED, "no Iris stateful H264 decoder found");
++    throw Error(VA_STATUS_ERROR_OPERATION_FAILED,
++                "no Qualcomm Iris/Venus stateful H264 decoder found");
+ }
+ Decoder::Decoder(const std::string &device, unsigned width, unsigned height, unsigned surfaces,
+-                 VAProfile profile, unsigned rt_format, int render_fd)
+-    : render_fd_(render_fd), width_(width), height_(height),
+-      preferred_pool_size_(std::min(64u, std::max(32u, surfaces + 4))),
++                 VAProfile profile, unsigned rt_format, int render_fd, bool is_venus)
++    : render_fd_(render_fd), is_venus_(is_venus), width_(width), height_(height),
++      preferred_pool_size_(
++          std::min(is_venus ? 32u : 64u, std::max(is_venus ? 24u : 32u, surfaces + 4))),
+       fourcc_(rt_format == VA_RT_FORMAT_YUV420_10 ? VA_FOURCC_P010 : VA_FOURCC_NV12),
+       copier_(render_fd) {
+     fd_ = open(device.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+@@ -133,10 +164,22 @@ Decoder::Decoder(const std::string &device, unsigned width, unsigned height, uns
+         delay.id = V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY_ENABLE;
+         delay.value = 1;
+         checked(fd_, VIDIOC_S_CTRL, &delay, "S_CTRL DISPLAY_DELAY_ENABLE");
+-        allocate(OUTPUT, 4, output_);
++        allocate(OUTPUT, is_venus ? 8 : 4, output_);
+         unsigned type = OUTPUT;
+         checked(fd_, VIDIOC_STREAMON, &type, "STREAMON OUTPUT");
+         output_on_ = true;
++        if (is_venus_) {
++            // Vote high-frame-rate decode OPP and DDR bandwidth after
++            // STREAMON(OUTPUT) (where core admission ran at the 30 fps default)
++            // so 1080p100/120 playback does not starve at the 133 MHz floor OPP.
++            const unsigned mbs = ((width + 15) / 16) * ((height + 15) / 16);
++            const unsigned target_fps = mbs ? std::clamp(2000000u / mbs, 60u, 240u) : 240u;
++            v4l2_streamparm parm{};
++            parm.type = CAPTURE;
++            parm.parm.capture.timeperframe.numerator = 1;
++            parm.parm.capture.timeperframe.denominator = target_fps;
++            (void)call(fd_, VIDIOC_S_PARM, &parm);
++        }
+         if (const char *path = std::getenv("IRIS_VAAPI_DUMP"))
+             dump_ = fopen(path, "wb");
+         trace("Iris session %s %ux%u output-buffers=%zu", device.c_str(), width, height,
+@@ -172,6 +215,19 @@ void Decoder::fail(VAStatus status) {
+     pending_.clear();
+     capture_.clear();
+     output_.clear();
++    overflow_pool_.clear();
++}
++std::shared_ptr<Memory> Decoder::acquire_overflow_surface(unsigned width, unsigned height) {
++    for (const auto &buf : overflow_pool_) {
++        if (buf.use_count() == 1 && buf->width == width && buf->height == height &&
++            buf->fourcc == fourcc_)
++            return buf;
++    }
++    auto buf = allocate_surface(render_fd_, width, height, fourcc_, is_venus_);
++    check(bool(buf), "allocate decoder overflow surface", VA_STATUS_ERROR_ALLOCATION_FAILED);
++    if (overflow_pool_.size() < 32)
++        overflow_pool_.push_back(buf);
++    return buf;
+ }
+ void Decoder::allocate(unsigned type, unsigned count, std::vector<std::shared_ptr<Memory>> &pool) {
+     v4l2_requestbuffers req{};
+@@ -217,11 +273,13 @@ void Decoder::configure_capture() {
+     v4l2_control minimum{};
+     minimum.id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE;
+     checked(fd_, VIDIOC_G_CTRL, &minimum, "G_CTRL minimum capture buffers");
++    minimum_capture_ = static_cast<unsigned>(std::max(1, minimum.value));
+     // VA clients can retain output in reference/reorder/renderer queues. Treat
+     // their pool sizes as hints: at 8K, blindly reserving 32+ buffers can exhaust
+     // Iris's IOVA space before STREAMON allocates the internal buffers.
+     unsigned count = capture_pool_size(preferred_pool_size_, minimum.value,
+-                                       fmt.fmt.pix_mp.plane_fmt[0].sizeimage);
++                                       fmt.fmt.pix_mp.plane_fmt[0].sizeimage,
++                                       is_venus_ ? 32u : 64u);
+     trace("CAPTURE pool preferred=%u target=%u firmware-min=%d bytes-per-buffer=%u",
+           preferred_pool_size_, count, minimum.value, fmt.fmt.pix_mp.plane_fmt[0].sizeimage);
+     allocate(CAPTURE, count, capture_);
+@@ -264,9 +322,10 @@ void Decoder::recover_picture(uint64_t token) {
+     try {
+         // CAPTURE storage can still be a firmware reference. Replace only the
+         // client-visible image, keeping previously exported/imported storage.
+-        auto memory = surface->persistent_export
+-                          ? surface->memory
+-                          : allocate_surface(render_fd_, surface->width, surface->height, fourcc_);
++        auto memory =
++            surface->persistent_export
++                ? surface->memory
++                : allocate_surface(render_fd_, surface->width, surface->height, fourcc_, is_venus_);
+         check(bool(memory), "persistent surface lost its storage");
+         fill_neutral_surface(*memory, surface->width, surface->height);
+         surface->memory = memory;
+@@ -345,7 +404,15 @@ void Decoder::pump(int timeout_ms) {
+               q.plane.bytesused, q.plane.data_offset, (long long)q.buffer.timestamp.tv_sec,
+               (long long)q.buffer.timestamp.tv_usec, q.buffer.flags);
+         uint64_t token = uint64_t(q.buffer.timestamp.tv_sec) * 1000000 + q.buffer.timestamp.tv_usec;
+-        if (q.buffer.flags & V4L2_BUF_FLAG_ERROR) {
++        const unsigned sample_bytes = fourcc_ == VA_FOURCC_P010 ? 2 : 1;
++        const size_t min_frame_bytes =
++            (m->chroma() - m->data_offset) +
++            size_t(((m->height + 1) / 2) ? ((m->height + 1) / 2 - 1) : 0) * m->stride +
++            size_t((m->width + 1) & ~1u) * sample_bytes;
++        const bool usable_concealed =
++            is_venus_ && q.plane.bytesused > q.plane.data_offset &&
++            size_t(q.plane.bytesused - q.plane.data_offset) >= min_frame_bytes;
++        if ((q.buffer.flags & V4L2_BUF_FLAG_ERROR) && !usable_concealed) {
+             // An empty error buffer still completes the picture identified by
+             // its timestamp. Older kernels clear it; do not guess that frame.
+             recover_picture(token);
+@@ -373,7 +440,31 @@ void Decoder::pump(int timeout_ms) {
+                         throw;
+                     }
+                 } else {
+-                    surface->memory = m;
++                    unsigned available_capture = 0;
++                    for (const auto &slot_mem : capture_) {
++                        if (slot_mem->queued || slot_mem.use_count() == 1)
++                            ++available_capture;
++                    }
++                    const unsigned reserve_target = std::min<unsigned>(capture_.size(), 8u);
++                    if (is_venus_ && available_capture <= reserve_target) {
++                        // qcom-venus clamps V4L2 CAPTURE to 32 buffers while HEVC
++                        // DPB needs ~18 queued slots. Spill excess client-retained
++                        // display frames into standalone DmaHeap buffers so the
++                        // V4L2 CAPTURE slot returns immediately to the firmware.
++                        try {
++                            auto standalone =
++                                acquire_overflow_surface(surface->width, surface->height);
++                            copier_.copy(standalone, m, surface->width, surface->height);
++                            surface->memory = std::move(standalone);
++                        } catch (const Error &e) {
++                            surface->status = e.status;
++                            surface->pending = false;
++                            pending_.erase(it);
++                            throw;
++                        }
++                    } else {
++                        surface->memory = m;
++                    }
+                 }
+                 surface->pending = false;
+                 trace("decoded token=%llu capture=%u flags=%x", (unsigned long long)token,
+@@ -386,6 +477,7 @@ void Decoder::pump(int timeout_ms) {
+             break;
+         }
+     }
++    requeue();
+     check(!source_change_, "in-context dynamic resolution change not yet implemented",
+           VA_STATUS_ERROR_UNIMPLEMENTED);
+ }
+@@ -395,8 +487,10 @@ void Decoder::submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Su
+     // which can pass zero render targets to VA. Preserve the allocation hint
+     // on each surface as a preference, subject to the CAPTURE memory budget.
+     if (!capture_on_)
+-        preferred_pool_size_ =
+-            std::min(64u, std::max(preferred_pool_size_, surface->allocation_count + 4));
++        preferred_pool_size_ = std::min(
++            is_venus_ ? 32u : 64u, std::max(preferred_pool_size_, surface->allocation_count + 4));
++    if (!surface->persistent_export)
++        surface->memory.reset();
+     pump(0);
+     auto start = std::chrono::steady_clock::now();
+     std::shared_ptr<Memory> slot;
 diff --git a/src/encoder.cpp b/src/encoder.cpp
-index c78ff5c..c5a9e5f 100644
+index c78ff5c..76b5ee1 100644
 --- a/src/encoder.cpp
 +++ b/src/encoder.cpp
-@@ -9,6 +9,7 @@
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #include "internal.hpp"
++#include <linux/dma-buf.h>
+ #include <linux/videodev2.h>
++#include <sys/eventfd.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <fcntl.h>
+@@ -8,8 +10,12 @@
+ #include <glob.h>
  #include <poll.h>
  #include <cerrno>
++#include <condition_variable>
++#include <deque>
  #include <limits>
 +#include <numeric>
  #include <array>
++#include <thread>
  
  namespace irisva {
-@@ -272,6 +273,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+ namespace {
+@@ -200,7 +206,7 @@ void validate(const EncodeSettings &s, const EncodePicture &p, unsigned width, u
+ }
+ } // namespace
+ 
+-std::string find_encoder_device() {
++std::string find_encoder_device(bool *is_venus) {
+     std::vector<std::string> paths;
+     if (const char *p = std::getenv("IRIS_VAAPI_ENCODER_DEVICE"))
+         paths.emplace_back(p);
+@@ -216,21 +222,27 @@ std::string find_encoder_device() {
+         if (fd < 0)
+             continue;
+         v4l2_capability cap{};
+-        bool match = false;
++        bool match = false, venus = false;
+         if (!call(fd, VIDIOC_QUERYCAP, &cap) &&
+-            !strcmp(reinterpret_cast<char *>(cap.driver), "iris_driver") &&
+-            (cap.device_caps & V4L2_CAP_VIDEO_M2M_MPLANE)) {
+-            v4l2_fmtdesc fmt{};
+-            fmt.type = CAPTURE;
+-            while (!call(fd, VIDIOC_ENUM_FMT, &fmt)) {
+-                if (fmt.pixelformat == V4L2_PIX_FMT_H264)
+-                    match = true;
+-                ++fmt.index;
++            is_qcom_v4l2_driver(reinterpret_cast<char *>(cap.driver), &venus)) {
++            unsigned caps =
++                cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities;
++            if (caps & V4L2_CAP_VIDEO_M2M_MPLANE) {
++                v4l2_fmtdesc fmt{};
++                fmt.type = CAPTURE;
++                while (!call(fd, VIDIOC_ENUM_FMT, &fmt)) {
++                    if (fmt.pixelformat == V4L2_PIX_FMT_H264)
++                        match = true;
++                    ++fmt.index;
++                }
+             }
+         }
+         close(fd);
+-        if (match)
++        if (match) {
++            if (is_venus)
++                *is_venus = venus;
+             return path;
++        }
+     }
+     return {};
+ }
+@@ -272,6 +284,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
                  seq.vui_fields.bits.vui_timing_info_present_flag) {
                  s.fps_num = seq.vui_time_scale;
                  s.fps_den = seq.vui_num_units_in_tick;
@@ -84,7 +748,7 @@ index c78ff5c..c5a9e5f 100644
              }
              if (!s.bitrate)
                  s.bitrate = s.peak_bitrate = seq.bits_per_second;
-@@ -285,6 +290,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -285,6 +301,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
                    "invalid encoder timing", VA_STATUS_ERROR_INVALID_PARAMETER);
              s.fps_num = s.sequence.time_scale;
              s.fps_den = s.sequence.num_units_in_tick * 2;
@@ -95,7 +759,32 @@ index c78ff5c..c5a9e5f 100644
          }
          if (!s.bitrate)
              s.bitrate = s.peak_bitrate = s.sequence.bits_per_second;
-@@ -354,11 +363,39 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -331,8 +351,12 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+             s.bitrate = s.rate_control == VA_RC_VBR && rc.target_percentage
+                             ? uint64_t(rc.bits_per_second) * rc.target_percentage / 100
+                             : rc.bits_per_second;
+-            s.min_qp = rc.min_qp ? rc.min_qp : 1;
+             s.max_qp = rc.max_qp ? rc.max_qp : 51;
++            const unsigned default_min_qp =
++                (s.rate_control == VA_RC_CBR || s.rate_control == VA_RC_VBR)
++                    ? std::min(14u, s.max_qp)
++                    : 1u;
++            s.min_qp = rc.min_qp ? rc.min_qp : default_min_qp;
+             break;
+         }
+         case VAEncMiscParameterTypeFrameRate: {
+@@ -341,6 +365,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+                   VA_STATUS_ERROR_UNIMPLEMENTED);
+             s.fps_num = fr.framerate & 0xffff;
+             s.fps_den = std::max(1u, fr.framerate >> 16);
++            if (unsigned g = std::gcd(s.fps_num, s.fps_den)) {
++                s.fps_num /= g;
++                s.fps_den /= g;
++            }
+             break;
+         }
+         case VAEncMiscParameterTypeQualityLevel: {
+@@ -354,25 +382,88 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
              // rate-control buffer; HRD values are advisory for this backend.
              (void)parameter<VAEncMiscParameterHRD>(b, off);
              break;
@@ -135,16 +824,314 @@ index c78ff5c..c5a9e5f 100644
      default:
          throw Error(VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE, "unsupported encode buffer");
      }
-@@ -371,6 +408,7 @@ struct Encoder::Impl {
+ }
+ 
+ struct Encoder::Impl {
+-    int fd = -1, render_fd = -1;
+-    bool import = false;
++    int fd = -1, render_fd = -1, wake_fd = -1, stop_fd = -1;
++    bool import = false, is_venus = false, dvfs_boosted = false;
+     struct Job {
          std::shared_ptr<EncodeTask> task;
          std::shared_ptr<Buffer> output;
          std::shared_ptr<Memory> memory;
+-        bool input_done = false, frame_done = false;
 +        std::vector<uint8_t> prefix_bytes;
-         bool input_done = false, frame_done = false;
++        bool v4l2_queued = false, input_done = false, frame_done = false, counted_ref = false;
++        void retain_input(const std::shared_ptr<Memory> &m) noexcept {
++            release_input();
++            memory = m;
++            if (memory) {
++                memory->encoder_refs.fetch_add(1, std::memory_order_acq_rel);
++                counted_ref = true;
++            }
++        }
++        void release_input() noexcept {
++            if (counted_ref && memory)
++                memory->encoder_refs.fetch_sub(1, std::memory_order_acq_rel);
++            counted_ref = false;
++            memory.reset();
++        }
++        ~Job() {
++            release_input();
++        }
++    };
++    struct PendingSubmit {
++        unsigned index;
++        uint64_t token;
++        uint64_t timestamp_us;
++        uint64_t epoch;
++        bool force_idr;
++        bool needs_cache_sync;
++        std::shared_ptr<Memory> memory;
++        std::shared_ptr<Job> job;
      };
++    std::mutex state_mutex;
++    std::condition_variable submit_cv;
++    std::deque<PendingSubmit> submit_queue;
++    bool submit_busy = false, shutting_down = false;
++    unsigned poll_waiters = 0;
++    uint64_t epoch = 0;
++    std::thread submit_thread;
      std::vector<std::shared_ptr<Memory>> staging;
-@@ -515,12 +553,17 @@ struct Encoder::Impl {
-                           VA_STATUS_ERROR_ENCODING_ERROR);
+     std::vector<std::shared_ptr<Job>> slots;
+     std::map<uint64_t, std::shared_ptr<Job>> jobs;
+@@ -388,16 +479,161 @@ struct Encoder::Impl {
+     std::array<int, 3> filter{};
+     std::vector<std::shared_ptr<Memory>> capture, raw;
+ 
++    static void notify_fd(int efd) noexcept {
++        if (efd >= 0) {
++            uint64_t one = 1;
++            if (write(efd, &one, sizeof(one)) < 0) {
++            }
++        }
++    }
++    static void drain_fd(int efd) noexcept {
++        if (efd >= 0) {
++            uint64_t val;
++            while (read(efd, &val, sizeof(val)) > 0) {
++            }
++        }
++    }
++    static void sync_dma_buf_write(int dmabuf_fd) noexcept {
++        dma_buf_sync sync{DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE};
++        int sr;
++        do {
++            sr = ioctl(dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
++        } while (sr < 0 && errno == EINTR);
++    }
++    uint64_t timestamp_us(uint64_t tok) const noexcept {
++        // Monotonic frame-paced microsecond timestamp. Since validate() bounds
++        // fps to [1, 240], consecutive tokens advance by >= 4166 us, remaining
++        // strictly unique for jobs[] lookup while feeding Venus/Iris HFI
++        // rate-control accurate inter-frame deltas.
++        return static_cast<uint64_t>(
++            (static_cast<__uint128_t>(tok) * 1000000ULL * settings.fps_den) / settings.fps_num);
++    }
++    void maybe_boost_venus_dvfs_locked() noexcept {
++        if (dvfs_boosted)
++            return;
++        dvfs_boosted = true;
++        if (!is_venus || uint64_t(settings.fps_num) <= uint64_t(settings.fps_den) * 60)
++            return;
++        // On qcom-venus (min_queued_buffers = 1), venc_start_streaming runs on
++        // the first OUTPUT VIDIOC_QBUF and programs the true HFI frame rate.
++        // Raising VIDIOC_S_PARM afterwards only elevates the kernel OPP (424+
++        // MHz vs 335 MHz) and DDR interconnect vote while leaving >135 MHz LP
++        // core admission headroom for concurrent RDP/decoder sessions.
++        const unsigned mbs = ((width + 15) / 16) * ((height + 15) / 16);
++        const unsigned target_fps = mbs ? std::clamp(947000u / mbs, 1u, 240u) : 116u;
++        if (uint64_t(target_fps) * settings.fps_den <= settings.fps_num)
++            return;
++        v4l2_streamparm boost{};
++        boost.type = OUTPUT;
++        boost.parm.output.timeperframe.numerator = 1;
++        boost.parm.output.timeperframe.denominator = target_fps;
++        (void)call(fd, VIDIOC_S_PARM, &boost);
++    }
++
+     Impl(unsigned w, unsigned h, const EncodeSettings &s, unsigned cabac)
+         : width(w), height(h), settings(s), entropy(cabac) {}
+     ~Impl() {
+-        stop(VA_STATUS_ERROR_INVALID_CONTEXT);
++        {
++            std::lock_guard<std::mutex> lock(state_mutex);
++            shutting_down = true;
++            stop_locked(VA_STATUS_ERROR_INVALID_CONTEXT);
++        }
++        submit_cv.notify_all();
++        if (submit_thread.joinable())
++            submit_thread.join();
++        if (wake_fd >= 0)
++            close(wake_fd);
++        if (stop_fd >= 0)
++            close(stop_fd);
+         if (fd >= 0)
+             close(fd);
+         copier.reset();
+         if (render_fd >= 0)
+             close(render_fd);
+     }
++    void ensure_submit_thread_locked() {
++        if (submit_thread.joinable())
++            return;
++        submit_thread = std::thread([this] { submit_worker(); });
++    }
++    void submit_worker() noexcept {
++        for (;;) {
++            PendingSubmit item;
++            {
++                std::unique_lock<std::mutex> lock(state_mutex);
++                submit_cv.wait(lock, [&] { return shutting_down || !submit_queue.empty(); });
++                if (shutting_down)
++                    return;
++                item = std::move(submit_queue.front());
++                submit_queue.pop_front();
++                if (failed || item.epoch != epoch)
++                    continue;
++                submit_busy = true;
++            }
++            auto start = std::chrono::steady_clock::now();
++            VAStatus wait_err = VA_STATUS_SUCCESS;
++            for (;;) {
++                pollfd pfds[2] = {{item.memory->fd, POLLIN, 0}, {stop_fd, POLLIN, 0}};
++                int ret = poll(pfds, 2, 100);
++                if (ret < 0 && errno == EINTR)
++                    continue;
++                if (ret < 0 || (pfds[0].revents & (POLLERR | POLLNVAL | POLLHUP))) {
++                    wait_err = VA_STATUS_ERROR_OPERATION_FAILED;
++                    break;
++                }
++                if (pfds[1].revents & POLLIN)
++                    break;
++                if (ret > 0 && (pfds[0].revents & POLLIN))
++                    break;
++                if (std::chrono::steady_clock::now() - start >= std::chrono::seconds(5)) {
++                    wait_err = VA_STATUS_ERROR_TIMEDOUT;
++                    break;
++                }
++            }
++            if (wait_err == VA_STATUS_SUCCESS && item.needs_cache_sync)
++                sync_dma_buf_write(item.memory->fd);
++            {
++                std::lock_guard<std::mutex> lock(state_mutex);
++                submit_busy = false;
++                if (shutting_down)
++                    return;
++                if (failed || item.epoch != epoch)
++                    continue;
++                if (wait_err != VA_STATUS_SUCCESS) {
++                    stop_locked(wait_err);
++                    continue;
++                }
++                if (item.force_idr) {
++                    v4l2_control ctrl{};
++                    ctrl.id = V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME;
++                    ctrl.value = 0;
++                    if (call(fd, VIDIOC_S_CTRL, &ctrl) < 0) {
++                        stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
++                        continue;
++                    }
++                }
++                QueueBuffer q(OUTPUT, item.index, import);
++                if (import)
++                    q.plane.m.fd = item.memory->fd;
++                q.plane.length = item.memory->size;
++                q.plane.bytesused = input_size;
++                q.buffer.timestamp.tv_sec =
++                    static_cast<decltype(q.buffer.timestamp.tv_sec)>(item.timestamp_us / 1000000ULL);
++                q.buffer.timestamp.tv_usec =
++                    static_cast<decltype(q.buffer.timestamp.tv_usec)>(item.timestamp_us % 1000000ULL);
++                if (call(fd, VIDIOC_QBUF, &q.buffer) < 0) {
++                    stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
++                    continue;
++                }
++                maybe_boost_venus_dvfs_locked();
++                item.job->v4l2_queued = true;
++                trace("encoder async-queued token=%llu ts_us=%llu slot=%u",
++                      (unsigned long long)item.token, (unsigned long long)item.timestamp_us,
++                      item.index);
++                notify_fd(wake_fd);
++            }
++        }
++    }
+     void control(unsigned id, int value) {
+         v4l2_control ctrl{};
+         ctrl.id = id;
+@@ -405,6 +641,18 @@ struct Encoder::Impl {
+         trace("encoder control id=%#x value=%d", id, value);
+         checked(fd, VIDIOC_S_CTRL, &ctrl, "encoder S_CTRL");
+     }
++    bool has_control(unsigned id) {
++        v4l2_queryctrl query{};
++        query.id = id;
++        return call(fd, VIDIOC_QUERYCTRL, &query) == 0 && !(query.flags & V4L2_CTRL_FLAG_DISABLED);
++    }
++    int clamp_control(unsigned id, int desired) {
++        v4l2_queryctrl query{};
++        query.id = id;
++        if (call(fd, VIDIOC_QUERYCTRL, &query) == 0 && !(query.flags & V4L2_CTRL_FLAG_DISABLED))
++            return std::clamp(desired, int(query.minimum), int(query.maximum));
++        return desired;
++    }
+     void configure_deblocking() {
+         const int ids[] = {settings.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE
+                                          : V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_MODE,
+@@ -452,7 +700,10 @@ struct Encoder::Impl {
+         q.plane.length = capture[index]->size;
+         checked(fd, VIDIOC_QBUF, &q.buffer, "encoder QBUF CAPTURE");
+     }
+-    void stop(VAStatus status) noexcept {
++    void stop_locked(VAStatus status) noexcept {
++        ++epoch;
++        submit_queue.clear();
++        notify_fd(stop_fd);
+         if (fd >= 0) {
+             unsigned type = OUTPUT;
+             if (output_on)
+@@ -465,18 +716,30 @@ struct Encoder::Impl {
+         }
+         failed = true;
+         // STREAMOFF must precede release of imported input storage.
+-        for (auto &[token, job] : jobs) {
+-            job->task->status = status;
+-            job->task->pending = false;
++        for (auto &[tok, job] : jobs) {
++            if (job->v4l2_queued)
++                job->release_input();
++            job->task->status.store(status, std::memory_order_relaxed);
+             job->output->coded_ready = false;
++            job->task->pending.store(false, std::memory_order_release);
+         }
+         jobs.clear();
+         for (auto &slot : slots)
+             slot.reset();
++        notify_fd(wake_fd);
+     }
+-    void refresh() {
++    void refresh_locked() {
+         if (jobs.empty())
+             return;
++        bool any_queued = false;
++        for (const auto &[tok, job] : jobs) {
++            if (job->v4l2_queued) {
++                any_queued = true;
++                break;
++            }
++        }
++        if (!any_queued)
++            return;
+         try {
+             for (;;) {
+                 QueueBuffer q(OUTPUT, 0, import);
+@@ -486,10 +749,12 @@ struct Encoder::Impl {
+                     break;
+                 }
+                 check(q.buffer.index < slots.size() && slots[q.buffer.index] &&
++                          slots[q.buffer.index]->v4l2_queued &&
+                           !slots[q.buffer.index]->input_done &&
+                           !(q.buffer.flags & V4L2_BUF_FLAG_ERROR),
+                       "invalid encoder input completion", VA_STATUS_ERROR_ENCODING_ERROR);
+                 slots[q.buffer.index]->input_done = true;
++                slots[q.buffer.index]->release_input();
+                 // OUTPUT DQBUF returns ownership of the raw slot even if the
+                 // corresponding coded output is still in the hardware pipeline.
+                 slots[q.buffer.index].reset();
+@@ -508,19 +773,24 @@ struct Encoder::Impl {
+                       "invalid encoder bitstream range", VA_STATUS_ERROR_ENCODING_ERROR);
+                 unsigned size = q.plane.bytesused - q.plane.data_offset;
+                 if (size) {
+-                    uint64_t token =
+-                        uint64_t(q.buffer.timestamp.tv_sec) * 1000000 + q.buffer.timestamp.tv_usec;
+-                    auto it = jobs.find(token);
+-                    check(it != jobs.end() && !it->second->frame_done, "encoder timestamp mismatch",
+-                          VA_STATUS_ERROR_ENCODING_ERROR);
++                    uint64_t ts_us = uint64_t(q.buffer.timestamp.tv_sec) * 1000000ULL +
++                                     uint64_t(q.buffer.timestamp.tv_usec);
++                    auto it = jobs.find(ts_us);
++                    check(it != jobs.end() && it->second->v4l2_queued && !it->second->frame_done,
++                          "encoder timestamp mismatch", VA_STATUS_ERROR_ENCODING_ERROR);
                      auto &job = *it->second;
                      auto &output = *job.output;
 -                    if (size > output.data.size()) {
@@ -164,21 +1151,622 @@ index c78ff5c..c5a9e5f 100644
                      output.coded.buf = output.data.data();
                      job.frame_done = true;
                  }
-@@ -924,6 +967,7 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
-         job->task = std::make_shared<EncodeTask>();
-         job->output = coded;
-         job->memory = memory;
+@@ -530,7 +800,7 @@ struct Encoder::Impl {
+                 auto &job = *it->second;
+                 if (job.input_done && job.frame_done) {
+                     job.output->coded_ready = true;
+-                    job.task->pending = false;
++                    job.task->pending.store(false, std::memory_order_release);
+                     trace("encoded token=%llu bytes=%u", (unsigned long long)it->first,
+                           job.output->coded.size);
+                     it = jobs.erase(it);
+@@ -539,56 +809,86 @@ struct Encoder::Impl {
+                 }
+             }
+         } catch (const Error &error) {
+-            stop(error.status);
++            stop_locked(error.status);
+             throw;
+         } catch (...) {
+-            stop(VA_STATUS_ERROR_ENCODING_ERROR);
++            stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
+             throw;
+         }
+     }
+-    bool wait(const std::shared_ptr<EncodeTask> &task, uint64_t timeout) {
++    void refresh() {
++        std::lock_guard<std::mutex> lock(state_mutex);
++        refresh_locked();
++    }
++    bool wait_locked(std::unique_lock<std::mutex> &lock, const std::shared_ptr<EncodeTask> &task,
++                     uint64_t timeout) {
+         const auto start = std::chrono::steady_clock::now();
+         // Bound active waits, not time since submission: an idle client can
+         // leave CAPTURE full until its next VA call requeues those buffers.
+         // Also avoid overflowing time_point for VA_TIMEOUT_INFINITE.
+         const auto end = start + std::chrono::nanoseconds(std::min<uint64_t>(timeout, 5000000000));
+-        while (task->pending) {
+-            refresh();
+-            if (!task->pending)
++        while (task->pending.load(std::memory_order_acquire)) {
++            refresh_locked();
++            if (!task->pending.load(std::memory_order_acquire))
+                 break;
+             const auto now = std::chrono::steady_clock::now();
+             if (now >= end) {
+                 if (timeout <= 5000000000)
+                     return false; // Caller timeout does not cancel or poison work.
+-                stop(VA_STATUS_ERROR_ENCODING_ERROR);
++                stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
+                 throw Error(VA_STATUS_ERROR_ENCODING_ERROR, "encoder timed out");
+             }
+-            bool input_pending = false;
+-            for (const auto &[token, job] : jobs)
+-                input_pending |= !job->input_done;
++            bool any_v4l2_queued = false, input_pending = false;
++            for (const auto &[tok, job] : jobs) {
++                if (job->v4l2_queued) {
++                    any_v4l2_queued = true;
++                    input_pending |= !job->input_done;
++                }
++            }
++            if (poll_waiters == 0)
++                drain_fd(wake_fd);
++            ++poll_waiters;
+             auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end - now);
+-            pollfd p{fd, short(POLLIN | (input_pending ? POLLOUT : 0)), 0};
+-            int ret = poll(&p, 1, std::min<int64_t>(100, remaining.count() + 1));
++            int poll_ms = static_cast<int>(std::min<int64_t>(100, remaining.count() + 1));
++            pollfd pfds[2]{};
++            nfds_t nfds = 0;
++            if (any_v4l2_queued)
++                pfds[nfds++] = {fd, short(POLLIN | (input_pending ? POLLOUT : 0)), 0};
++            pfds[nfds++] = {wake_fd, POLLIN, 0};
++            lock.unlock();
++            int ret = poll(pfds, nfds, poll_ms);
++            lock.lock();
++            --poll_waiters;
+             if ((ret < 0 && errno != EINTR) ||
+-                (ret > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+-                stop(VA_STATUS_ERROR_ENCODING_ERROR);
++                (ret > 0 && any_v4l2_queued &&
++                 (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)))) {
++                stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
+                 throw Error(VA_STATUS_ERROR_ENCODING_ERROR, "encoder poll failed");
+             }
+         }
+-        check(task->status == VA_STATUS_SUCCESS, "asynchronous encoding failed", task->status);
++        VAStatus st = task->status.load(std::memory_order_acquire);
++        check(st == VA_STATUS_SUCCESS, "asynchronous encoding failed", st);
+         return true;
+     }
+-    void finish() {
++    bool wait(const std::shared_ptr<EncodeTask> &task, uint64_t timeout) {
++        std::unique_lock<std::mutex> lock(state_mutex);
++        return wait_locked(lock, task, timeout);
++    }
++    void finish_locked(std::unique_lock<std::mutex> &lock) {
+         while (!jobs.empty()) {
+             auto task = jobs.begin()->second->task;
+-            check(wait(task, VA_TIMEOUT_INFINITE), "encoder timed out",
++            check(wait_locked(lock, task, VA_TIMEOUT_INFINITE), "encoder timed out",
+                   VA_STATUS_ERROR_ENCODING_ERROR);
+         }
+     }
++    void finish() {
++        std::unique_lock<std::mutex> lock(state_mutex);
++        finish_locked(lock);
++    }
+ };
+ 
+ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAProfile profile,
+-                 const EncodeSettings &s, const EncodePicture &p, int render_fd) {
++                 const EncodeSettings &s, const EncodePicture &p, int render_fd, bool is_venus) {
+     // VA contexts may use macroblock-aligned dimensions (FFmpeg does this).
+     // The sequence crop determines the visible dimensions sent to Iris.
+     if (!s.hevc) {
+@@ -621,7 +921,12 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+     auto impl = std::make_unique<Impl>(
+         width, height, s, s.hevc ? 1 : p.params.pic_fields.bits.entropy_coding_mode_flag);
+     auto &e = *impl;
++    e.is_venus = is_venus;
+     e.filter = deblocking(p, s.hevc);
++    e.wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++    check(e.wake_fd >= 0, "create encoder wake eventfd");
++    e.stop_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++    check(e.stop_fd >= 0, "create encoder stop eventfd");
+     e.render_fd = fcntl(render_fd, F_DUPFD_CLOEXEC, 0);
+     check(e.render_fd >= 0, "duplicate encoder DRM fd");
+     int coherent = 0;
+@@ -664,8 +969,9 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+     if (s.hevc) {
+         e.control(V4L2_CID_MPEG_VIDEO_HEVC_PROFILE, main10 ? V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10
+                                                            : V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN);
++        int lvl = hevc_level_control(s.hevc_sequence.general_level_idc);
+         e.control(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL,
+-                  hevc_level_control(s.hevc_sequence.general_level_idc));
++                  is_venus ? e.clamp_control(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, lvl) : lvl);
+         v4l2_queryctrl tier{};
+         tier.id = V4L2_CID_MPEG_VIDEO_HEVC_TIER;
+         int ret = call(e.fd, VIDIOC_QUERYCTRL, &tier);
+@@ -682,31 +988,60 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+                   : profile == VAProfileH264Main
+                       ? V4L2_MPEG_VIDEO_H264_PROFILE_MAIN
+                       : V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE);
+-        e.control(V4L2_CID_MPEG_VIDEO_H264_LEVEL, level_control(s.sequence.level_idc));
++        int lvl = level_control(s.sequence.level_idc);
++        e.control(V4L2_CID_MPEG_VIDEO_H264_LEVEL,
++                  is_venus ? e.clamp_control(V4L2_CID_MPEG_VIDEO_H264_LEVEL, lvl) : lvl);
+         e.control(V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE, e.entropy);
+     }
+     e.control(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0);
+     // Keyframes follow VA picture requests; prevent autonomous periodic IDRs.
+-    e.control(V4L2_CID_MPEG_VIDEO_GOP_SIZE, std::numeric_limits<int>::max());
++    e.control(V4L2_CID_MPEG_VIDEO_GOP_SIZE,
++              e.clamp_control(V4L2_CID_MPEG_VIDEO_GOP_SIZE, std::numeric_limits<int>::max()));
+     e.control(V4L2_CID_MPEG_VIDEO_HEADER_MODE, V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+-    e.control(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1);
++    if (e.has_control(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR))
++        e.control(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1);
+     e.control(V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, s.rate_control != VA_RC_CQP);
+     if (s.rate_control != VA_RC_CQP) {
+         e.control(V4L2_CID_MPEG_VIDEO_BITRATE_MODE, s.rate_control == VA_RC_CBR
+                                                         ? V4L2_MPEG_VIDEO_BITRATE_MODE_CBR
+                                                         : V4L2_MPEG_VIDEO_BITRATE_MODE_VBR);
+-        e.control(V4L2_CID_MPEG_VIDEO_BITRATE, s.bitrate);
+-        e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, s.peak_bitrate);
++        int br = is_venus ? e.clamp_control(V4L2_CID_MPEG_VIDEO_BITRATE, int(s.bitrate))
++                          : int(s.bitrate);
++        int peak = is_venus
++                       ? std::max(br, e.clamp_control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK,
++                                                      int(s.peak_bitrate)))
++                       : int(s.peak_bitrate);
++        e.control(V4L2_CID_MPEG_VIDEO_BITRATE, br);
++        e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, peak);
+     }
+-    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, s.min_qp);
+-    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, s.max_qp);
++    int init_qp = s.hevc ? int(p.hevc_params.pic_init_qp) + p.hevc_slices.front().slice_qp_delta
++                         : int(p.params.pic_init_qp) + p.slices.front().slice_qp_delta;
++    init_qp = std::clamp(init_qp, 1, 51);
++    unsigned min_qp = (is_venus && s.rate_control == VA_RC_CQP) ? unsigned(init_qp) : s.min_qp;
++    unsigned max_qp = (is_venus && s.rate_control == VA_RC_CQP) ? unsigned(init_qp) : s.max_qp;
++    if (is_venus && s.rate_control == VA_RC_CQP) {
++        e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP
++                         : V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP,
++                  init_qp);
++        e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_P_FRAME_QP
++                         : V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP,
++                  init_qp);
++        e.current_qp = init_qp;
++    }
++    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, min_qp);
++    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, max_qp);
+     e.configure_deblocking();
+     for (unsigned type : {CAPTURE, OUTPUT}) {
+         v4l2_streamparm parm{};
+         parm.type = type;
+         parm.parm.output.timeperframe.numerator = s.fps_den;
+         parm.parm.output.timeperframe.denominator = s.fps_num;
+-        checked(e.fd, VIDIOC_S_PARM, &parm, "encoder S_PARM");
++        if (type == CAPTURE && is_venus) {
++            if (call(e.fd, VIDIOC_S_PARM, &parm) < 0)
++                check(errno == EINVAL, "encoder S_PARM CAPTURE", VA_STATUS_ERROR_ENCODING_ERROR);
++        } else {
++            checked(e.fd, VIDIOC_S_PARM, &parm, "encoder S_PARM");
++        }
+     }
+     // Iris sizes coded buffers differently when rate control is disabled.
+     // Refresh CAPTURE after controls, before allocating either queue.
+@@ -716,11 +1051,13 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+     fmt.fmt.pix_mp.height = height;
+     fmt.fmt.pix_mp.pixelformat = s.hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+     checked(e.fd, VIDIOC_S_FMT, &fmt, "encoder refresh CAPTURE format");
++    if (is_venus)
++        checked(e.fd, VIDIOC_S_SELECTION, &crop, "encoder refresh S_SELECTION");
+     for (unsigned type : {OUTPUT, CAPTURE}) {
+         v4l2_requestbuffers req{};
+         req.type = type;
+         req.memory = type == OUTPUT && e.import ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
+-        req.count = 4;
++        req.count = type == OUTPUT && e.import ? 12 : 8;
+         checked(e.fd, VIDIOC_REQBUFS, &req, "encoder REQBUFS");
+         check(req.count && req.count <= 64, "invalid encoder buffer count");
+         if (type == OUTPUT) {
+@@ -777,6 +1114,7 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+                                             const std::shared_ptr<Buffer> &coded) {
+     auto &output = *coded;
+     auto &e = *impl_;
++    std::unique_lock<std::mutex> lock(e.state_mutex);
+     check(!e.failed, "encoder session failed; create a new context",
+           VA_STATUS_ERROR_ENCODING_ERROR);
+     validate(s, p, e.width, e.height);
+@@ -832,17 +1170,17 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+     int qp = s.hevc ? int(p.hevc_params.pic_init_qp) + p.hevc_slices.front().slice_qp_delta
+                     : int(p.params.pic_init_qp) + p.slices.front().slice_qp_delta;
+     check(qp >= 1 && qp <= 51, "invalid encode picture QP", VA_STATUS_ERROR_INVALID_PARAMETER);
+-    e.refresh();
+-    check(!output.encode_task || !output.encode_task->pending, "coded buffer is pending",
+-          VA_STATUS_ERROR_SURFACE_BUSY);
++    e.refresh_locked();
++    check(!output.encode_task || !output.encode_task->pending.load(std::memory_order_acquire),
++          "coded buffer is pending", VA_STATUS_ERROR_SURFACE_BUSY);
+     try {
+         // Scalar V4L2 controls have no per-request association. Drain before a
+         // QP change or forced IDR so they cannot affect an earlier queued frame.
+         if ((s.rate_control == VA_RC_CQP && qp != e.current_qp) || (intra && e.token))
+-            e.finish();
++            e.finish_locked(lock);
+         if (e.jobs.size() == e.input_count + e.capture.size()) {
+             auto task = e.jobs.begin()->second->task;
+-            check(e.wait(task, VA_TIMEOUT_INFINITE), "encoder timed out",
++            check(e.wait_locked(lock, task, VA_TIMEOUT_INFINITE), "encoder timed out",
+                   VA_STATUS_ERROR_ENCODING_ERROR);
+         }
+         unsigned index;
+@@ -854,53 +1192,105 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+                 break;
+             check(std::chrono::steady_clock::now() < slot_deadline, "encoder input queue timed out",
+                   VA_STATUS_ERROR_ENCODING_ERROR);
+-            pollfd ready{e.fd, short(POLLIN | POLLOUT), 0};
+-            int ret = poll(&ready, 1, 100);
+-            check((ret >= 0 || errno == EINTR) && !(ready.revents & (POLLERR | POLLHUP | POLLNVAL)),
++            bool any_v4l2_queued = false;
++            for (const auto &[tok, j] : e.jobs)
++                any_v4l2_queued |= j->v4l2_queued;
++            if (e.poll_waiters == 0)
++                Impl::drain_fd(e.wake_fd);
++            ++e.poll_waiters;
++            pollfd pfds[2]{};
++            nfds_t nfds = 0;
++            if (any_v4l2_queued)
++                pfds[nfds++] = {e.fd, short(POLLIN | POLLOUT), 0};
++            pfds[nfds++] = {e.wake_fd, POLLIN, 0};
++            lock.unlock();
++            int ret = poll(pfds, nfds, 100);
++            lock.lock();
++            --e.poll_waiters;
++            check(!e.failed, "encoder session failed; create a new context",
++                  VA_STATUS_ERROR_ENCODING_ERROR);
++            check((ret >= 0 || errno == EINTR) &&
++                      !(any_v4l2_queued && (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL))),
+                   "encoder input queue poll failed", VA_STATUS_ERROR_ENCODING_ERROR);
+-            e.refresh();
++            e.refresh_locked();
+         }
+         const bool direct =
+             e.import && memory->fd >= 0 &&
+-            (memory->origin == MemoryOrigin::MsmCoherent || memory->origin == MemoryOrigin::Iris ||
+-             memory->origin == MemoryOrigin::DmaHeap) &&
++            ((!e.is_venus && memory->origin == MemoryOrigin::MsmCoherent) ||
++             memory->origin == MemoryOrigin::Iris || memory->origin == MemoryOrigin::DmaHeap) &&
+             memory->stride == e.stride && memory->storage_height == e.storage_height &&
+             !memory->data_offset && !memory->chroma_skew && memory->size >= e.input_size;
+         if (!e.import) {
+             auto raw = e.raw[index];
++            lock.unlock();
+             copy_surface(*raw, *memory, e.width, e.height);
++            lock.lock();
++            check(!e.failed, "encoder session failed; create a new context",
++                  VA_STATUS_ERROR_ENCODING_ERROR);
+             memory = raw;
+         } else if (!direct) {
+             // Never send write-combined GEM directly to a coherent VPU, or
+             // GPU-write an Iris MMAP allocation with cached CPU aliases.
+             if (!e.staging[index]) {
+-                auto m = std::make_shared<Memory>();
+-                m->fourcc = e.fourcc;
+-                m->width = e.width;
+-                m->height = e.height;
+-                m->stride = e.stride;
+-                m->storage_height = e.storage_height;
+-                m->size = e.input_size;
+-                int coherent = 0;
+-                m->fd = irisva_msm_allocate(e.render_fd, m->size, &coherent);
+-                check(m->fd >= 0 && coherent, "allocate coherent encoder staging",
+-                      VA_STATUS_ERROR_ALLOCATION_FAILED);
+-                m->origin = MemoryOrigin::MsmCoherent;
++                std::shared_ptr<Memory> m;
++                if (e.is_venus) {
++                    m = allocate_surface(e.render_fd, e.width, e.height, e.fourcc, true);
++                    check(m && m->origin == MemoryOrigin::DmaHeap && m->stride == e.stride &&
++                              m->storage_height == e.storage_height && m->size >= e.input_size,
++                          "allocate dma-heap encoder staging", VA_STATUS_ERROR_ALLOCATION_FAILED);
++                } else {
++                    m = std::make_shared<Memory>();
++                    m->fourcc = e.fourcc;
++                    m->width = e.width;
++                    m->height = e.height;
++                    m->stride = e.stride;
++                    m->storage_height = e.storage_height;
++                    m->size = e.input_size;
++                    int coherent = 0;
++                    m->fd = irisva_msm_allocate(e.render_fd, m->size, &coherent);
++                    check(m->fd >= 0 && coherent, "allocate coherent encoder staging",
++                          VA_STATUS_ERROR_ALLOCATION_FAILED);
++                    m->origin = MemoryOrigin::MsmCoherent;
++                }
+                 e.staging[index] = m;
+                 if (!e.copier)
+                     e.copier = std::make_unique<SurfaceCopier>(e.render_fd);
+             }
+-            e.copier->copy(e.staging[index], memory, e.width, e.height);
+-            memory = e.staging[index];
++            auto dst_staging = e.staging[index];
++            lock.unlock();
++            e.copier->copy(dst_staging, memory, e.width, e.height);
++            lock.lock();
++            check(!e.failed, "encoder session failed; create a new context",
++                  VA_STATUS_ERROR_ENCODING_ERROR);
++            memory = dst_staging;
+         }
++        // Only CPU-mapped DmaHeap surfaces can hold dirty CPU cache lines;
++        // GPU-rendered DMA-BUFs (e.g. OBS / Sunshine / Vulkan VPP) never touch
++        // CPU cache after initial system_heap dma_map_sgtable attachment.
++        const bool needs_cache_sync =
++            e.is_venus && memory->origin == MemoryOrigin::DmaHeap &&
++            (memory->mapping != nullptr || input->mapped_images > 0);
+         // Retain the input through both DQBUFs, and STREAMOFF before releasing
+-        // it if a job fails. Cache coherency does not replace lifetime/fences.
+-        wait_surface_access(*memory, POLLIN);
+-        trace("encoder input path=%s origin=%u",
++        // it if a job fails. If an unsignaled GPU DMA-BUF fence or earlier
++        // deferred frame is pending, hand off the fence wait + VIDIOC_QBUF to
++        // submit_thread in strict FIFO order so the caller's render/encode
++        // thread overlaps GPU submission with ongoing VPU encoding.
++        bool async_submit = !e.submit_queue.empty() || e.submit_busy;
++        if (!async_submit) {
++            pollfd fence{memory->fd, POLLIN, 0};
++            int pr;
++            do {
++                pr = poll(&fence, 1, 0);
++            } while (pr < 0 && errno == EINTR);
++            check(pr >= 0 && !(fence.revents & (POLLERR | POLLNVAL | POLLHUP)),
++                  "persistent surface DMA-BUF fence wait failed");
++            async_submit = !(pr > 0 && (fence.revents & POLLIN));
++        }
++        trace("encoder input path=%s origin=%u async=%u cache-sync=%u",
+               direct     ? "direct"
+               : e.import ? "staging"
+                          : "cpu-mmap",
+-              unsigned(memory->origin));
++              unsigned(memory->origin), unsigned(async_submit), unsigned(needs_cache_sync));
+         if (s.rate_control == VA_RC_CQP && qp != e.current_qp) {
+             e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP
+                              : V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP,
+@@ -910,35 +1300,65 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+                       qp);
+             e.current_qp = qp;
+         }
+-        if (intra && e.token)
++        const bool force_idr = intra && e.token != 0;
++        const uint64_t token = e.token + 1;
++        const uint64_t ts_us = e.timestamp_us(token);
++        auto job = std::make_shared<Impl::Job>();
++        job->task = std::make_shared<EncodeTask>();
++        job->output = coded;
++        job->retain_input(memory);
 +        job->prefix_bytes = p.prefix_bytes;
-         e.jobs.emplace(token, job);
++        if (async_submit) {
++            e.ensure_submit_thread_locked();
++            e.jobs.emplace(ts_us, job);
++            e.slots[index] = job;
++            output.encode_task = job->task;
++            output.coded_ready = false;
++            output.coded = {};
++            e.submit_queue.push_back(
++                {index, token, ts_us, e.epoch, force_idr, needs_cache_sync, memory, job});
++            e.token = token;
++            e.last_reference = p.reconstruction(s.hevc);
++            e.submit_cv.notify_one();
++            trace("encoder deferred token=%llu ts_us=%llu slot=%u depth=%zu",
++                  (unsigned long long)token, (unsigned long long)ts_us, index, e.jobs.size());
++            return job->task;
++        }
++        if (needs_cache_sync)
++            Impl::sync_dma_buf_write(memory->fd);
++        if (force_idr)
+             e.control(V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0);
+         QueueBuffer q(OUTPUT, index, e.import);
+         if (e.import)
+             q.plane.m.fd = memory->fd;
+         q.plane.length = memory->size;
+         q.plane.bytesused = e.input_size;
+-        const uint64_t token = e.token + 1;
+-        q.buffer.timestamp.tv_sec = token / 1000000;
+-        q.buffer.timestamp.tv_usec = token % 1000000;
+-        auto job = std::make_shared<Impl::Job>();
+-        job->task = std::make_shared<EncodeTask>();
+-        job->output = coded;
+-        job->memory = memory;
+-        e.jobs.emplace(token, job);
++        q.buffer.timestamp.tv_sec =
++            static_cast<decltype(q.buffer.timestamp.tv_sec)>(ts_us / 1000000ULL);
++        q.buffer.timestamp.tv_usec =
++            static_cast<decltype(q.buffer.timestamp.tv_usec)>(ts_us % 1000000ULL);
++        job->v4l2_queued = true;
++        e.jobs.emplace(ts_us, job);
          e.slots[index] = job;
          output.encode_task = job->task;
+         output.coded_ready = false;
+         output.coded = {};
+         checked(e.fd, VIDIOC_QBUF, &q.buffer, "encoder QBUF OUTPUT");
++        e.maybe_boost_venus_dvfs_locked();
+         e.token = token;
+         e.last_reference = p.reconstruction(s.hevc);
+-        trace("encoder queued token=%llu depth=%zu", (unsigned long long)token, e.jobs.size());
++        trace("encoder queued token=%llu ts_us=%llu depth=%zu", (unsigned long long)token,
++              (unsigned long long)ts_us, e.jobs.size());
+         return job->task;
+     } catch (const Error &error) {
+-        e.stop(error.status);
++        if (!lock.owns_lock())
++            lock.lock();
++        e.stop_locked(error.status);
+         throw;
+     } catch (...) {
+-        e.stop(VA_STATUS_ERROR_ENCODING_ERROR);
++        if (!lock.owns_lock())
++            lock.lock();
++        e.stop_locked(VA_STATUS_ERROR_ENCODING_ERROR);
+         throw;
+     }
+ }
+diff --git a/src/gpu-copy.cpp b/src/gpu-copy.cpp
+index 205b869..75f2f7e 100644
+--- a/src/gpu-copy.cpp
++++ b/src/gpu-copy.cpp
+@@ -287,4 +287,55 @@ void SurfaceCopier::copy(const std::shared_ptr<Memory> &dst, const std::shared_p
+         throw Error(VA_STATUS_ERROR_OPERATION_FAILED, std::string("surface copy: ") + e.what());
+     }
+ }
++void pin_writable_egl_export(Memory &m, const VADRMPRIMESurfaceDescriptor &desc) {
++    if (m.egl_registration || m.fd < 0 || !desc.num_objects || !desc.num_layers ||
++        desc.layers[0].num_planes != 1)
++        return;
++    // Zero-copy EGL encoders (such as OBS vaapi_encode_tex) import and destroy
++    // per-plane EGLImages on every frame while holding their global graphics
++    // mutex. On non-VM_BIND Adreno kernels, closing the last GEM handle inside
++    // msm_gem_close blocks synchronously on dma_resv_wait_timeout until the GPU
++    // finishes rendering. Retaining one display-level EGLImage on the caller's
++    // active EGLDisplay keeps Mesa's fd_bo and GPU VMA alive for the surface's
++    // lifetime without holding an extra file descriptor.
++    EGLDisplay dpy = eglGetCurrentDisplay();
++    if (dpy == EGL_NO_DISPLAY || eglGetCurrentContext() == EGL_NO_CONTEXT)
++        return;
++    static auto create_image =
++        reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
++    static auto destroy_image =
++        reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
++    if (!create_image || !destroy_image)
++        return;
++    const auto &layer = desc.layers[0];
++    const auto &obj = desc.objects[layer.object_index[0]];
++    const EGLint attrs[] = {
++        EGL_WIDTH,
++        EGLint(desc.width),
++        EGL_HEIGHT,
++        EGLint(desc.height),
++        EGL_LINUX_DRM_FOURCC_EXT,
++        EGLint(layer.drm_format),
++        EGL_DMA_BUF_PLANE0_FD_EXT,
++        m.fd,
++        EGL_DMA_BUF_PLANE0_OFFSET_EXT,
++        EGLint(layer.offset[0]),
++        EGL_DMA_BUF_PLANE0_PITCH_EXT,
++        EGLint(layer.pitch[0]),
++        EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
++        EGLint(obj.drm_format_modifier & 0xffffffffu),
++        EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
++        EGLint(obj.drm_format_modifier >> 32),
++        EGL_NONE,
++    };
++    EGLImageKHR img = create_image(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
++    if (img == EGL_NO_IMAGE_KHR) {
++        (void)eglGetError();
++        return;
++    }
++    trace("pinned writable EGL export buffer=%p dpy=%p %ux%u fourcc=%#x", static_cast<void *>(&m),
++          static_cast<void *>(dpy), desc.width, desc.height, layer.drm_format);
++    m.egl_registration = std::shared_ptr<void>(
++        img, [dpy](void *p) { destroy_image(dpy, static_cast<EGLImageKHR>(p)); });
++}
+ } // namespace irisva
 diff --git a/src/internal.hpp b/src/internal.hpp
-index 4c15c84..1f4aba4 100644
+index 4c15c84..293ae2c 100644
 --- a/src/internal.hpp
 +++ b/src/internal.hpp
-@@ -246,10 +246,14 @@ class Decoder {
- std::string find_device(bool &av1);
- std::string find_encoder_device();
+@@ -32,6 +32,12 @@ namespace irisva {
+ inline bool is_rgb(unsigned fourcc) {
+     return fourcc == VA_FOURCC_BGRA || fourcc == VA_FOURCC_RGBA;
+ }
++inline bool is_qcom_v4l2_driver(const char *driver, bool *is_venus = nullptr) {
++    bool venus = std::strcmp(driver, "qcom-venus") == 0;
++    if (is_venus)
++        *is_venus = venus;
++    return venus || std::strcmp(driver, "iris_driver") == 0;
++}
+ struct Error : std::runtime_error {
+     VAStatus status;
+     Error(VAStatus s, const std::string &m) : std::runtime_error(m), status(s) {}
+@@ -64,8 +70,10 @@ struct Memory {
+     // boundary (Mesa's freedreno does for linear NV12).
+     unsigned chroma_skew = 0;
+     bool queued = false;
++    std::atomic<unsigned> encoder_refs{0};
+     std::shared_ptr<void> vpp_registration;
+     std::shared_ptr<void> vulkan_registration;
++    std::shared_ptr<void> egl_registration;
+     ~Memory();
+     uint8_t *map();
+     // Byte offset of the chroma plane from the start of the buffer.
+@@ -90,8 +98,8 @@ class SurfaceCopier {
+ class Encoder;
+ struct EncodeTask {
+     std::weak_ptr<Encoder> encoder;
+-    bool pending = true;
+-    VAStatus status = VA_STATUS_SUCCESS;
++    std::atomic<bool> pending{true};
++    std::atomic<VAStatus> status{VA_STATUS_SUCCESS};
+ };
+ struct Surface {
+     std::shared_ptr<EncodeTask> encode_task;
+@@ -204,12 +212,14 @@ std::vector<uint8_t> h264_bitstream(VAProfile profile, const Picture &picture, H
+ std::vector<uint8_t> hevc_bitstream(VAProfile profile, const HevcPicture &picture,
+                                     HevcState &state);
+ 
+-inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t buffer_size) {
+-    check(minimum && minimum <= 64 && buffer_size, "invalid CAPTURE requirements");
++inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t buffer_size,
++                                  unsigned max_buffers = 64) {
++    check(minimum && max_buffers >= minimum && max_buffers <= 64 && buffer_size,
++          "invalid CAPTURE requirements");
+     // Leave room in Iris's DMA address space for internal/reference buffers.
+     // This bounds extra output storage, not total decoder memory usage.
+     constexpr size_t budget = size_t{768} * 1024 * 1024;
+-    unsigned limit = std::min(size_t{64}, budget / buffer_size);
++    unsigned limit = std::min(size_t{max_buffers}, budget / buffer_size);
+     check(limit >= minimum, "minimum CAPTURE pool exceeds memory budget",
+           VA_STATUS_ERROR_ALLOCATION_FAILED);
+     return std::min(std::max(preferred, minimum), limit);
+@@ -217,17 +227,20 @@ inline unsigned capture_pool_size(unsigned preferred, unsigned minimum, size_t b
+ class Decoder {
+     int fd_ = -1;
+     int render_fd_; // Borrowed from the VA display, which outlives the decoder.
++    bool is_venus_ = false;
+     FILE *dump_ = nullptr;
+     std::mutex mutex_;
+     bool output_on_ = false, capture_on_ = false;
+     bool source_change_ = false, last_ = false;
+     unsigned width_, height_, preferred_pool_size_, fourcc_;
++    unsigned minimum_capture_ = 0;
+     VAStatus failure_ = VA_STATUS_SUCCESS;
+     uint64_t next_token_ = 1;
+-    std::vector<std::shared_ptr<Memory>> output_, capture_;
++    std::vector<std::shared_ptr<Memory>> output_, capture_, overflow_pool_;
+     std::map<uint64_t, std::shared_ptr<Surface>> pending_;
+     SurfaceCopier copier_;
+     void allocate(unsigned type, unsigned count, std::vector<std::shared_ptr<Memory>> &pool);
++    std::shared_ptr<Memory> acquire_overflow_surface(unsigned width, unsigned height);
+     void configure_capture();
+     void pump(int timeout_ms);
+     void requeue();
+@@ -236,20 +249,24 @@ class Decoder {
+ 
+   public:
+     Decoder(const std::string &device, unsigned width, unsigned height, unsigned surfaces,
+-            VAProfile profile, unsigned rt_format, int render_fd);
++            VAProfile profile, unsigned rt_format, int render_fd, bool is_venus = false);
+     ~Decoder();
+     void submit(const std::vector<uint8_t> &bytes, const std::shared_ptr<Surface> &surface);
+     void sync(const std::shared_ptr<Surface> &surface);
+     void finish();
+     void refresh();
+ };
+-std::string find_device(bool &av1);
+-std::string find_encoder_device();
++std::string find_device(bool &av1, bool &p010, bool &is_venus);
++std::string find_encoder_device(bool *is_venus = nullptr);
  bool encoder_supports_main10(const std::string &device);
 +bool packed_headers_enabled();
  struct EncodePicture {
@@ -191,3 +1779,94 @@ index 4c15c84..1f4aba4 100644
      std::vector<VAEncSliceParameterBufferH264> slices;
      std::vector<VAEncSliceParameterBufferHEVC> hevc_slices;
      VABufferID coded_buffer(bool hevc) const {
+@@ -276,7 +293,8 @@ class Encoder {
+ 
+   public:
+     Encoder(const std::string &device, unsigned width, unsigned height, VAProfile profile,
+-            const EncodeSettings &settings, const EncodePicture &picture, int render_fd);
++            const EncodeSettings &settings, const EncodePicture &picture, int render_fd,
++            bool is_venus = false);
+     ~Encoder();
+     std::shared_ptr<EncodeTask> encode(const EncodeSettings &settings, const EncodePicture &picture,
+                                        const std::shared_ptr<Surface> &input,
+@@ -287,9 +305,10 @@ class Encoder {
+ };
+ void copy_surface(Memory &destination, Memory &source, unsigned width, unsigned height);
+ std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
+-                                         unsigned fourcc);
++                                         unsigned fourcc, bool prefer_dma_heap = false);
+ void fill_neutral_surface(Memory &memory, unsigned width, unsigned height);
+ void wait_surface_access(const Memory &memory, short events);
++void pin_writable_egl_export(Memory &memory, const VADRMPRIMESurfaceDescriptor &desc);
+ bool vpp_supported(VAProfile profile, VAEntrypoint entrypoint);
+ void vpp_caps(VAProcPipelineCaps &caps, bool tone_mapping = false);
+ void vpp_filter(const Buffer &buffer);
+@@ -352,7 +371,10 @@ struct Driver {
+     std::recursive_mutex mutex;
+     std::string device;
+     bool av1 = false;
++    bool decoder_p010 = true;
++    bool is_venus = false;
+     std::string encoder_device;
++    bool encoder_is_venus = false;
+     bool encoder_main10 = false; // Iris accepts P010 input for HEVC encoding.
+     uint32_t next_id = 1;
+     std::map<uint32_t, Config> configs;
+@@ -360,6 +382,7 @@ struct Driver {
+     std::map<uint32_t, std::shared_ptr<Surface>> surfaces;
+     std::map<uint32_t, std::shared_ptr<Buffer>> buffers;
+     std::map<uint32_t, VAImage> images;
++    std::vector<std::shared_ptr<Memory>> export_pool;
+ };
+ template <class T> auto lookup(std::map<uint32_t, T> &table, uint32_t id, VAStatus status) {
+     auto it = table.find(id);
+diff --git a/src/surface-copy.cpp b/src/surface-copy.cpp
+index d6c6ff5..a460731 100644
+--- a/src/surface-copy.cpp
++++ b/src/surface-copy.cpp
+@@ -1,7 +1,9 @@
+ // SPDX-License-Identifier: MIT
+ #include "internal.hpp"
+ #include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
+ #include <sys/ioctl.h>
++#include <fcntl.h>
+ #include <poll.h>
+ #include <unistd.h>
+ #include <cerrno>
+@@ -66,7 +68,7 @@ void validate(const Memory &m, unsigned width, unsigned height, unsigned bytes)
+ }
+ } // namespace
+ std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned height,
+-                                         unsigned fourcc) {
++                                         unsigned fourcc, bool prefer_dma_heap) {
+     auto m = std::make_shared<Memory>();
+     m->width = width;
+     m->height = height;
+@@ -83,6 +85,26 @@ std::shared_ptr<Memory> allocate_surface(int render_fd, unsigned width, unsigned
+     if (!is_rgb(fourcc))
+         size = size * 3 / 2;
+     m->size = (size + size_t(page_size) - 1) / size_t(page_size) * size_t(page_size);
++    if (prefer_dma_heap) {
++        // Non-coherent qcom-venus requires DMA-BUF exporters that implement
++        // begin/end_cpu_access cache maintenance (system_heap does; MSM GEM
++        // CACHED_COHERENT skips CPU cache sync on non-coherent attachments).
++        int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++        if (heap >= 0) {
++            dma_heap_allocation_data data{};
++            data.len = m->size;
++            data.fd_flags = O_RDWR | O_CLOEXEC;
++            int result = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &data);
++            close(heap);
++            if (result == 0) {
++                m->fd = data.fd;
++                m->origin = MemoryOrigin::DmaHeap;
++                trace("allocated dma-heap surface %ux%u fourcc=%#x pitch=%u size=%zu", width,
++                      height, fourcc, m->stride, m->size);
++                return m;
++            }
++        }
++    }
+     int coherent = 0;
+     m->fd = irisva_msm_allocate(render_fd, m->size, &coherent);
+     m->origin = coherent ? MemoryOrigin::MsmCoherent : MemoryOrigin::MsmWriteCombined;

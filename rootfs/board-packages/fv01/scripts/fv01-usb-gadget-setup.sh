@@ -5,6 +5,13 @@ set -eu
 
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 
+# Prevent USB controller/PHY runtime autosuspend from dropping ADB/NCM/ACM sessions
+for pwr in /sys/bus/platform/devices/a600000.usb/power/control \
+           /sys/bus/platform/devices/88e3000.phy/power/control \
+           /sys/bus/platform/devices/88e8000.phy/power/control; do
+    [ -w "$pwr" ] && printf 'on\n' > "$pwr" 2>/dev/null || true
+done
+
 G=/sys/kernel/config/usb_gadget/g1
 mkdir -p "$G"
 
@@ -60,11 +67,16 @@ fi
 
 mkdir -p "$G/strings/0x409"
 SERIAL=""
+SOC_SN=""
+if [ -r /sys/devices/soc0/serial_number ]; then
+    SOC_SN=$(tr -d '\0\r\n ' < /sys/devices/soc0/serial_number 2>/dev/null || true)
+fi
 if [ -r /proc/device-tree/serial-number ]; then
     SERIAL=$(tr -d '\0\r\n ' < /proc/device-tree/serial-number 2>/dev/null || true)
 fi
-if [ -z "$SERIAL" ] && [ -r /sys/devices/soc0/serial_number ]; then
-    SERIAL=$(printf '%08x' "$(cat /sys/devices/soc0/serial_number)" 2>/dev/null || true)
+# Derive unique USB serial from per-chip SMEM serial_number when U-Boot passes a generic board serial#
+if [ -n "$SOC_SN" ] && { [ -z "$SERIAL" ] || [ "$SERIAL" = "fv01-dev" ] || [ "$SERIAL" = "fv01qcs6490" ]; }; then
+    SERIAL=$(printf '%08x' "$SOC_SN" 2>/dev/null || true)
 fi
 [ -n "$SERIAL" ] || SERIAL="fv01qcs6490"
 if [ -r /proc/cmdline ]; then

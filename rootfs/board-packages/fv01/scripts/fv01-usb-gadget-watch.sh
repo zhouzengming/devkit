@@ -21,12 +21,16 @@ GADGET_DIR = "/sys/kernel/config/usb_gadget/g1"
 GADGET_UDC = f"{GADGET_DIR}/UDC"
 GADGET_MAX_SPEED = f"{GADGET_DIR}/max_speed"
 ROLE_SW = "/sys/class/usb_role/a600000.usb-role-switch/role"
+DWC3_LINK_STATE = "/sys/kernel/debug/usb/a600000.usb/link_state"
+COMPLIANCE_LATCH_FILE = "/var/lib/misc/fv01-usb-compliance-latch"
 USB0_IP = "172.16.42.1"
 USB0_CIDR = f"{USB0_IP}/24"
 
 MAX_RECOVERY_ATTEMPTS = 1
 STALL_TIMEOUT_SEC = 25.0
 BOOT_PHY_WAIT_SEC = 5.0
+COMPLIANCE_REBOOT_WAIT_SEC = 10.0
+COMPLIANCE_BOOT_WINDOW_SEC = 90.0
 FFS_DEAD_THRESHOLD_SEC = 3.0
 STEADY_HEARTBEAT_SEC = 15.0
 ACTIVE_POLL_SEC = 1.0
@@ -57,6 +61,16 @@ def read_text(path: str) -> str:
             return f.read().strip()
     except OSError:
         return ""
+
+
+def get_uptime_sec() -> float:
+    raw = read_text("/proc/uptime")
+    if not raw:
+        return 0.0
+    try:
+        return float(raw.split()[0])
+    except (ValueError, IndexError):
+        return 0.0
 
 
 def write_text(path: str, value: str) -> bool:
@@ -107,7 +121,30 @@ class UsbGadgetWatcher:
         self.recovery_exhausted = False
         self.stall_since = None
         self.not_attached_since = None
+        self.compliance_since = None
         self.ffs_dead_since = None
+        self.ever_configured_this_boot = False
+        self.saw_host_this_boot = False
+        self.compliance_reboot_disarmed = read_text(COMPLIANCE_LATCH_FILE) == "rebooted"
+
+    def arm_compliance_latch(self) -> None:
+        if not self.compliance_reboot_disarmed and os.path.exists(COMPLIANCE_LATCH_FILE):
+            return
+        try:
+            os.makedirs(os.path.dirname(COMPLIANCE_LATCH_FILE), exist_ok=True)
+            write_text(COMPLIANCE_LATCH_FILE, "armed\n")
+        except OSError:
+            pass
+        self.compliance_reboot_disarmed = False
+
+    def disarm_compliance_latch_for_reboot(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(COMPLIANCE_LATCH_FILE), exist_ok=True)
+            write_text(COMPLIANCE_LATCH_FILE, "rebooted\n")
+            os.sync()
+        except OSError:
+            pass
+        self.compliance_reboot_disarmed = True
 
     def ensure_usb0_ip(self, force: bool = False) -> None:
         if not os.path.isdir("/sys/class/net/usb0"):
@@ -198,6 +235,8 @@ class UsbGadgetWatcher:
         cur_role = read_text(ROLE_SW)
 
         if cur_role == "host":
+            self.saw_host_this_boot = True
+            self.compliance_since = None
             self.reset_recovery_latch()
             self.ffs_dead_since = None
             if udc:
@@ -221,7 +260,10 @@ class UsbGadgetWatcher:
         if state == "configured":
             self.reset_recovery_latch()
             self.not_attached_since = None
+            self.compliance_since = None
             self.boot_phy_reinit_done = True
+            self.ever_configured_this_boot = True
+            self.arm_compliance_latch()
 
             adbd_pid = self.find_adbd_pid()
             if adbd_pid > 0 and not self.adbd_has_ffs_worker(adbd_pid):
@@ -255,6 +297,32 @@ class UsbGadgetWatcher:
             if state == "not attached":
                 self.recovery_attempts = 0
                 self.recovery_exhausted = False
+                if (
+                    not self.compliance_reboot_disarmed
+                    and not self.ever_configured_this_boot
+                    and not self.saw_host_this_boot
+                    and get_uptime_sec() <= COMPLIANCE_BOOT_WINDOW_SEC
+                    and self.udc_name == "a600000.usb"
+                    and cur_role == "device"
+                    and os.path.exists("/sys/class/typec/port0-partner")
+                    and os.path.exists("/etc/ssh/ssh_host_ed25519_key")
+                    and read_text(DWC3_LINK_STATE) == "Compliance"
+                ):
+                    if self.compliance_since is None:
+                        self.compliance_since = now
+                        return ACTIVE_POLL_SEC
+                    if now - self.compliance_since >= COMPLIANCE_REBOOT_WAIT_SEC:
+                        log(
+                            "DWC3 stuck in LTSSM Compliance after abrupt warm reset (9008/adb reboot) "
+                            "with Type-C host attached; latching single-shot guard and issuing orderly "
+                            "PSCI warm reboot to recover SuperSpeed U0"
+                        )
+                        self.disarm_compliance_latch_for_reboot()
+                        run_quiet(["systemctl", "reboot"])
+                        return STEADY_HEARTBEAT_SEC
+                    return ACTIVE_POLL_SEC
+                else:
+                    self.compliance_since = None
                 if (
                     not self.boot_phy_reinit_done
                     and self.udc_name == "a600000.usb"

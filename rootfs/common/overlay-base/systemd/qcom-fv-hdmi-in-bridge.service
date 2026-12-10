@@ -1,0 +1,14 @@
+[Unit]
+Description=Qualcomm FV HDMI-IN Auto-Sync & On-Demand V4L2 Loopback Bridge
+ConditionKernelVersion=!5.15.*
+After=systemd-udev-settle.service
+
+[Service]
+Type=simple
+Nice=-5
+ExecStart=/usr/local/sbin/qcom-fv-hdmi-in-bridge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
