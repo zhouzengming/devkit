@@ -64,4 +64,4 @@ connection_defaults:
   edl_usb_vid_pid: "05C6:9008"
   uart_port: ""                                # e.g. COM6 on Windows or /dev/ttyUSB0 on Linux
   uart_baud: 115200
-  lan_hostname: fv01.local
+  lan_hostname: kodiak-ubuntu.local

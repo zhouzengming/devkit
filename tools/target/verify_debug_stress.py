@@ -508,11 +508,14 @@ def run_gunyah_vm_test(board: str) -> tuple[bool, str]:
     if not (os.path.exists("/usr/local/bin/gunyah-vmm") and gh_dir.exists()):
         return False, "gunyah-vmm or /opt/fv04-mainline/gunyah-vm not found"
 
+    soc = "kodiak" if board == "fv01" else "kalama"
     guest_candidates = (
-        sorted(glob.glob(f"/boot/Image-*-{board}") + glob.glob(f"/boot/vmlinuz-*-{board}"))
+        sorted(glob.glob(f"/boot/Image-*-{soc}") + glob.glob(f"/boot/vmlinuz-*-{soc}"))
+        + [f"/boot/Image-7.3.1-{soc}", f"/boot/vmlinuz-7.3.1-{soc}"]
+        + sorted(glob.glob(f"/boot/Image-*-{board}") + glob.glob(f"/boot/vmlinuz-*-{board}"))
         + [f"/boot/Image-7.3.1-{board}", f"/boot/vmlinuz-7.3.1-{board}", "/boot/Image"]
     )
-    guest_k = next((p for p in guest_candidates if os.path.exists(p)), f"/boot/Image-7.3.1-{board}")
+    guest_k = next((p for p in guest_candidates if os.path.exists(p)), f"/boot/Image-7.3.1-{soc}")
 
     if os.path.exists("/usr/local/bin/gunyah-pack-vm"):
         run_cmd(
@@ -568,7 +571,7 @@ def detect_board() -> str:
         if "fv04" in compat or "qcs8550" in compat or "sm8550" in compat or "kalama" in compat:
             return "fv04"
     _, krel, _ = run_cmd(["uname", "-r"], timeout=5)
-    if "fv01" in krel.lower():
+    if "fv01" in krel.lower() or "kodiak" in krel.lower():
         return "fv01"
     return "fv04"
 
@@ -670,8 +673,18 @@ def main() -> int:
     deferred = read_text("/sys/kernel/debug/devices_deferred")
     _, failed_units, _ = run_cmd(["systemctl", "--failed", "--no-legend"])
 
-    is_debug_krel = any(tag in krel for tag in (f"-{board}-debug", f"-{board}-dbg", f"{board}-el2-dbg"))
-    krel_ok = (f"-{board}" in krel) if args.allow_production_kernel else is_debug_krel
+    soc_codename = "kodiak" if board == "fv01" else "kalama"
+    is_debug_krel = any(
+        tag in krel
+        for tag in (
+            f"-{soc_codename}-debug",
+            f"-{soc_codename}-dbg",
+            f"-{board}-debug",
+            f"-{board}-dbg",
+            f"{board}-el2-dbg",
+        )
+    )
+    krel_ok = (f"-{soc_codename}" in krel or f"-{board}" in krel) if args.allow_production_kernel else is_debug_krel
     clk_gate_ok = ("clk_ignore_unused" not in cmdline) if profile.forbid_clk_ignore_unused else True
     record(
         "A1. Kernel release & post-45s clk/PD gating survival",
