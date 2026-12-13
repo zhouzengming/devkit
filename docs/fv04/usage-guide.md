@@ -19,7 +19,7 @@ PBL (Boot ROM)
                      ├─ 通过 TrustZone PAS_ID = 19 预载 qupfw_a（初始化全片 QUPv3 固件）
                      ├─ 读取 PMK8550 SDAM2 重启标志，支持单线进入 USB Fastboot / 9008 EDL
                      └─ 从 UFS /dev/sda4 读取 /boot/extlinux/extlinux.conf
-                          └─► 主线 Linux 7.3.1-fv04 + Ubuntu 26.04 LTS 根文件系统
+                          └─► 主线 Linux 7.3.1-kalama + Ubuntu 26.04 LTS 根文件系统
 ```
 
 > **重要安全约束（切勿改写 `hyp_a`）**：
@@ -82,7 +82,7 @@ PBL (Boot ROM)
 ### 4.1 编译并先从内存验证开源 U-Boot
 
 1. 按 [`../../uefi/u-boot/README.md`](../../uefi/u-boot/README.md) 检出 `uefi/u-boot/src` 并运行 `bash tools/bootimg/build_uboot.sh --board fv04`，产出 `u-boot-fv04-chainload.img` 与 `u-boot-fv04-uefi.mbn`；
-2. 在板端根分区 `/dev/sda4` 放置 `/boot/extlinux/extlinux.conf`（模板见 [`../../uefi/extlinux/fv04.conf`](../../uefi/extlinux/fv04.conf)）、主线内核 `/boot/vmlinuz-7.3.1-fv04`（同时保留一份 `/boot/vmlinuz-7.3.1-fv04.bak` 备用内核）与 `/boot/qcs8550-fv04.dtb`；
+2. 在板端根分区 `/dev/sda4` 放置 `/boot/extlinux/extlinux.conf`（模板见 [`../../uefi/extlinux/fv04.conf`](../../uefi/extlinux/fv04.conf)）、主线内核 `/boot/vmlinuz-7.3.1-kalama`（同时保留一份 `/boot/vmlinuz-7.3.1-kalama.bak` 备用内核）与 `/boot/qcs8550-fv04.dtb`；
 3. 先通过内存链式引导验证 U-Boot 能否正常读取 UFS 启动主线系统：
    ```powershell
    fastboot boot scratch/fv04/images/u-boot-fv04-chainload.img
@@ -94,7 +94,7 @@ PBL (Boot ROM)
 - **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，启动即校验端口连通性并由宿主机完成全部海外资源预拉取，板端保持境内直连或离线不变）即可自动完成实机全量分区只读备份（自动提权原厂非 root `adbd`）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统，自动切换至大容量 `userdata` 挂载点 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层自动现编 `qcom-va-driver` 视频编解码驱动与定制版 `resources` 监视器（`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动从 `release/shared/` 或 GitHub Releases 获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启 `--resume` 断点续跑与 `*-cache/` 软件包/源码缓存，中断后重跑原命令即可继续；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 仅依靠实机备份目录 `resources/fv04/recovery/device-backup-*` 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（脚本自动从实机备份裁切全部 LUN 1..4 签名固件、从 `release/shared/` 或 GitHub Releases 校验获取 `xbl_s_devprg_ns.melf` 编程器，并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
-  - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-fv04` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
+  - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-kalama` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
   - **关机冷态按键切入（系统无法启动时）**：若从已加载过 `SHRM` 的引导阶段（如 U-Boot/UEFI）热复位进 `9008`，原厂签名编程器（`xbl_s_devprg_ns.melf`）初始化 DDR 时会自动硬复位退出；手工救砖时请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
 - **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
   FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
@@ -127,7 +127,7 @@ PBL (Boot ROM)
 > [!IMPORTANT]
 > **Type-C 接口三合一复合功能提示**：FV04 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可使用下述全部四种方式访问开发板。
 
-- **系统默认账户与登录凭据**：
+- **系统默认账户与登录凭据**（默认主机名 **`kalama-ubuntu`**）：
   - **本地桌面 / SSH / 串口终端 / `sudo`**：默认用户名 **`ubuntu`**，初始密码 **`password`**（登录后执行 `passwd` 修改系统密码）；
   - **RDP 远程桌面（端口 `3389`）**：默认用户名 **`ubuntu`**，初始密码 **`password`**（执行 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 可单独修改 RDP 凭据）；
   - **USB ADB（`adb shell`）**：免密直接进入 `root` 交互式 `bash`（内置 `qcom-fv-adbd-shell` 垫片，支持方向键与历史记录行编辑）。
@@ -272,7 +272,7 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
 
 ```bash
 gunyah-vmm \
-  --kernel /boot/vmlinuz-7.3.1-fv04 \
+  --kernel /boot/vmlinuz-7.3.1-kalama \
   --initrd /opt/fv04-mainline/gunyah-vm/initrd.img \
   --dtb /opt/fv04-mainline/gunyah-vm/guest_vm.dtb \
   --mdt /opt/fv04-mainline/gunyah-vm/svm_oemvm.mdt \

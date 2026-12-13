@@ -82,7 +82,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 
 ### 4.2 根分区预置与无损分区表调整要点
 
-1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-fv01`（及备用 `/boot/Image-7.3.1-fv01.bak`）、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-fv01/` 已安装完毕。
+1. **先在根分区放好内核与菜单**：切换前确认 `/boot/Image-7.3.1-kodiak`（及备用 `/boot/Image-7.3.1-kodiak.bak`）、`/boot/qcs6490-fv01-el2.dtb`、`/boot/overlays/*.dtbo` 与 `/boot/extlinux/extlinux.conf` 已写入 UFS 根分区，且 `/lib/modules/7.3.1-kodiak/` 已安装完毕。
 2. **原地调整末尾空闲分区（不搬移任何已有分区）**：
    保持 `LUN 0`（`/dev/sda`）数据区、`LUN 2`（`/dev/sdc` 原厂 `xbl_b` 备份槽）、`LUN 3`（`/dev/sdd` `cdt`/`ddr`）、`LUN 5`（`/dev/sdf` 射频校准）以及 `LUN 4`（`/dev/sde`）前 68 个分区（`sde1..sde68`，LBA `6..435289`）起止扇区完全不动，仅利用末尾未分配扇区执行以下调整（均为 `4096 B/sector`）：
 
@@ -160,7 +160,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 > [!IMPORTANT]
 > **Type-C 接口三合一复合功能提示**：FV01 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可通过 SSH、RDP、虚拟串口或 ADB 访问开发板。
 
-- **系统默认账户与登录凭据**：
+- **系统默认账户与登录凭据**（默认主机名 **`kodiak-ubuntu`**）：
   - **本地桌面 / SSH / 串口终端 / `sudo` / RDP**：默认管理员用户名 **`ubuntu`**，初始密码 **`password`**（登录后执行 `passwd` 修改系统密码；启用 RDP 时可通过 `sudo grdctl --system rdp set-credentials <用户名> <密码>` 修改远程桌面凭据）；
   - **USB ADB（`adb shell`）**：免密直接进入 `root` 交互式 `bash`（内置 `qcom-fv-adbd-shell` 垫片，支持方向键与历史记录行编辑）。
 - **四种连接与访问方式**：
@@ -197,7 +197,9 @@ FV01 同时引出树莓派标准 40-Pin 排针与高通扩展 40-Pin 排针。�
 | `fv01-qcom-spi9` / `i2c9` / `uart9` | 高通 40-Pin | Pins 1/3/5/7（`gpio36..39`） | `QUP1_SE1` 硬件 SPI9（`/dev/spidev9.0`）、I2C9 或 UART9 | 热加载 / 静态 |
 | `fv01-qcom-spi14` / `i2c14` / `uart14` | 高通 40-Pin | Pins 11/13/15/17（`gpio56..59`） | `QUP1_SE6` 硬件 SPI14（`/dev/spidev14.0`）、I2C14 或 UART14 | 热加载 / 静态 |
 | `fv01-can-mcp2517fd` | 高通 40-Pin | Pins 37/39（`gpio16..19`, `irq=24`） | `QUP0_SE4` SPI4 + `MCP2517FD/2518FD` CAN-FD | 热加载 / `boot-enable` |
-| `fv01-dsi-rpi-7inch` / `fv01-csi*` | DSI / CSI | 板载 22P / 30P FPC 座 | 树莓派 7 寸 DSI 屏幕、`IMX477` 与树莓派 CSI 相机 | `boot-enable` |
+| `fv01-dsi-rpi-7inch` | DSI (1 号座) | 板载 22-Pin DSI0 座 | 树莓派 7 寸 DSI 屏幕（与 `LT9611` HDMI-OUT 互斥） | `boot-enable` |
+| `fv01-csi0-port2-{imx219,ov5647,imx577}` | CSI (2 号座) | `CSIPHY0 + cci0_i2c0`（`gpio20`） | 2 号 22-Pin 树莓派 D-PHY 相机口（板载晶振 `fixed-clock`） | `boot-enable` |
+| `fv01-csi2-port3-{imx219,ov5647,imx577}` | CSI (3 号座) | `CSIPHY2 + cci1_i2c0`（`gpio139`） | 3 号 22-Pin 树莓派 D-PHY 相机口（与 2 号座及 `CSIPHY3` HDMI-IN 互不冲突） | `boot-enable` |
 
 常用排针管理与外设读写命令（系统已预装 `i2c-tools`、`gpiod` 与 `can-utils`）：
 ```bash

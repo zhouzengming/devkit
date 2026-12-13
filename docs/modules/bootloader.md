@@ -35,14 +35,15 @@
    - `u-boot-fv04-uefi.mbn`：MBN v7 格式（装载地址 `0xa7000000`），完成全盘备份后可写入 `uefi_a` 分区实现原生引导（读取 `/boot/extlinux/extlinux.conf`）。
 
 3. **构建 FV01 开源 EL2 引导链（`TF-A + OP-TEE + U-Boot`）**：
-   - 仅编译 FV01 U-Boot（`BL33`）：
+   - 运行 `setup_env.py --board fv01` 或 `build_9008_bundle.py --board fv01` 时，宿主机侧自动拉取上游 `qualcomm-linux/trusted-firmware-a`（标签 `qcom-next-2.15-20261117`）、`qualcomm-linux/optee_os`（标签 `qcom-next-4.11-20261116`）与公开 `sc7280/kodiak` 链接库 `libqtisec.a`（`coreboot/qc_blobs`，校验 SHA-256）至 `scratch/shared/`，并在板端隔离沙箱内打入 `uefi/tfa-optee/tfa-kodiak-fv01-disable-eud.patch` 与 `uefi/tfa-optee/optee-kodiak-lpass-fv01-usb_eud.patch`，现场原生编译产出 `bl2.mbn`（对应 `tz_a`，MBNv6 `sw_id = 0x07`）、`bl31.bin`、`tee-raw.bin` 与 `fip.elf`（对应 `uefi_a`）：
      ```bash
      bash tools/bootimg/build_uboot.sh --board fv01
      ```
-   - 连同上游 `qualcomm-linux/trusted-firmware-a`（标签 `qcom-next-2.15-20261117`，打入 `uefi/tfa-optee/tfa-kodiak-fv01-disable-eud.patch`）与 `qualcomm-linux/optee_os`（标签 `qcom-next-4.11-20261116`，打入 `uefi/tfa-optee/optee-kodiak-lpass-fv01-usb_eud.patch`）一键合成 `bl2.mbn`（对应 `tz_a`）与 `fip.elf`（对应 `uefi_a`）：
+   - 也可通过环境变量显式指定自定义的 `TF-A` / `OP-TEE` 本地源码目录与 `libqtisec.a` 路径：
      ```bash
      TFA_SRC=/var/tmp/devkit-work/trusted-firmware-a \
      OPTEE_SRC=/var/tmp/devkit-work/optee_os \
+     QTISECLIB_PATH=/var/tmp/devkit-work/libqtisec.a \
      bash tools/bootimg/build_uboot.sh --board fv01
      ```
    完整的 FV01 分区原地扩容与回读校验步骤见 [`../fv01/usage-guide.md`](../fv01/usage-guide.md)。

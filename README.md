@@ -14,7 +14,7 @@
 | **GPU / VPU / NPU** | Adreno 643 / `qcom-venus` / Hexagon HTP `v68` | Adreno 740 / `qcom-iris` / Hexagon HTP `v73` |
 | **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.4） |
 | **载板公共外设** | `PCIe1` 扩展 M.2 NVMe、Renesas USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、全功能 Type-C、`WCD938x` 音频及 40-Pin 排针 | 同左 |
-| **目标引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1` + Ubuntu 26.04 LTS |
+| **目标引导与系统** | 开源 `TF-A + OP-TEE + U-Boot 2026.10`（EL2 `/dev/kvm`）+ 主线 `Linux 7.3.1-kodiak` + Ubuntu 26.04 LTS（默认主机名 `kodiak-ubuntu`） | 开源 `U-Boot 2026.10`（`uefi_a`）+ 主线 `Linux 7.3.1-kalama` + Ubuntu 26.04 LTS（默认主机名 `kalama-ubuntu`） |
 
 > 详细的双板硬件差异、I2C/UART/SPI 总线地址及 GPIO 引脚速查表请参阅 [docs/hardware-reference.md](docs/hardware-reference.md)。
 

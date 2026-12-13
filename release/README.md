@@ -13,13 +13,14 @@ release/
 ├── shared/                            # 跨板与 GitHub Releases 公共发布资产（脚本缺失时自动从 GitHub Releases 下载并校验 SHA-256）
 │   ├── devkit-buildroot-ubuntu26.04-arm64.tar.gz
 │   ├── devkit-buildroot-ubuntu26.04-arm64.manifest.json
+│   ├── fv01-openfw-el2-bootchain.tar.gz  # FV01 (QCS6490) OpenFW EL2 底层 12 项闭源芯片引导固件与 libqtisec.a 链接库归档
 │   ├── prog_firehose_ddr.elf          # FV01 (QCS6490) 9008 Sahara/Firehose 签名编程器
 │   ├── xbl_s_devprg_ns.melf           # FV04 (QCS8550) 9008 Sahara/Firehose 签名编程器
 │   └── SHA256SUMS.txt
 ├── fv01/                              # FV01 (QCS6490) 定型产物
 │   ├── kernel/                        # Image*、*.dtb、boot*.img、*.manifest.json 及 overlays/*.dtbo
-│   ├── bootloader/                    # 开源 EL2 引导链产物（bl2.mbn / fip.elf / *manifest.json）
-│   ├── packages/                      # 板端定制 .deb 软件包（resources、ungoogled-chromium 等）
+│   ├── bootloader/                    # 板端源码现编开源 EL2 引导链产物（bl2.mbn / bl31.bin / tee-raw.bin / fip.elf）
+│   ├── packages/                      # 板端定制 .deb 软件包（qcom-va-driver、resources、ungoogled-chromium 等）
 │   └── SHA256SUMS.txt                 # 脚本自动生成的统一 SHA-256 校验清单
 └── fv04/                              # FV04 (QCS8550) 定型产物
     ├── kernel/                        # Image*、*.dtb、boot*.img、*.manifest.json 及 overlays/*.dtbo

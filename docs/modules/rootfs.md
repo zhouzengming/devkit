@@ -75,13 +75,15 @@ bash tools/rootfs/build_loop_trial_initramfs.sh \
         bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv01
    ```
 
-### 离线打包分发前的 OEM 脱敏清理
+### 离线打包分发前的 OEM 脱敏清理与紧凑自动扩容封装
 
-在将根分区制作为通用刷机镜像前，对离线挂载目录运行 [`../../tools/rootfs/oem_prepare_rootfs.py`](../../tools/rootfs/oem_prepare_rootfs.py) 重置 `/etc/machine-id`、SSH 主机密钥、已保存的无线凭据、桌面会话与 APT 缓存：
+在将根分区制作为通用 9008 刷机镜像前，对离线挂载目录运行 [`../../tools/rootfs/oem_prepare_rootfs.py`](../../tools/rootfs/oem_prepare_rootfs.py) 重置 `/etc/machine-id`、SSH 主机密钥、已保存的无线凭据、桌面会话与 APT 缓存，并自动确保 `/etc/fstab` 的 `/`（`ext4`）挂载项包含 `x-systemd.growfs`（`provision_ubuntu2604_chroot.sh` 装机时亦默认写入该选项）：
 
 ```bash
 python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board fv04
 ```
+
+制作跨批次 UFS 容量自适应的离线 `ext4` 根分区镜像时（[`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) 第 4 阶段自动执行以下流程）：格式化时附加 `-E resize=67108864` 预留在线扩容块组描述符，卸载后通过 `e2fsck -fy` 与 `resize2fs` 将镜像离线收缩至实际数据最小体积加 `512 MiB` 余量（按 `128 MiB` 块组对齐并 `truncate` 截断）；烧录后首次启动进入系统时由 `systemd-growfs-root.service` 自动在线无损扩展至目标板根分区的 100% 实际容量。
 
 ---
 
