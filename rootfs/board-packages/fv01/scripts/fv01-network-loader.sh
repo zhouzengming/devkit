@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # FV01 PCIe1 TC956x + QCA8337 DSA Network & Renesas USB3 Bring-Up Loader
-# Supports standard in-tree /lib/modules/$(uname -r) modules (7.3.1-fv01+)
+# Supports standard in-tree /lib/modules/$(uname -r) modules (7.3.1-kodiak+)
 # while preserving fallback compatibility for legacy 7.3.1-fv01-wip builds.
 set -eu
 

@@ -26,10 +26,10 @@ index b4f4247..bb967b6 100644
      <file preprocess="xml-stripblanks" alias="options-symbolic.svg">icons/options-symbolic.svg</file>
      <file preprocess="xml-stripblanks" alias="processor-symbolic.svg">icons/processor-symbolic.svg</file>
 diff --git a/debian/changelog b/debian/changelog
-index 91bc6aa..a4f10e2 100644
+index 91bc6aa..59d63f8 100644
 --- a/debian/changelog
 +++ b/debian/changelog
-@@ -1,3 +1,16 @@
+@@ -1,3 +1,17 @@
 +resources (1.10.2-0ubuntu3.1+qcomfv1) resolute; urgency=medium
 +
 +  * Add Qualcomm FV01 (QCS6490) & FV04 (QCS8550) Ubuntu 26.04 ARM64 support:
@@ -40,6 +40,7 @@ index 91bc6aa..a4f10e2 100644
 +    - QCA8337 DSA switch port alignment ('Ethernet (swp1..swp4)', hiding
 +      conduit eth0 and disconnected ports) and dynamic USB-NCM link speed.
 +    - Hide non-LUN0 UFS firmware/boot LUNs (sdb..sdh), keeping main LUN0 (sda).
++    - Cache static SoC/thermal sysfs paths and unify NPU/VPU /proc fd scanning.
 +
 + -- DevKit Board Support <builder@localhost>  Wed, 25 Nov 2026 15:00:00 +0800
 +
@@ -100,7 +101,7 @@ index 2972664..0ef67b1 100644
                  Self::XeStats {
                      gfx_cycles: a_gfx_cycles,
 diff --git a/lib/process_data/src/lib.rs b/lib/process_data/src/lib.rs
-index 0ee6169..20243ad 100644
+index 0ee6169..8adbb22 100644
 --- a/lib/process_data/src/lib.rs
 +++ b/lib/process_data/src/lib.rs
 @@ -90,6 +90,7 @@ static GFX_NS_DRM_FIELDS: Lazy<HashMap<&str, Vec<&str>>> = Lazy::new(|| {
@@ -119,18 +120,71 @@ index 0ee6169..20243ad 100644
          ("xe", vec!["drm-total-gtt", "drm-total-vram0"]),
      ])
  });
-@@ -614,14 +616,18 @@ impl ProcessData {
-             }
+@@ -586,42 +588,50 @@ impl ProcessData {
+             let is_cached_non_gpu = non_gpu_fdinfos.contains(&(pid, fd_num));
+             let is_cached_non_npu = non_npu_fdinfos.contains(&(pid, fd_num));
  
-             if let Some(ref target) = symlink_target {
+-            let fd_symlink = fd_dir.join(fd_num.to_string());
+-            let symlink_target = {
+-                if let Some(cached_target) = symlink_cache.get(&(pid, fd_num)) {
+-                    Some(cached_target.clone())
+-                } else {
+-                    std::fs::read_link(&fd_symlink).ok()
++            let symlink_target = if let Some(cached_target) = symlink_cache.get(&(pid, fd_num)) {
++                let cached_str = cached_target.to_string_lossy();
++                if is_cached_non_gpu
++                    && is_cached_non_npu
++                    && !cached_str.contains("/dev/dri/")
++                    && !cached_str.contains("/dev/accel/")
++                {
++                    trace!(
++                        "fdinfo is known to be not related with NPUs and GPUs (target: {:?}), skipping",
++                        cached_target
++                    );
++                    continue;
+                 }
++                Some(cached_target.clone())
++            } else {
++                let fd_symlink = fd_dir.join(fd_num.to_string());
++                std::fs::read_link(&fd_symlink).ok()
+             };
+ 
+-            if is_cached_non_gpu && is_cached_non_npu {
+-                if let Some(ref target) = symlink_target {
+-                    // skip if target doesn't look like a GPU/NPU device
+-                    let target_str = target.to_string_lossy();
+-                    if !target_str.contains("/dev/dri/") && !target_str.contains("/dev/accel/") {
+-                        trace!(
+-                            "fdinfo is known to be not related with NPUs and GPUs (target: {:?}), skipping",
+-                            target
+-                        );
+-                        continue;
+-                    }
+-                    // target changed to a GPU/NPU device, remove from cache
++            if let Some(ref target) = symlink_target {
++                let target_str = target.to_string_lossy();
++                let is_drm = target_str.contains("/dev/dri/");
++                let is_accel = target_str.contains("/dev/accel/");
++                if !is_drm && !is_accel {
++                    symlink_cache.insert((pid, fd_num), target.clone());
++                    non_gpu_fdinfos.insert((pid, fd_num));
++                    non_npu_fdinfos.insert((pid, fd_num));
++                    continue;
++                }
++                if is_cached_non_gpu && is_cached_non_npu {
+                     trace!("fdinfo target changed to GPU/NPU device, removing from cache");
+                     non_gpu_fdinfos.remove(&(pid, fd_num));
+                     non_npu_fdinfos.remove(&(pid, fd_num));
+                 }
+-            }
+-
+-            if let Some(ref target) = symlink_target {
 -                if let Some(&first_fd) = seen_targets.get(target) {
 -                    trace!(
 -                        "fdinfo {} points to same target as fd {} (target: {:?}), skipping",
 -                        fd_num, first_fd, target
 -                    );
 -                    continue;
-+                let target_str = target.to_string_lossy();
-+                let is_drm = target_str.contains("/dev/dri/");
 +                if !is_drm {
 +                    if let Some(&first_fd) = seen_targets.get(target) {
 +                        trace!(
@@ -145,7 +199,7 @@ index 0ee6169..20243ad 100644
                  symlink_cache.insert((pid, fd_num), target.clone());
              }
  
-@@ -723,6 +729,7 @@ impl ProcessData {
+@@ -723,6 +733,7 @@ impl ProcessData {
          non_gpu_fdinfos: &mut HashSet<(libc::pid_t, usize)>,
      ) -> BTreeMap<GpuIdentifier, GpuUsageStats> {
          let mut return_map = BTreeMap::new();
@@ -153,7 +207,7 @@ index 0ee6169..20243ad 100644
  
          for fdinfo in fdinfos {
              if let Ok((identifier, stats)) = Self::extract_gpu_usage_from_fdinfo(fdinfo) {
-@@ -730,12 +737,33 @@ impl ProcessData {
+@@ -730,12 +741,33 @@ impl ProcessData {
                      "Successfully got GPU statistics from fdinfo {}/{}",
                      fdinfo.pid, fdinfo.fdinfo_num
                  );
@@ -193,7 +247,7 @@ index 0ee6169..20243ad 100644
              } else {
                  trace!(
                      "fdinfo {}/{} is not GPU-related, will be skipped in the future",
-@@ -805,6 +833,28 @@ impl ProcessData {
+@@ -805,6 +837,28 @@ impl ProcessData {
                          })
                          .unwrap_or_default(),
                  },
@@ -223,14 +277,16 @@ index 0ee6169..20243ad 100644
                      gfx_cycles: GFX_CYCLES_DRM_FIELDS
                          .get(driver.as_str())
 diff --git a/src/ui/pages/drive.rs b/src/ui/pages/drive.rs
-index eb82250..fb2b93f 100644
+index eb82250..2591f6c 100644
 --- a/src/ui/pages/drive.rs
 +++ b/src/ui/pages/drive.rs
-@@ -432,7 +432,16 @@ impl ResDrive {
+@@ -431,8 +431,17 @@ impl ResDrive {
+ 
          if let Ok(link) = link {
              imp.link.set_subtitle(&link.to_string());
-         } else {
+-        } else {
 -            imp.link.set_subtitle(&i18n("N/A"));
++        } else if imp.link.subtitle().map(|s| s.is_empty()).unwrap_or(true) {
 +            let canon = std::fs::canonicalize(&inner.sysfs_path)
 +                .map(|p| p.to_string_lossy().to_string())
 +                .unwrap_or_default();
@@ -410,7 +466,7 @@ index d787bbb..c1bca02 100644
  
          imp.link_speed.set_subtitle(
 diff --git a/src/ui/pages/npu.rs b/src/ui/pages/npu.rs
-index 1ae3a3d..61c1e34 100644
+index 1ae3a3d..59226f6 100644
 --- a/src/ui/pages/npu.rs
 +++ b/src/ui/pages/npu.rs
 @@ -16,7 +16,7 @@ pub const TAB_ID_PREFIX: &str = "npu";
@@ -549,7 +605,7 @@ index 1ae3a3d..61c1e34 100644
  
          imp.driver_used.set_subtitle(npu.driver());
  
-@@ -323,29 +371,47 @@ impl ResNPU {
+@@ -323,29 +371,51 @@ impl ResNPU {
  
          imp.temperature.graph().set_visible(temperature.is_some());
  
@@ -574,15 +630,19 @@ index 1ae3a3d..61c1e34 100644
 -            imp.npu_clockspeed
 -                .set_subtitle(&convert_frequency(*npu_clockspeed));
 +            if imp.is_vpu.get() && *npu_clockspeed <= 0.0 {
-+                let idle_str = if std::fs::read_to_string("/sys/devices/soc0/machine")
-+                    .unwrap_or_default()
-+                    .to_uppercase()
-+                    .contains("8550")
-+                {
-+                    "Idle (Power-Gated · Max 630 MHz)"
-+                } else {
-+                    "Idle (Power-Gated · Max 460 MHz)"
-+                };
++                static VPU_IDLE_SUBTITLE: std::sync::OnceLock<&'static str> =
++                    std::sync::OnceLock::new();
++                let idle_str = *VPU_IDLE_SUBTITLE.get_or_init(|| {
++                    if std::fs::read_to_string("/sys/devices/soc0/machine")
++                        .unwrap_or_default()
++                        .to_uppercase()
++                        .contains("8550")
++                    {
++                        "Idle (Power-Gated · Max 630 MHz)"
++                    } else {
++                        "Idle (Power-Gated · Max 460 MHz)"
++                    }
++                });
 +                imp.npu_clockspeed.set_subtitle(idle_str);
 +            } else {
 +                imp.npu_clockspeed
@@ -613,7 +673,7 @@ index 1ae3a3d..61c1e34 100644
          }
  
          if let Some(vram_clockspeed) = vram_speed {
-@@ -355,8 +421,13 @@ impl ResNPU {
+@@ -355,8 +425,13 @@ impl ResNPU {
              imp.memory_clockspeed.set_subtitle(&i18n("N/A"));
          }
  
@@ -629,7 +689,7 @@ index 1ae3a3d..61c1e34 100644
  
          self.set_property("usage", usage_fraction.unwrap_or(0.0));
  
-@@ -382,7 +453,7 @@ impl ResNPU {
+@@ -382,7 +457,7 @@ impl ResNPU {
  
          if let Some(link) = link {
              imp.link.set_subtitle(&link.to_string());
@@ -729,20 +789,22 @@ index ac791c8..10beb3e 100644
                  self.add_page(
                      &page,
 diff --git a/src/utils/drive.rs b/src/utils/drive.rs
-index f2322d2..b005e75 100644
+index f2322d2..b49ab74 100644
 --- a/src/utils/drive.rs
 +++ b/src/utils/drive.rs
-@@ -197,7 +197,15 @@ impl Drive {
+@@ -197,7 +197,17 @@ impl Drive {
              if block_device.is_empty() {
                  continue;
              }
 -            list.push(entry.path());
 +            let path = entry.path();
-+            if let Ok(canon) = std::fs::canonicalize(&path) {
-+                let canon_str = canon.to_string_lossy();
-+                if canon_str.contains(".ufshc/") && !canon_str.contains(":0/block/") {
-+                    trace!("Hiding UFS firmware/boot LUN {block_device}");
-+                    continue;
++            if block_device.starts_with("sd") {
++                if let Ok(canon) = std::fs::canonicalize(&path) {
++                    let canon_str = canon.to_string_lossy();
++                    if canon_str.contains(".ufshc/") && !canon_str.contains(":0/block/") {
++                        trace!("Hiding UFS firmware/boot LUN {block_device}");
++                        continue;
++                    }
 +                }
 +            }
 +            list.push(path);
@@ -751,10 +813,10 @@ index f2322d2..b005e75 100644
      }
 diff --git a/src/utils/gpu/adreno.rs b/src/utils/gpu/adreno.rs
 new file mode 100644
-index 0000000..69098d1
+index 0000000..26f5772
 --- /dev/null
 +++ b/src/utils/gpu/adreno.rs
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,267 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::gpu_usage::GpuIdentifier;
@@ -773,10 +835,13 @@ index 0000000..69098d1
 +    sysfs_path: PathBuf,
 +    first_hwmon_path: Option<PathBuf>,
 +    devfreq_path: Option<PathBuf>,
++    thermal_temp_paths: Vec<PathBuf>,
 +    model_name: String,
 +    device_path_str: String,
 +    interconnect_str: String,
 +    max_freq_hz: Option<f64>,
++    mem_total_bytes: Option<u64>,
++    vram_freq_hz: Option<f64>,
 +}
 +
 +impl AdrenoGpu {
@@ -824,21 +889,30 @@ index 0000000..69098d1
 +            .trim()
 +            .to_uppercase();
 +
++        let is_sm8550 = machine.contains("QCS8550") || machine.contains("SM8550");
++        let is_sc7280 = machine.contains("QCS6490")
++            || machine.contains("SC7280")
++            || machine.contains("QCM6490");
++
 +        let model_name = if compat.contains("adreno-43050e01")
 +            || compat.contains("adreno-740")
-+            || machine.contains("QCS8550")
-+            || machine.contains("SM8550")
++            || is_sm8550
 +        {
 +            "Qualcomm Adreno 740".to_string()
-+        } else if compat.contains("adreno-635")
-+            || machine.contains("QCS6490")
-+            || machine.contains("QCM6490")
-+        {
++        } else if compat.contains("adreno-635") || is_sc7280 {
 +            "Qualcomm Adreno 643".to_string()
 +        } else if !compat.is_empty() {
 +            format!("Qualcomm Adreno ({compat})")
 +        } else {
 +            "Qualcomm Adreno GPU".to_string()
++        };
++
++        let vram_freq_hz = if is_sm8550 {
++            Some(4_266_000_000.0)
++        } else if is_sc7280 {
++            Some(2_092_000_000.0)
++        } else {
++            None
 +        };
 +
 +        let dev_basename = std::fs::canonicalize(&gpu_dev_dir)
@@ -863,10 +937,13 @@ index 0000000..69098d1
 +            sysfs_path,
 +            first_hwmon_path,
 +            devfreq_path,
++            thermal_temp_paths: Self::discover_gpu_thermal_paths(),
 +            model_name,
 +            device_path_str,
 +            interconnect_str,
 +            max_freq_hz,
++            mem_total_bytes: Self::read_memtotal_bytes().ok(),
++            vram_freq_hz,
 +        }
 +    }
 +
@@ -892,18 +969,26 @@ index 0000000..69098d1
 +        bail!("MemTotal not found")
 +    }
 +
-+    fn read_gpu_thermal_temp() -> Result<f64> {
-+        let mut max_temp: Option<f64> = None;
-+        for entry in glob("/sys/class/thermal/thermal_zone*")?.flatten() {
-+            let tz_type = std::fs::read_to_string(entry.join("type"))
-+                .unwrap_or_default()
-+                .trim()
-+                .to_string();
-+            if tz_type.starts_with("gpuss") || tz_type.starts_with("gpu-") {
-+                if let Ok(mc) = read_parsed::<f64>(entry.join("temp")) {
-+                    let c = mc / 1000.0;
-+                    max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
++    fn discover_gpu_thermal_paths() -> Vec<PathBuf> {
++        let mut paths = Vec::new();
++        if let Ok(entries) = glob("/sys/class/thermal/thermal_zone*") {
++            for entry in entries.flatten() {
++                let tz_type = std::fs::read_to_string(entry.join("type")).unwrap_or_default();
++                let tz_type = tz_type.trim();
++                if tz_type.starts_with("gpuss") || tz_type.starts_with("gpu-") {
++                    paths.push(entry.join("temp"));
 +                }
++            }
++        }
++        paths
++    }
++
++    fn read_gpu_thermal_temp(&self) -> Result<f64> {
++        let mut max_temp: Option<f64> = None;
++        for temp_path in &self.thermal_temp_paths {
++            if let Ok(mc) = read_parsed::<f64>(temp_path) {
++                let c = mc / 1000.0;
++                max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
 +            }
 +        }
 +        max_temp.context("no gpu thermal zone found")
@@ -958,11 +1043,16 @@ index 0000000..69098d1
 +    }
 +
 +    fn total_vram(&self) -> Result<u64> {
-+        Self::read_memtotal_bytes()
++        if let Some(bytes) = self.mem_total_bytes {
++            Ok(bytes)
++        } else {
++            Self::read_memtotal_bytes()
++        }
 +    }
 +
 +    fn temperature(&self) -> Result<f64> {
-+        Self::read_gpu_thermal_temp().or_else(|_| self.hwmon_temperature())
++        self.read_gpu_thermal_temp()
++            .or_else(|_| self.hwmon_temperature())
 +    }
 +
 +    fn power_usage(&self) -> Result<f64> {
@@ -979,14 +1069,8 @@ index 0000000..69098d1
 +    }
 +
 +    fn vram_frequency(&self) -> Result<f64> {
-+        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
-+            .unwrap_or_default()
-+            .trim()
-+            .to_uppercase();
-+        if machine.contains("QCS8550") || machine.contains("SM8550") {
-+            Ok(4_266_000_000.0)
-+        } else if machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490") {
-+            Ok(2_092_000_000.0)
++        if let Some(hz) = self.vram_freq_hz {
++            Ok(hz)
 +        } else {
 +            self.hwmon_vram_frequency()
 +        }
@@ -1106,7 +1190,7 @@ index 521fed6..717d3f6 100644
          if let GpuIdentifier::PciSlot(pci_slot) = self.gpu_identifier() {
              let pcie_link = LinkData::from_pci_slot(&pci_slot)?;
 diff --git a/src/utils/memory.rs b/src/utils/memory.rs
-index 726410f..58f7e4a 100644
+index 726410f..7fcca8d 100644
 --- a/src/utils/memory.rs
 +++ b/src/utils/memory.rs
 @@ -300,22 +300,100 @@ impl MemoryDevice {
@@ -1223,7 +1307,7 @@ index 726410f..58f7e4a 100644
  
      pub fn pkexec_dmidecode() -> Result<Vec<MemoryDevice>> {
 diff --git a/src/utils/network.rs b/src/utils/network.rs
-index abf4c6a..04b1057 100644
+index abf4c6a..843f330 100644
 --- a/src/utils/network.rs
 +++ b/src/utils/network.rs
 @@ -21,6 +21,8 @@ const INTERFACE_TYPE_MAP: &[(&str, InterfaceType)] = &[
@@ -1235,7 +1319,7 @@ index abf4c6a..04b1057 100644
      ("ib", InterfaceType::InfiniBand),
      ("incusbr", InterfaceType::IncusBridge),
      ("lxcbr", InterfaceType::LXCBridge),
-@@ -169,12 +171,44 @@ impl NetworkInterface {
+@@ -169,12 +171,46 @@ impl NetworkInterface {
              let entry = entry?;
              let block_device = entry.file_name().to_string_lossy().to_string();
              trace!("Found block device {block_device}");
@@ -1248,25 +1332,27 @@ index abf4c6a..04b1057 100644
 -            list.push(entry.path());
 +            let path = entry.path();
 +            // Skip DSA CPU conduit master (e.g. eth0 with upper_swp* symlinks)
-+            let is_dsa_conduit = std::fs::read_dir(&path)
-+                .map(|rd| {
-+                    rd.flatten().any(|e| {
-+                        e.file_name()
-+                            .to_string_lossy()
-+                            .starts_with("upper_swp")
++            let is_dsa_conduit = (block_device.starts_with("eth")
++                || block_device.starts_with("en"))
++                && std::fs::read_dir(&path)
++                    .map(|rd| {
++                        rd.flatten().any(|e| {
++                            e.file_name()
++                                .to_string_lossy()
++                                .starts_with("upper_swp")
++                        })
 +                    })
-+                })
-+                .unwrap_or(false);
++                    .unwrap_or(false);
 +            if is_dsa_conduit {
 +                trace!("Skipping DSA CPU conduit interface {block_device}");
 +                continue;
 +            }
-+            let canon_str = std::fs::canonicalize(&path)
-+                .map(|p| p.to_string_lossy().to_string())
-+                .unwrap_or_default();
 +            // Dynamically hide disconnected DSA switch ports (swp*) and USB gadget (usb*) until link up
 +            let is_dynamic_port = block_device.starts_with("swp")
-+                || (block_device.starts_with("usb") && canon_str.contains("gadget"));
++                || (block_device.starts_with("usb")
++                    && std::fs::canonicalize(&path)
++                        .map(|p| p.to_string_lossy().contains("gadget"))
++                        .unwrap_or(false));
 +            if is_dynamic_port {
 +                let operstate = std::fs::read_to_string(path.join("operstate"))
 +                    .unwrap_or_default()
@@ -1283,7 +1369,7 @@ index abf4c6a..04b1057 100644
          Ok(list)
      }
  
-@@ -242,9 +276,101 @@ impl NetworkInterface {
+@@ -242,9 +278,101 @@ impl NetworkInterface {
          self.device_label
              .clone()
              .or_else(|| self.device.map(|device| device.name().to_string()))
@@ -1385,7 +1471,7 @@ index abf4c6a..04b1057 100644
      /// Returns the amount of bytes sent by this Network
      /// Interface.
      ///
-@@ -273,6 +399,26 @@ impl NetworkInterface {
+@@ -273,6 +401,26 @@ impl NetworkInterface {
      ///
      /// Will return `Err` if the link speed couldn't be determined (e. g. for Wi-Fi connections)
      pub fn link_speed(&self) -> Result<usize> {
@@ -1413,7 +1499,7 @@ index abf4c6a..04b1057 100644
              .map(|mbps| mbps.saturating_mul(1_000_000))
      }
 diff --git a/src/utils/npu/mod.rs b/src/utils/npu/mod.rs
-index 34c9a43..e95225e 100644
+index 34c9a43..26a6c49 100644
 --- a/src/utils/npu/mod.rs
 +++ b/src/utils/npu/mod.rs
 @@ -1,6 +1,7 @@
@@ -1526,10 +1612,10 @@ index 34c9a43..e95225e 100644
  }
 diff --git a/src/utils/npu/qcom.rs b/src/utils/npu/qcom.rs
 new file mode 100644
-index 0000000..4c909f0
+index 0000000..f39d24b
 --- /dev/null
 +++ b/src/utils/npu/qcom.rs
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,698 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::{pci_slot::PciSlot, unix_as_secs_f64};
@@ -1538,11 +1624,198 @@ index 0000000..4c909f0
 +    cell::Cell,
 +    os::unix::fs::MetadataExt,
 +    path::{Path, PathBuf},
++    sync::{LazyLock, Mutex},
 +};
 +
 +use crate::utils::{pci::Device, read_parsed};
 +
 +use super::NpuImpl;
++
++const TICK_CACHE_TTL_SECS: f64 = 0.45;
++const ACTIVE_DISCOVERY_INTERVAL_SECS: f64 = 3.0;
++const IDLE_DISCOVERY_INTERVAL_SECS: f64 = 5.0;
++
++#[derive(Clone, Copy, Default)]
++struct AccelClientStats {
++    cdsp_clients: usize,
++    cdsp_dmabuf_bytes: usize,
++    vpu_clients: usize,
++    vpu_dmabuf_bytes: usize,
++}
++
++#[derive(Default)]
++struct AccelFdCache {
++    last_refresh_ts: f64,
++    last_full_scan_ts: f64,
++    vpu_dev_paths: Vec<String>,
++    cdsp_pids: Vec<u32>,
++    vpu_pids: Vec<u32>,
++    stats: AccelClientStats,
++}
++
++static ACCEL_FD_CACHE: LazyLock<Mutex<AccelFdCache>> =
++    LazyLock::new(|| Mutex::new(AccelFdCache::default()));
++
++fn register_vpu_dev_paths(paths: &[String]) {
++    if let Ok(mut cache) = ACCEL_FD_CACHE.lock() {
++        cache.vpu_dev_paths = paths.to_vec();
++    }
++}
++
++fn matches_vpu_node(target: &str, vpu_dev_paths: &[String]) -> bool {
++    vpu_dev_paths.iter().any(|vp| {
++        target == vp.as_str()
++            || target
++                .strip_prefix(vp.as_str())
++                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
++    })
++}
++
++fn inspect_pid_fds(pid: u32, vpu_dev_paths: &[String]) -> Option<(bool, bool, usize)> {
++    let fd_dir = PathBuf::from(format!("/proc/{pid}/fd"));
++    let fds = std::fs::read_dir(&fd_dir).ok()?;
++
++    let mut matched_cdsp = false;
++    let mut matched_vpu = false;
++    let mut dmabuf_paths: Vec<PathBuf> = Vec::new();
++
++    for fd_ent in fds.flatten() {
++        let fd_path = fd_ent.path();
++        let Ok(target) = std::fs::read_link(&fd_path) else {
++            continue;
++        };
++        let ts = target.to_string_lossy();
++        if ts.contains("/dev/fastrpc-cdsp") {
++            matched_cdsp = true;
++        } else if !vpu_dev_paths.is_empty() && matches_vpu_node(&ts, vpu_dev_paths) {
++            matched_vpu = true;
++        } else if ts.contains("dmabuf") {
++            dmabuf_paths.push(fd_path);
++        }
++    }
++
++    if !matched_cdsp && !matched_vpu {
++        return Some((false, false, 0));
++    }
++
++    if matched_cdsp {
++        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
++        if comm.trim() == "cdsprpcd" {
++            matched_cdsp = false;
++        }
++        if !matched_cdsp && !matched_vpu {
++            return Some((false, false, 0));
++        }
++    }
++
++    let mut proc_dmabufs: usize = 0;
++    for p in &dmabuf_paths {
++        if let Ok(meta) = std::fs::metadata(p) {
++            proc_dmabufs = proc_dmabufs.saturating_add(meta.size() as usize);
++        }
++    }
++
++    Some((matched_cdsp, matched_vpu, proc_dmabufs))
++}
++
++fn query_accel_clients(
++    vpu_dev_paths: Option<&[String]>,
++    cdsp_activity_hint: bool,
++    vpu_activity_hint: bool,
++) -> AccelClientStats {
++    let Ok(mut cache) = ACCEL_FD_CACHE.lock() else {
++        return AccelClientStats::default();
++    };
++
++    if let Some(paths) = vpu_dev_paths {
++        if cache.vpu_dev_paths.is_empty() && !paths.is_empty() {
++            cache.vpu_dev_paths = paths.to_vec();
++        }
++    }
++
++    let now_ts = unix_as_secs_f64();
++    let urgent_cdsp = cdsp_activity_hint && cache.cdsp_pids.is_empty();
++    let urgent_vpu = vpu_activity_hint && cache.vpu_pids.is_empty();
++
++    if now_ts - cache.last_refresh_ts < TICK_CACHE_TTL_SECS && !urgent_cdsp && !urgent_vpu {
++        return cache.stats;
++    }
++
++    let has_known_clients = !cache.cdsp_pids.is_empty() || !cache.vpu_pids.is_empty();
++    let discovery_interval = if has_known_clients || cdsp_activity_hint || vpu_activity_hint {
++        ACTIVE_DISCOVERY_INTERVAL_SECS
++    } else {
++        IDLE_DISCOVERY_INTERVAL_SECS
++    };
++    let need_full_scan = cache.last_full_scan_ts == 0.0
++        || urgent_cdsp
++        || urgent_vpu
++        || (now_ts - cache.last_full_scan_ts >= discovery_interval);
++
++    let mut new_cdsp_pids: Vec<u32> = Vec::new();
++    let mut new_vpu_pids: Vec<u32> = Vec::new();
++    let mut stats = AccelClientStats::default();
++
++    if need_full_scan {
++        if let Ok(proc_dir) = std::fs::read_dir("/proc") {
++            let vpu_paths = cache.vpu_dev_paths.clone();
++            for entry in proc_dir.flatten() {
++                let fname = entry.file_name();
++                let Some(pid_str) = fname.to_str() else {
++                    continue;
++                };
++                let Ok(pid) = pid_str.parse::<u32>() else {
++                    continue;
++                };
++                if let Some((is_cdsp, is_vpu, dmabuf_bytes)) = inspect_pid_fds(pid, &vpu_paths) {
++                    if is_cdsp {
++                        new_cdsp_pids.push(pid);
++                        stats.cdsp_clients += 1;
++                        stats.cdsp_dmabuf_bytes =
++                            stats.cdsp_dmabuf_bytes.saturating_add(dmabuf_bytes);
++                    }
++                    if is_vpu {
++                        new_vpu_pids.push(pid);
++                        stats.vpu_clients += 1;
++                        stats.vpu_dmabuf_bytes =
++                            stats.vpu_dmabuf_bytes.saturating_add(dmabuf_bytes);
++                    }
++                }
++            }
++        }
++        cache.last_full_scan_ts = now_ts;
++    } else if has_known_clients {
++        let vpu_paths = cache.vpu_dev_paths.clone();
++        let mut candidate_pids = cache.cdsp_pids.clone();
++        for &pid in &cache.vpu_pids {
++            if !candidate_pids.contains(&pid) {
++                candidate_pids.push(pid);
++            }
++        }
++        for pid in candidate_pids {
++            if let Some((is_cdsp, is_vpu, dmabuf_bytes)) = inspect_pid_fds(pid, &vpu_paths) {
++                if is_cdsp {
++                    new_cdsp_pids.push(pid);
++                    stats.cdsp_clients += 1;
++                    stats.cdsp_dmabuf_bytes =
++                        stats.cdsp_dmabuf_bytes.saturating_add(dmabuf_bytes);
++                }
++                if is_vpu {
++                    new_vpu_pids.push(pid);
++                    stats.vpu_clients += 1;
++                    stats.vpu_dmabuf_bytes =
++                        stats.vpu_dmabuf_bytes.saturating_add(dmabuf_bytes);
++                }
++            }
++        }
++    }
++
++    cache.cdsp_pids = new_cdsp_pids;
++    cache.vpu_pids = new_vpu_pids;
++    cache.stats = stats;
++    cache.last_refresh_ts = now_ts;
++    stats
++}
 +
 +fn read_dt_reserved_mem_size(prefix: &str) -> u64 {
 +    let mut total: u64 = 0;
@@ -1550,35 +1823,43 @@ index 0000000..4c909f0
 +        format!("/proc/device-tree/reserved-memory/{prefix}@*/reg"),
 +        format!("/proc/device-tree/reserved-memory/{prefix}-region@*/reg"),
 +    ] {
-+    if let Ok(entries) = glob(&pat) {
-+        for entry in entries.flatten() {
-+            if let Ok(bytes) = std::fs::read(&entry) {
-+                for chunk in bytes.chunks_exact(16) {
-+                    let size = u64::from_be_bytes([
-+                        chunk[8], chunk[9], chunk[10], chunk[11],
-+                        chunk[12], chunk[13], chunk[14], chunk[15],
-+                    ]);
-+                    total = total.saturating_add(size);
++        if let Ok(entries) = glob(&pat) {
++            for entry in entries.flatten() {
++                if let Ok(bytes) = std::fs::read(&entry) {
++                    for chunk in bytes.chunks_exact(16) {
++                        let size = u64::from_be_bytes([
++                            chunk[8], chunk[9], chunk[10], chunk[11],
++                            chunk[12], chunk[13], chunk[14], chunk[15],
++                        ]);
++                        total = total.saturating_add(size);
++                    }
 +                }
 +            }
 +        }
 +    }
-+    }
 +    total
 +}
 +
-+fn read_thermal_max_temp(prefixes: &[&str]) -> Result<f64> {
-+    let mut max_temp: Option<f64> = None;
-+    for entry in glob("/sys/class/thermal/thermal_zone*")?.flatten() {
-+        let tz_type = std::fs::read_to_string(entry.join("type"))
-+            .unwrap_or_default()
-+            .trim()
-+            .to_string();
-+        if prefixes.iter().any(|p| tz_type.starts_with(p)) {
-+            if let Ok(mc) = read_parsed::<f64>(entry.join("temp")) {
-+                let c = mc / 1000.0;
-+                max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
++fn discover_thermal_temp_paths(prefixes: &[&str]) -> Vec<PathBuf> {
++    let mut paths = Vec::new();
++    if let Ok(entries) = glob("/sys/class/thermal/thermal_zone*") {
++        for entry in entries.flatten() {
++            let tz_type = std::fs::read_to_string(entry.join("type")).unwrap_or_default();
++            let tz_type = tz_type.trim();
++            if prefixes.iter().any(|p| tz_type.starts_with(p)) {
++                paths.push(entry.join("temp"));
 +            }
++        }
++    }
++    paths
++}
++
++fn read_cached_thermal_max_temp(temp_paths: &[PathBuf]) -> Result<f64> {
++    let mut max_temp: Option<f64> = None;
++    for temp_path in temp_paths {
++        if let Ok(mc) = read_parsed::<f64>(temp_path) {
++            let c = mc / 1000.0;
++            max_temp = Some(max_temp.map_or(c, |m| m.max(c)));
 +        }
 +    }
 +    max_temp.context("no matching thermal zone found")
@@ -1591,8 +1872,7 @@ index 0000000..4c909f0
 +    let mut sum: u64 = 0;
 +    for line in text.lines() {
 +        if line.contains("393216") && line.contains("glink-smem") {
-+            let parts: Vec<&str> = line.split_whitespace().collect();
-+            for tok in parts.iter().skip(1) {
++            for tok in line.split_whitespace().skip(1) {
 +                if let Ok(v) = tok.parse::<u64>() {
 +                    sum = sum.saturating_add(v);
 +                } else {
@@ -1604,56 +1884,12 @@ index 0000000..4c909f0
 +    sum
 +}
 +
-+fn scan_client_dmabuf_bytes(target_substrs: &[&str], ignore_comms: &[&str]) -> (usize, usize) {
-+    let mut active_clients: usize = 0;
-+    let mut dmabuf_bytes: usize = 0;
-+    let Ok(proc_dir) = std::fs::read_dir("/proc") else {
-+        return (0, 0);
-+    };
-+    for entry in proc_dir.flatten() {
-+        let fname = entry.file_name();
-+        let pid_str = fname.to_string_lossy();
-+        if !pid_str.chars().all(|c| c.is_ascii_digit()) {
-+            continue;
-+        }
-+        let comm = std::fs::read_to_string(entry.path().join("comm"))
-+            .unwrap_or_default()
-+            .trim()
-+            .to_string();
-+        if ignore_comms.contains(&comm.as_str()) {
-+            continue;
-+        }
-+        let fd_dir = entry.path().join("fd");
-+        let Ok(fds) = std::fs::read_dir(&fd_dir) else {
-+            continue;
-+        };
-+        let mut matched_dev = false;
-+        let mut proc_dmabufs: usize = 0;
-+        for fd_ent in fds.flatten() {
-+            if let Ok(target) = std::fs::read_link(fd_ent.path()) {
-+                let ts = target.to_string_lossy();
-+                if target_substrs.iter().any(|sub| ts.contains(sub)) {
-+                    matched_dev = true;
-+                } else if ts.contains("dmabuf") {
-+                    if let Ok(meta) = std::fs::metadata(fd_ent.path()) {
-+                        proc_dmabufs = proc_dmabufs.saturating_add(meta.size() as usize);
-+                    }
-+                }
-+            }
-+        }
-+        if matched_dev {
-+            active_clients += 1;
-+            dmabuf_bytes = dmabuf_bytes.saturating_add(proc_dmabufs);
-+        }
-+    }
-+    (active_clients, dmabuf_bytes)
-+}
-+
 +#[derive(Debug, Clone)]
 +pub struct QcomNpu {
 +    pub pci_slot: PciSlot,
 +    pub driver: String,
 +    sysfs_path: PathBuf,
++    thermal_temp_paths: Vec<PathBuf>,
 +    model_name: String,
 +    device_path_str: String,
 +    fw_carveout_bytes: usize,
@@ -1662,6 +1898,7 @@ index 0000000..4c909f0
 +    last_irqs: Cell<u64>,
 +    last_ts: Cell<f64>,
 +    last_usage: Cell<f64>,
++    last_mem_sample: Cell<(f64, usize)>,
 +}
 +
 +impl QcomNpu {
@@ -1715,6 +1952,7 @@ index 0000000..4c909f0
 +            pci_slot: PciSlot::try_new(0, 0xcd, 1, 0).unwrap_or_default(),
 +            driver: "qcom_q6v5_pas / fastrpc".to_string(),
 +            sysfs_path,
++            thermal_temp_paths: discover_thermal_temp_paths(&["nspss", "cdsp"]),
 +            model_name,
 +            device_path_str: format!("soc@0/{dev_basename} (cdsp)"),
 +            fw_carveout_bytes,
@@ -1723,11 +1961,30 @@ index 0000000..4c909f0
 +            last_irqs: Cell::new(read_cdsp_ipcc_irqs()),
 +            last_ts: Cell::new(unix_as_secs_f64()),
 +            last_usage: Cell::new(0.0),
++            last_mem_sample: Cell::new((0.0, 0)),
 +        })
 +    }
 +
 +    pub fn device_path_display(&self) -> &str {
 +        &self.device_path_str
++    }
++
++    fn current_used_memory(&self) -> usize {
++        let now_ts = unix_as_secs_f64();
++        let (cached_ts, cached_used) = self.last_mem_sample.get();
++        if cached_ts > 0.0 && now_ts - cached_ts < TICK_CACHE_TTL_SECS {
++            return cached_used;
++        }
++        let state = std::fs::read_to_string(self.sysfs_path.join("state")).unwrap_or_default();
++        let base = if state.trim() == "running" {
++            self.fw_carveout_bytes
++        } else {
++            0
++        };
++        let stats = query_accel_clients(None, self.last_usage.get() > 0.0, false);
++        let used = base.saturating_add(stats.cdsp_dmabuf_bytes);
++        self.last_mem_sample.set((now_ts, used));
++        used
 +    }
 +}
 +
@@ -1765,12 +2022,12 @@ index 0000000..4c909f0
 +        self.last_ts.set(now_ts);
 +        self.last_irqs.set(now_irqs);
 +
-+        let (clients, _) = scan_client_dmabuf_bytes(&["/dev/fastrpc-cdsp"], &["cdsprpcd"]);
++        let stats = query_accel_clients(None, dirqs > 0, false);
 +        let irq_rate = dirqs as f64 / dt;
 +        // Scale FastRPC CDSP doorbell rate (200+ RPC/s => full utilization) when clients or IRQs active
 +        let frac = if irq_rate > 0.5 {
 +            (irq_rate / 200.0).clamp(0.01, 1.0)
-+        } else if clients > 0 {
++        } else if stats.cdsp_clients > 0 {
 +            0.05
 +        } else {
 +            0.0
@@ -1780,26 +2037,16 @@ index 0000000..4c909f0
 +    }
 +
 +    fn used_memory(&self) -> Result<usize> {
-+        let state = std::fs::read_to_string(self.sysfs_path.join("state"))
-+            .unwrap_or_default()
-+            .trim()
-+            .to_string();
-+        let base = if state == "running" {
-+            self.fw_carveout_bytes
-+        } else {
-+            0
-+        };
-+        let (_, dmabuf_bytes) = scan_client_dmabuf_bytes(&["/dev/fastrpc-cdsp"], &["cdsprpcd"]);
-+        Ok(base.saturating_add(dmabuf_bytes))
++        Ok(self.current_used_memory())
 +    }
 +
 +    fn total_memory(&self) -> Result<usize> {
-+        let used = self.used_memory().unwrap_or(0);
++        let used = self.current_used_memory();
 +        Ok(self.total_carveout_bytes.max(used))
 +    }
 +
 +    fn temperature(&self) -> Result<f64> {
-+        read_thermal_max_temp(&["nspss", "cdsp"])
++        read_cached_thermal_max_temp(&self.thermal_temp_paths)
 +    }
 +
 +    fn power_usage(&self) -> Result<f64> {
@@ -1846,6 +2093,7 @@ index 0000000..4c909f0
 +    pub pci_slot: PciSlot,
 +    pub driver: String,
 +    sysfs_path: PathBuf,
++    thermal_temp_paths: Vec<PathBuf>,
 +    model_name: String,
 +    capabilities_str: String,
 +    is_iris: bool,
@@ -1856,6 +2104,8 @@ index 0000000..4c909f0
 +    last_active_ms: Cell<u64>,
 +    last_ts: Cell<f64>,
 +    last_usage: Cell<f64>,
++    last_runtime_sample: Cell<(f64, bool)>,
++    last_mem_sample: Cell<(f64, usize)>,
 +}
 +
 +impl VenusVpu {
@@ -1877,6 +2127,7 @@ index 0000000..4c909f0
 +        if v4l2_nodes.is_empty() {
 +            return None;
 +        }
++        register_vpu_dev_paths(&v4l2_nodes);
 +
 +        let dev_basename = sysfs_path
 +            .file_name()
@@ -1921,6 +2172,7 @@ index 0000000..4c909f0
 +            pci_slot: PciSlot::try_new(0, 0xce, 1, 0).unwrap_or_default(),
 +            driver: driver_str,
 +            sysfs_path,
++            thermal_temp_paths: discover_thermal_temp_paths(&["video-thermal", "video"]),
 +            model_name: model_str,
 +            capabilities_str: caps_str,
 +            is_iris,
@@ -1931,6 +2183,8 @@ index 0000000..4c909f0
 +            last_active_ms: Cell::new(init_active_ms),
 +            last_ts: Cell::new(unix_as_secs_f64()),
 +            last_usage: Cell::new(0.0),
++            last_runtime_sample: Cell::new((0.0, false)),
++            last_mem_sample: Cell::new((0.0, 0)),
 +        })
 +    }
 +
@@ -1943,9 +2197,34 @@ index 0000000..4c909f0
 +    }
 +
 +    pub fn is_runtime_active(&self) -> bool {
-+        std::fs::read_to_string(self.sysfs_path.join("power/runtime_status"))
++        let now_ts = unix_as_secs_f64();
++        let (cached_ts, cached_active) = self.last_runtime_sample.get();
++        if cached_ts > 0.0 && now_ts - cached_ts < TICK_CACHE_TTL_SECS {
++            return cached_active;
++        }
++        let active = std::fs::read_to_string(self.sysfs_path.join("power/runtime_status"))
 +            .map(|s| s.trim() == "active")
-+            .unwrap_or(false)
++            .unwrap_or(false);
++        self.last_runtime_sample.set((now_ts, active));
++        active
++    }
++
++    fn current_used_memory(&self) -> usize {
++        let now_ts = unix_as_secs_f64();
++        let (cached_ts, cached_used) = self.last_mem_sample.get();
++        if cached_ts > 0.0 && now_ts - cached_ts < TICK_CACHE_TTL_SECS {
++            return cached_used;
++        }
++        let active = self.is_runtime_active();
++        let stats = query_accel_clients(
++            Some(&self.v4l2_dev_paths),
++            false,
++            active || self.last_usage.get() > 0.0,
++        );
++        let base = if active { self.fw_carveout_bytes } else { 0 };
++        let used = base.saturating_add(stats.vpu_dmabuf_bytes);
++        self.last_mem_sample.set((now_ts, used));
++        used
 +    }
 +}
 +
@@ -1990,23 +2269,16 @@ index 0000000..4c909f0
 +    }
 +
 +    fn used_memory(&self) -> Result<usize> {
-+        let target_refs: Vec<&str> = self.v4l2_dev_paths.iter().map(|s| s.as_str()).collect();
-+        let (_, dmabuf_bytes) = scan_client_dmabuf_bytes(&target_refs, &[]);
-+        let base = if self.is_runtime_active() {
-+            self.fw_carveout_bytes
-+        } else {
-+            0
-+        };
-+        Ok(base.saturating_add(dmabuf_bytes))
++        Ok(self.current_used_memory())
 +    }
 +
 +    fn total_memory(&self) -> Result<usize> {
-+        let used = self.used_memory().unwrap_or(0);
++        let used = self.current_used_memory();
 +        Ok(self.total_carveout_bytes.max(used))
 +    }
 +
 +    fn temperature(&self) -> Result<f64> {
-+        read_thermal_max_temp(&["video-thermal", "video"])
++        read_cached_thermal_max_temp(&self.thermal_temp_paths)
 +    }
 +
 +    fn power_usage(&self) -> Result<f64> {

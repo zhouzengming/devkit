@@ -42,10 +42,14 @@ CATALOG = {
     "fv01-qcom-uart14":        ("Qcom-40P", "Pins 15/17 (GPIO58/59)",    "QUP1_SE6", "2-wire UART14 (Pins 11/13 remain GPIO)"),
     "fv01-qcom-40pin-qup-lpi": ("Qcom-40P", "Pins 11/13/15/17 (G56-59)", "QUP1_SE6", "Legacy QUP1_SE6 SPI14 alias"),
     "fv01-can-mcp2517fd":      ("Qcom-40P", "Pins 37/39 (G16-19,24)",    "QUP0_SE4", "SPI4 + MCP2517FD/18FD CAN (if populated)"),
-    # Display / Camera Connectors
-    "fv01-dsi-rpi-7inch":      ("DSI-22P",  "MIPI DSI0 + I2C13",         "DSI0",     "RPi 7-inch DSI display (boot-enable only)"),
-    "fv01-csi1-imx477":        ("CSI-30P",  "CSIPHY1 + CCI0",            "CSI1",     "IMX477/IMX577 camera (boot-enable)"),
-    "fv01-csi2-csi3-rpi-cam":  ("CSI-22P",  "CSIPHY2/3 + CCI1",          "CSI23",    "RPi CSI2/CSI3 cameras (boot-enable)"),
+    # Display / Camera Connectors (Port 2 = CSIPHY0 + CCI0_I2C0; Port 3 = CSIPHY2 + CCI1_I2C0; CSIPHY3 = HDMI-IN)
+    "fv01-dsi-rpi-7inch":       ("DSI-22P",  "MIPI DSI0 + I2C13",           "DSI0",       "RPi 7-inch DSI display (boot-enable only)"),
+    "fv01-csi0-port2-imx219":   ("CSI-P2",   "CSIPHY0 + CCI0_I2C0 (G20)",   "CSI0_PORT2", "Port 2 22P RPi Cam v2 IMX219 (boot-enable)"),
+    "fv01-csi0-port2-ov5647":   ("CSI-P2",   "CSIPHY0 + CCI0_I2C0 (G20)",   "CSI0_PORT2", "Port 2 22P RPi Cam v1 OV5647 (boot-enable)"),
+    "fv01-csi0-port2-imx577":   ("CSI-P2",   "CSIPHY0 + CCI0_I2C0 (G20)",   "CSI0_PORT2", "Port 2 22P 4-lane IMX577/412 (boot-enable)"),
+    "fv01-csi2-port3-imx219":   ("CSI-P3",   "CSIPHY2 + CCI1_I2C0 (G139)",  "CSI2_PORT3", "Port 3 22P RPi Cam v2 IMX219 (boot-enable)"),
+    "fv01-csi2-port3-ov5647":   ("CSI-P3",   "CSIPHY2 + CCI1_I2C0 (G139)",  "CSI2_PORT3", "Port 3 22P RPi Cam v1 OV5647 (boot-enable)"),
+    "fv01-csi2-port3-imx577":   ("CSI-P3",   "CSIPHY2 + CCI1_I2C0 (G139)",  "CSI2_PORT3", "Port 3 22P 4-lane IMX577/412 (boot-enable)"),
 }
 
 COMBO_GROUPS = {
@@ -113,15 +117,32 @@ def write_persist_list(items: list):
     PERSIST_CONF.write_text("\n".join(header + items) + "\n")
 
 
+def resolve_default_extlinux_label(lines: list) -> str:
+    default_label = None
+    first_label = None
+    for line in lines:
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            kw, val = parts[0].lower(), parts[1].strip()
+            if kw == "default" and not default_label:
+                default_label = val
+            elif kw == "label" and not first_label:
+                first_label = val
+    return default_label or first_label or "kodiak-mainline-el2"
+
+
 def read_extlinux_overlays() -> list:
     if not EXTLINUX_CONF.exists():
         return []
+    lines = EXTLINUX_CONF.read_text().splitlines()
+    target_label = resolve_default_extlinux_label(lines)
     in_default = False
-    for line in EXTLINUX_CONF.read_text().splitlines():
+    for line in lines:
         s = line.strip()
-        if s.startswith("LABEL "):
-            in_default = (s == "LABEL fv01-el2")
-        elif in_default and s.upper().startswith("FDTOVERLAYS "):
+        parts = s.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "label":
+            in_default = (parts[1].strip() == target_label)
+        elif in_default and s.lower().startswith("fdtoverlays "):
             paths = s.split()[1:]
             return [pathlib.Path(x).stem for x in paths]
     return []
@@ -131,24 +152,25 @@ def update_extlinux_overlays(names: list):
     if not EXTLINUX_CONF.exists():
         sys.exit(f"error: {EXTLINUX_CONF} not found")
     lines = EXTLINUX_CONF.read_text().splitlines()
+    target_label = resolve_default_extlinux_label(lines)
     out = []
     in_default = False
     replaced = False
-    fdt_line = "    FDTOVERLAYS " + " ".join(f"/boot/overlays/{n}.dtbo" for n in names) if names else None
+    fdt_line = "    fdtoverlays " + " ".join(f"/boot/overlays/{n}.dtbo" for n in names) if names else None
 
     for line in lines:
         s = line.strip()
-        if s.startswith("LABEL "):
+        parts = s.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "label":
             if in_default and not replaced and fdt_line:
                 out.append(fdt_line)
                 replaced = True
-            in_default = (s == "LABEL fv01-el2")
+            in_default = (parts[1].strip() == target_label)
             out.append(line)
-        elif in_default and s.upper().startswith("FDTOVERLAYS "):
-            if fdt_line:
-                out.append(fdt_line)
-            replaced = True
-        elif in_default and s.upper().startswith("FDT "):
+        elif in_default and s.lower().startswith("fdtoverlays "):
+            # Drop prior fdtoverlays line(s) in default stanza; single canonical line is emitted once.
+            continue
+        elif in_default and s.lower().startswith("fdt "):
             out.append(line)
             if fdt_line and not replaced:
                 out.append(fdt_line)
