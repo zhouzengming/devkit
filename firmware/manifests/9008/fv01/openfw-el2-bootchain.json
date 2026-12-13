@@ -1,6 +1,38 @@
 {
   "board": "fv01",
-  "description": "FV01 (QCS6490) OpenFW EL2/KVM signed base bootchain (QCM6490_bootbinaries_00150 BOOT.MXF.1.0.c1-00569-KODIAKLA-1 + OpenFW TF-A v2.15 BL2/BL31 + OP-TEE v4.11 BL32)",
+  "description": "FV01 (QCS6490) closed-source Phase-1 OpenFW EL2/KVM silicon bootbinaries (QCM6490_bootbinaries_00150 BOOT.MXF.1.0.c1-00569-KODIAKLA-1 + Kodiak/SC7280 libqtisec.a link library; open-source TF-A BL2/BL31, OP-TEE BL32, and U-Boot BL33 are compiled from source on the board)",
+  "archive_name": "fv01-openfw-el2-bootchain.tar.gz",
+  "archive_bytes": 1339580,
+  "archive_sha256": "aab0ba556d4637ec6fdf0085ae5e6dc92596251e8a12933b1d2553421fb042ec",
+  "archive_release_url": "https://github.com/zhouzengming/devkit/releases/latest/download/fv01-openfw-el2-bootchain.tar.gz",
+  "open_source_boot_components": {
+    "trusted_firmware_a": {
+      "repo": "https://github.com/qualcomm-linux/trusted-firmware-a.git",
+      "ref": "qcom-next-2.15-20261117",
+      "commit": "87eef83095db7c2aabb4265e591209f8b3d17c3a",
+      "patch": "uefi/tfa-optee/tfa-kodiak-fv01-disable-eud.patch",
+      "built_outputs": [
+        "bl2.mbn",
+        "bl31.bin"
+      ]
+    },
+    "optee_os": {
+      "repo": "https://github.com/qualcomm-linux/optee_os.git",
+      "ref": "qcom-next-4.11-20261116",
+      "commit": "7fb170405a6958c03b77a887bfb3b14192624ca0",
+      "patch": "uefi/tfa-optee/optee-kodiak-lpass-fv01-usb_eud.patch",
+      "built_outputs": [
+        "tee-raw.bin"
+      ]
+    }
+  },
+  "qtiseclib": {
+    "filename": "libqtisec.a",
+    "bytes": 607578,
+    "sha256": "6860dda0701c8709530608cc0e5a61b76484ae16cb673ba9a23510cf4b3d57bf",
+    "upstream_url": "https://raw.githubusercontent.com/coreboot/qc_blobs/master/sc7280/qtiseclib/libqtisec.a",
+    "include_in_archive": true
+  },
   "pinned_9008_payloads": {
     "xbl.elf": {
       "bytes": 864576,
@@ -9,10 +41,6 @@
     "xbl_config_kvm.elf": {
       "bytes": 327904,
       "sha256": "34d6c539ab511efc18b147a8685d4f728234b01bafcd6acc4901f67f3e45fc9c"
-    },
-    "bl2.mbn": {
-      "bytes": 29416,
-      "sha256": "77cbbbc13d42d74d5d17c8c60f09c98a8bd0f9f0901ca7573f6eeb2cf774bddb"
     },
     "aop.mbn": {
       "bytes": 200784,
@@ -53,16 +81,6 @@
     "XblRamdump.elf": {
       "bytes": 196592,
       "sha256": "2e9c66e1bda6b11449d1aa88a4c7b05f2516775b4f55a3711e05bb4f6df21e69"
-    }
-  },
-  "fip_components": {
-    "bl31.bin": {
-      "bytes": 153264,
-      "sha256": "f7a03b97a04f5f7dddfe6800e0ce1329dfc1432815da030198399bbddb49228c"
-    },
-    "tee-raw.bin": {
-      "bytes": 548848,
-      "sha256": "4f6aca4b070856ab7b77bcdb231637f00c755bc7d830656f1a9e3cf8b6486d1f"
     }
   }
 }

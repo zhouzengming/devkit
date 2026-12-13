@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,8 @@ BOARD_PROFILES: dict[str, dict[str, Any]] = {
     "fv01": {
         "soc": "QCS6490",
         "programmer": "prog_firehose_ddr.elf",
-        "expected_lun4_blocks": 786432,  # 3 GiB (786,432 * 4096 B)
+        "expected_lun4_blocks": 786432,  # nominal 3 GiB (786,432 * 4096 B)
+        "min_lun4_blocks": 438367,  # max LUN 4 partition LBA 438,361 + 5-sector BackupGPT
         "pre_zero_xbl_on_provision": False,
         "provision_reacquire_timeout_s": 50.0,
         "cold_9008_hint": (
@@ -43,7 +45,8 @@ BOARD_PROFILES: dict[str, dict[str, Any]] = {
     "fv04": {
         "soc": "QCS8550",
         "programmer": "xbl_s_devprg_ns.melf",
-        "expected_lun4_blocks": 1048576,  # 4 GiB (1,048,576 * 4096 B)
+        "expected_lun4_blocks": 1048576,  # nominal 4 GiB (1,048,576 * 4096 B)
+        "min_lun4_blocks": 770855,  # max LUN 4 partition LBA 770,849 + 5-sector BackupGPT
         "pre_zero_xbl_on_provision": True,
         "provision_reacquire_timeout_s": 75.0,
         "cold_9008_hint": (
@@ -132,6 +135,31 @@ def find_qpst_tool(name: str, qpst_dir: Path | None = None) -> str:
         f"ERROR: Could not find {name}. Install Qualcomm QPST or pass --qpst-dir / set QPST_BIN.\n"
         f"Searched: {searched}"
     )
+
+
+def compute_min_lun4_blocks(pkg_dir: Path, fallback_min: int) -> int:
+    """Compute minimum 4K blocks required on LUN 4 from `gpt_main4.bin` / `rawprogram4.xml` plus 5-sector BackupGPT."""
+    req = fallback_min
+    gpt4 = pkg_dir / "gpt_main4.bin"
+    if gpt4.is_file():
+        raw = gpt4.read_bytes()
+        if len(raw) >= 6 * 4096 and raw[4096:4104] == b"EFI PART":
+            num_entries, entry_sz = struct.unpack_from("<II", raw, 4096 + 80)
+            if entry_sz == 128:
+                pe_buf = raw[2 * 4096 : 6 * 4096]
+                for slot in range(min(num_entries, len(pe_buf) // 128)):
+                    ent = pe_buf[slot * 128 : (slot + 1) * 128]
+                    if ent[:16] != b"\x00" * 16:
+                        _flba, llba = struct.unpack_from("<QQ", ent, 32)
+                        req = max(req, int(llba) + 6)
+    raw4 = pkg_dir / "rawprogram4.xml"
+    if raw4.is_file():
+        for el in ET.parse(raw4).getroot().findall("program"):
+            st = el.attrib.get("start_sector", "").strip()
+            if st.isdigit():
+                end_excl = int(st) + int(el.attrib.get("num_partition_sectors", "0"))
+                req = max(req, end_excl + 5)
+    return req
 
 
 def validate_package_files(pkg_dir: Path, prog_name: str, xml_names: tuple[str, ...], need_provision: bool) -> dict[str, Any]:
@@ -228,7 +256,7 @@ def query_9008_port(fail_on_code31: bool = False) -> str | None:
 def resolve_single_target(tool: str, subcmd: list[str], explicit_serial: str, flag_name: str) -> list[str] | None:
     """Return `[tool]` or `[tool, '-s', serial]` if target is attached; abort if multiple devices are ambiguous."""
     try:
-        r = subprocess.run([tool, *subcmd], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([tool, *subcmd], capture_output=True, text=True, timeout=15)
     except Exception:
         return None
 
@@ -421,6 +449,7 @@ def main() -> int:
     profile = BOARD_PROFILES[board]
     prog_name = str(profile["programmer"])
     expected_lun4 = int(profile["expected_lun4_blocks"])
+    min_lun4 = compute_min_lun4_blocks(pkg_dir, int(profile["min_lun4_blocks"]))
     xml_tuple = () if args.provision_only else (SYSTEM_ONLY_XMLS if args.system_only else FULL_FLASH_XMLS)
     need_prov = bool(args.provision or args.provision_only)
 
@@ -440,6 +469,7 @@ def main() -> int:
                 "board": board,
                 "soc": profile["soc"],
                 "expected_lun4_blocks": expected_lun4,
+                "min_lun4_blocks": min_lun4,
                 "sahara_tool": sahara or "(skipped)",
                 "fh_loader_tool": fh or "(skipped)",
                 "dry_run": True,
@@ -612,12 +642,20 @@ def main() -> int:
         m_sec = re.search(r'total_blocks["=:\s]+(\d+)', (r_info.stdout or "") + "\n" + (r_info.stderr or "") + "\n" + trace_txt)
         if m_sec:
             lun4_blks = int(m_sec.group(1))
-            print(f"            Verified target UFS LUN 4 blocks: {lun4_blks}", flush=True)
-            if lun4_blks != expected_lun4:
+            if lun4_blks < min_lun4:
                 sys.exit(
-                    f"ERROR: Target UFS LUN 4 has {lun4_blks} blocks (expected {expected_lun4}).\n"
+                    f"ERROR: Target UFS LUN 4 has only {lun4_blks} blocks "
+                    f"(minimum {min_lun4} required; nominal is {expected_lun4}).\n"
                     f"Run with --provision first to apply standard {board.upper()} UFS 3.1 LUN geometry!"
                 )
+            if lun4_blks != expected_lun4:
+                print(
+                    f"            Verified target UFS LUN 4 blocks: {lun4_blks} "
+                    f"(>= {min_lun4} required; nominal {expected_lun4}, patch4.xml will adapt BackupGPT)",
+                    flush=True,
+                )
+            else:
+                print(f"            Verified target UFS LUN 4 blocks: {lun4_blks}", flush=True)
         time.sleep(0.5)
 
         xml_csv = ",".join(xml_tuple)

@@ -4,7 +4,7 @@
   "pil_squash_verified": true,
   "ath12k_board2_added_fv04_entries": 112,
   "staging_dir": "firmware/staging/fv04",
-  "extraction_mode": "backup",
+  "extraction_mode": "adb",
   "file_count": 96,
   "total_bytes": 60629394,
   "files": [

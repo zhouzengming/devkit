@@ -29,6 +29,7 @@ import re
 import shutil
 import struct
 import sys
+import tarfile
 from typing import Any, BinaryIO
 import uuid
 import xml.etree.ElementTree as ET
@@ -78,7 +79,6 @@ PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
         "xbl.elf": ("xbl_a.bin",),
         "xbl_config_kvm.elf": ("xbl_config_a.bin",),
         "aop.mbn": ("aop_a.bin",),
-        "bl2.mbn": ("tz_a.bin",),
         "NON-HLOS.bin": ("modem_a.bin",),
         "BTFM.bin": ("bluetooth_a.bin",),
         "dspso.bin": ("dsp_a.bin",),
@@ -96,7 +96,6 @@ PARTITION_BACKUP_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
         "tools.fv": ("toolsfv.bin",),
         "storsec.mbn": ("storsec.bin",),
         "rtice.mbn": ("rtice.bin",),
-        "fip.elf": ("uefi_a.bin",),
         "XblRamdump.elf": ("xbl_ramdump_a.bin",),
         "logfs_ufs_8mb.bin": ("logfs.bin",),
     },
@@ -148,12 +147,175 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_fv01_pinned_el2_payloads() -> dict[str, dict[str, Any]]:
+def load_fv01_openfw_el2_manifest() -> dict[str, Any]:
     manifest = REPO_ROOT / "firmware" / "manifests" / "9008" / "fv01" / "openfw-el2-bootchain.json"
     if not manifest.is_file():
         return {}
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    return dict(data.get("pinned_9008_payloads", {}))
+    return dict(json.loads(manifest.read_text(encoding="utf-8")))
+
+
+def load_fv01_pinned_el2_payloads() -> dict[str, dict[str, Any]]:
+    return dict(load_fv01_openfw_el2_manifest().get("pinned_9008_payloads", {}))
+
+
+def ensure_fv01_openfw_el2_bootchain(*, proxy: str = "") -> Path:
+    """Resolve and SHA-256 verify the 12 closed-source FV01 OpenFW EL2 base bootbinaries (plus optional qtiseclib fallback)."""
+    spec = load_fv01_openfw_el2_manifest()
+    all_files: dict[str, dict[str, Any]] = {}
+    all_files.update(spec.get("pinned_9008_payloads", {}))
+    qspec = spec.get("qtiseclib")
+    if isinstance(qspec, dict) and qspec.get("filename") and qspec.get("include_in_archive", True):
+        all_files[str(qspec["filename"])] = {"bytes": int(qspec["bytes"]), "sha256": str(qspec["sha256"])}
+    if not all_files:
+        raise FileNotFoundError("Missing firmware/manifests/9008/fv01/openfw-el2-bootchain.json")
+
+    extract_dir = REPO_ROOT / "scratch" / "shared" / "fv01-openfw-el2-bootchain"
+    if extract_dir.is_dir():
+        all_ok = True
+        for fname, fspec in all_files.items():
+            fp = extract_dir / fname
+            if not fp.is_file() or fp.stat().st_size != int(fspec["bytes"]) or sha256_file(fp) != str(fspec["sha256"]).lower():
+                all_ok = False
+                break
+        if all_ok:
+            return extract_dir
+
+    archive_name = str(spec.get("archive_name") or "fv01-openfw-el2-bootchain.tar.gz")
+    archive_sha = str(spec.get("archive_sha256") or "").lower()
+    archive_url = str(
+        spec.get("archive_release_url")
+        or f"https://github.com/zhouzengming/devkit/releases/latest/download/{archive_name}"
+    ).strip()
+
+    tar_path: Path | None = None
+    for cand in (
+        REPO_ROOT / "release" / "shared" / archive_name,
+        REPO_ROOT / "resources" / "shared" / archive_name,
+        REPO_ROOT / "scratch" / "shared" / archive_name,
+    ):
+        if cand.is_file() and (not archive_sha or sha256_file(cand) == archive_sha):
+            tar_path = cand
+            break
+
+    if tar_path is None and archive_url:
+        tar_path = download_url_verified(
+            archive_url,
+            REPO_ROOT / "scratch" / "shared" / archive_name,
+            expected_sha256=archive_sha,
+            min_bytes=65536,
+            allow_404=True,
+            timeout_s=180,
+            proxy=proxy,
+        )
+
+    if tar_path is None or not tar_path.is_file():
+        raise FileNotFoundError(
+            f"Missing FV01 OpenFW EL2 bootchain archive {archive_name!r}: not found in release/shared/ "
+            f"and could not download from {archive_url}."
+        )
+
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path, mode="r:gz") as tf:
+        for member in tf.getmembers():
+            mname = PurePosixPath(member.name).name
+            if member.isfile() and mname in all_files:
+                src_f = tf.extractfile(member)
+                if src_f is not None:
+                    (extract_dir / mname).write_bytes(src_f.read())
+
+    for fname, fspec in sorted(all_files.items()):
+        fp = extract_dir / fname
+        if not fp.is_file():
+            raise FileNotFoundError(f"FV01 OpenFW EL2 archive {tar_path.name} missing {fname}")
+        actual_sha = sha256_file(fp)
+        exp_sha = str(fspec["sha256"]).lower()
+        if fp.stat().st_size != int(fspec["bytes"]) or actual_sha != exp_sha:
+            raise ValueError(
+                f"FV01 OpenFW EL2 archive integrity mismatch on {fname}: "
+                f"got {fp.stat().st_size}B/{actual_sha[:16]}..., expected {fspec['bytes']}B/{exp_sha[:16]}..."
+            )
+    return extract_dir
+
+
+def ensure_fv01_qtiseclib(*, proxy: str = "") -> Path:
+    """Resolve and SHA-256 verify Qualcomm's public Kodiak/SC7280 `libqtisec.a` link library for TF-A BL31."""
+    spec = load_fv01_openfw_el2_manifest()
+    qspec = spec.get("qtiseclib") or {}
+    fname = str(qspec.get("filename") or "libqtisec.a")
+    exp_bytes = int(qspec.get("bytes") or 607578)
+    exp_sha = str(qspec.get("sha256") or "6860dda0701c8709530608cc0e5a61b76484ae16cb673ba9a23510cf4b3d57bf").lower()
+    up_url = str(
+        qspec.get("upstream_url")
+        or "https://raw.githubusercontent.com/coreboot/qc_blobs/master/sc7280/qtiseclib/libqtisec.a"
+    ).strip()
+
+    dst = REPO_ROOT / "scratch" / "shared" / fname
+    for cand in (
+        dst,
+        REPO_ROOT / "release" / "shared" / fname,
+        REPO_ROOT / "resources" / "shared" / fname,
+        REPO_ROOT / "scratch" / "shared" / "fv01-openfw-el2-bootchain" / fname,
+    ):
+        if cand.is_file() and cand.stat().st_size == exp_bytes and sha256_file(cand) == exp_sha:
+            if cand != dst:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cand, dst)
+            return dst
+
+    if up_url:
+        dl = download_url_verified(
+            up_url,
+            dst,
+            expected_sha256=exp_sha,
+            min_bytes=exp_bytes,
+            allow_404=True,
+            timeout_s=120,
+            proxy=proxy,
+        )
+        if dl is not None and dl.is_file():
+            return dl
+
+    el2_dir = ensure_fv01_openfw_el2_bootchain(proxy=proxy)
+    fallback = el2_dir / fname
+    if fallback.is_file() and fallback.stat().st_size == exp_bytes and sha256_file(fallback) == exp_sha:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fallback, dst)
+        return dst
+
+    raise FileNotFoundError(
+        f"Missing Kodiak/SC7280 QTISECLIB {fname!r} (sha256={exp_sha[:16]}...): could not download from {up_url}."
+    )
+
+
+def inspect_fv01_bl2_mbn(bl2_mbn_path: Path) -> dict[str, Any]:
+    """Validate that FV01 `bl2.mbn` is a 64-bit MBNv6 ELF64 wrapping ARM TF-A BL2 at 0x1c00e000."""
+    raw = bl2_mbn_path.read_bytes()
+    if len(raw) < 0x3000 or raw[:4] != b"\x7fELF" or raw[4] != 2 or raw[5] != 1:
+        raise ValueError(f"{bl2_mbn_path.name} is not a valid 64-bit little-endian MBN ELF")
+    e_machine = struct.unpack_from("<H", raw, 18)[0]
+    e_entry, e_phoff = struct.unpack_from("<QQ", raw, 24)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", raw, 54)
+    if e_machine != 183 or e_entry != 0x1C00E000 or e_phnum < 4:
+        raise ValueError(
+            f"{bl2_mbn_path.name} unexpected ELF64 header (machine={e_machine}, entry={e_entry:#x}, phnum={e_phnum}); "
+            "expected TF-A BL2 @ 0x1c00e000"
+        )
+    hash_ver = 0
+    bl2_code = b""
+    for idx in range(e_phnum):
+        p_type, p_flags, p_off, _p_va, p_pa, p_fsz, _p_msz, _p_align = struct.unpack_from(
+            "<IIQQQQQQ", raw, e_phoff + idx * e_phentsize
+        )
+        if p_type == 0 and (p_flags & 0x07000000) == 0x02000000 and p_fsz >= 48:
+            hash_ver = struct.unpack_from("<I", raw, p_off + 4)[0]
+        elif p_type == 1 and p_pa == 0x1C00E000 and p_fsz > 0:
+            bl2_code = raw[p_off : p_off + p_fsz]
+    if hash_ver != 6:
+        raise ValueError(f"{bl2_mbn_path.name} expected MBNv6 hash segment (version=6), got version={hash_ver}")
+    if b"BL2:" not in bl2_code:
+        raise ValueError(f"{bl2_mbn_path.name} PT_LOAD @ 0x1c00e000 lacks ARM TF-A BL2 signature (OEM TZ binary detected!)")
+    return {"entry": hex(e_entry), "mbn_version": hash_ver, "bl2_mbn_bytes": len(raw)}
 
 
 def inspect_fv01_fip_elf(fip_elf_path: Path) -> dict[str, Any]:
@@ -847,9 +1009,11 @@ def verify_package(pkg_dir: Path, board: str) -> dict[str, Any]:
                     f"FV01 OpenFW EL2 bootchain mismatch on {fname}: got {p.stat().st_size}B/{actual_sha[:16]}..., "
                     f"expected {spec['bytes']}B/{expected_sha[:16]}... (OEM EL1/non-KVM boot binary detected!)"
                 )
+        bl2_info = inspect_fv01_bl2_mbn(pkg_dir / "bl2.mbn")
         fip_info = inspect_fv01_fip_elf(pkg_dir / "fip.elf")
         result["fv01_el2_bootchain_audit"] = (
-            f"PASS ({len(pinned_el2)} pinned QCM6490_00150/BL2 binaries + MBNv6 FIP BL31/BL32/BL33 {fip_info['fip_elf_bytes']}B)"
+            f"PASS ({len(pinned_el2)} pinned QCM6490_00150 binaries + MBNv6 TF-A BL2 {bl2_info['bl2_mbn_bytes']}B "
+            f"+ MBNv6 FIP BL31/BL32/BL33 {fip_info['fip_elf_bytes']}B)"
         )
     if board == "fv04" and (pkg_dir / "devcfg.mbn").is_file():
         qup = inspect_fv04_devcfg_qupac(pkg_dir / "devcfg.mbn")
@@ -1052,6 +1216,13 @@ def stage_payload_binary(
     if filename == "logfs_ufs_8mb.bin":
         dst.write_bytes(_synthesize_empty_logfs_fat12())
         return
+
+    if board == "fv01" and expected_el2_sha:
+        el2_dir = ensure_fv01_openfw_el2_bootchain(proxy=proxy)
+        el2_cand = el2_dir / filename
+        if el2_cand.is_file() and _matches_expected_el2_file(el2_cand):
+            shutil.copy2(el2_cand, dst)
+            return
 
     if filename == programmer_name:
         if programmer_release_url:

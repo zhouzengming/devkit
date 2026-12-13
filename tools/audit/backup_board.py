@@ -52,7 +52,6 @@ DEFAULT_SKIP_PARTS = {
     "vm-bootsys_a",
     "vm-bootsys_b",
     "rawdump",
-    "rtice",
     "splash",
 }
 
