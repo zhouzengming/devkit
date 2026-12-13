@@ -47,9 +47,46 @@ def fix_world_writable(base: Path) -> None:
                     os.chmod(fp, stat.S_IMODE(st) & ~stat.S_IWOTH & ~stat.S_IWGRP)
 
 
+def ensure_fstab_root_growfs(fstab_path: Path) -> bool:
+    """Ensure the `/` ext4 entry in `/etc/fstab` carries `x-systemd.growfs` for first-boot online expansion."""
+    if not fstab_path.is_file() or fstab_path.is_symlink():
+        return False
+    orig_lines = fstab_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    new_lines: list[str] = []
+    changed = False
+    for line in orig_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            new_lines.append(line)
+            continue
+        code_part, sep, comment_part = line.partition("#")
+        fields = code_part.split()
+        if len(fields) >= 4 and fields[1] == "/" and fields[2] == "ext4":
+            opts = [o for o in fields[3].split(",") if o]
+            if "x-systemd.growfs" not in opts:
+                opts.append("x-systemd.growfs")
+                fields[3] = ",".join(opts)
+                rebuilt = "  ".join(fields)
+                if sep:
+                    rebuilt = f"{rebuilt}  #{comment_part}"
+                new_lines.append(rebuilt)
+                changed = True
+                continue
+        new_lines.append(line)
+    if changed:
+        fstab_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8", newline="\n")
+    return changed
+
+
 def detect_board(root: Path) -> str:
     hostname = (root / "etc" / "hostname").read_text(encoding="utf-8", errors="ignore").lower() if (root / "etc" / "hostname").is_file() else ""
-    if "fv01" in hostname or (root / "var" / "lib" / "fv01-fan").exists():
+    if (
+        "fv01" in hostname
+        or "kodiak" in hostname
+        or (root / "var" / "lib" / "fv01-fan").exists()
+        or (root / "boot" / "qcs6490-fv01.dtb").is_file()
+        or (root / "boot" / "qcs6490-fv01-el2.dtb").is_file()
+    ):
         return "fv01"
     return "fv04"
 
@@ -152,6 +189,10 @@ def main() -> int:
 
     for bin_cache in (root / "var" / "cache" / "apt").glob("*.bin"):
         bin_cache.unlink(missing_ok=True)
+    (root / "etc" / "apt" / "apt.conf.d" / "99devkit-keep-cache").unlink(missing_ok=True)
+    (root / "etc" / "dpkg" / "dpkg.cfg.d" / "99devkit-unsafe-io").unlink(missing_ok=True)
+    (root / "usr" / "lib" / "aarch64-linux-gnu" / "libdk_nofsync.so").unlink(missing_ok=True)
+    (root / "usr" / "lib" / "libdk_nofsync.so").unlink(missing_ok=True)
     for log_f in (root / "var" / "log").glob("*.log*"):
         if log_f.is_file() and not log_f.is_symlink():
             log_f.write_bytes(b"")
@@ -187,7 +228,10 @@ def main() -> int:
     fan_dir.mkdir(parents=True, exist_ok=True)
     (fan_dir / "state").write_text("auto\n", encoding="utf-8")
 
-    # 6. Normalize system & module permissions (eliminate world-writable files/dirs)
+    # 6. Ensure `/` ext4 mount in /etc/fstab carries x-systemd.growfs for compact 9008 image auto-expansion
+    ensure_fstab_root_growfs(root / "etc" / "fstab")
+
+    # 7. Normalize system & module permissions (eliminate world-writable files/dirs)
     for sys_sub in ("boot", "etc", "usr/local", "opt", "lib/modules", "root"):
         fix_world_writable(root / sys_sub)
     mod_root = root / "lib" / "modules"

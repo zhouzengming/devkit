@@ -174,6 +174,11 @@ def main() -> int:
     ap.add_argument("--release-dir", type=Path, help="Override target release/<board> directory")
     ap.add_argument("--kernel", type=Path, nargs="*", default=[], help="Kernel Image, .dtb, or boot*.img files to stage")
     ap.add_argument("--overlay", type=Path, nargs="*", default=[], help="DTBO overlay files to stage under kernel/overlays/")
+    ap.add_argument(
+        "--prune-stale-overlays",
+        action="store_true",
+        help="Remove .dtbo files in kernel/overlays/ that are not present in the staged --overlay set",
+    )
     ap.add_argument("--bootloader", type=Path, nargs="*", default=[], help="Bootloader binaries (.mbn, .elf, u-boot*.img) to stage")
     ap.add_argument("--package", type=Path, nargs="*", default=[], help="Board .deb packages to stage under packages/")
     ap.add_argument(
@@ -216,13 +221,30 @@ def main() -> int:
         staged_ops.append((p, f"packages/{p.name}"))
 
     staged_new_dtb = False
+    staged_image_names: set[str] = set()
+    staged_overlay_names: set[str] = set()
     canon_dtb_name = Path(str(boot_cfg.get("canonical_dtb", f"qcom/qcs6490-{args.board}.dtb"))).name
     for src, rel in staged_ops:
         if not src.is_file():
             raise FileNotFoundError(f"Input artifact not found: {src}")
         copy_verified(src, board_dir / rel)
-        if Path(rel).name == canon_dtb_name:
+        rel_name = Path(rel).name
+        if rel.startswith("kernel/") and rel_name.startswith("Image-"):
+            staged_image_names.add(rel_name)
+        if rel.startswith("kernel/overlays/") and rel_name.endswith(".dtbo"):
+            staged_overlay_names.add(rel_name)
+        if rel_name == canon_dtb_name:
             staged_new_dtb = True
+
+    if staged_image_names and (board_dir / "kernel").is_dir():
+        for old_img in sorted((board_dir / "kernel").glob("Image-*")):
+            if old_img.is_file() and old_img.name not in staged_image_names:
+                old_img.unlink()
+
+    if args.prune_stale_overlays and staged_overlay_names and (board_dir / "kernel" / "overlays").is_dir():
+        for old_dtbo in sorted((board_dir / "kernel" / "overlays").glob("*.dtbo")):
+            if old_dtbo.is_file() and old_dtbo.name not in staged_overlay_names:
+                old_dtbo.unlink()
 
     canon_dtb_in_rel = board_dir / "kernel" / canon_dtb_name
     if staged_new_dtb and canon_dtb_in_rel.is_file() and not args.skip_dtb_validation:

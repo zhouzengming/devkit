@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -39,6 +41,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from typing import Any
 import urllib.error
@@ -65,6 +68,15 @@ UBUNTU_BASE_MIRROR_URLS = (
 FASTRPC_PUBLIC_REPO = "https://github.com/qualcomm/fastrpc.git"
 FASTRPC_PUBLIC_COMMIT = "a56e9d4"
 QCOM_VA_DRIVER_REPO = "https://github.com/radxa-pkg/qcom-va-driver.git"
+TFA_QCOM_REPO = "https://github.com/qualcomm-linux/trusted-firmware-a.git"
+TFA_QCOM_REF = "qcom-next-2.15-20261117"
+TFA_QCOM_COMMIT = "87eef83095db7c2aabb4265e591209f8b3d17c3a"
+OPTEE_QCOM_REPO = "https://github.com/qualcomm-linux/optee_os.git"
+OPTEE_QCOM_REF = "qcom-next-4.11-20261116"
+OPTEE_QCOM_COMMIT = "7fb170405a6958c03b77a887bfb3b14192624ca0"
+QTISECLIB_SC7280_URL = "https://raw.githubusercontent.com/coreboot/qc_blobs/master/sc7280/qtiseclib/libqtisec.a"
+QTISECLIB_SC7280_BYTES = 607578
+QTISECLIB_SC7280_SHA256 = "6860dda0701c8709530608cc0e5a61b76484ae16cb673ba9a23510cf4b3d57bf"
 BUILDROOT_ARCHIVE_NAME = "devkit-buildroot-ubuntu26.04-arm64.tar.gz"
 DEFAULT_BUILDROOT_EXPORT_PATH = REPO_ROOT / "release" / "shared" / BUILDROOT_ARCHIVE_NAME
 DEFAULT_BUILDROOT_RELEASE_URL = (
@@ -306,6 +318,529 @@ def verify_proxy_reachable(proxy_url: str, *, timeout: float = 3.0) -> None:
         ) from exc
 
 
+@dataclass(frozen=True)
+class EndpointProbeSpec:
+    host: str
+    url: str
+    range_bytes: int = 0
+    required: bool = False
+    aliases: tuple[str, ...] = ()
+    user_agent: str = "DevKit/1.0"
+
+
+@dataclass
+class EndpointProbeResult:
+    ok: bool
+    http_code: int = 0
+    ttfb_ms: int = 0
+    total_ms: int = 0
+    bytes_dl: int = 0
+    kib_s: float = 0.0
+    error: str = ""
+
+    def summary_str(self, *, has_range: bool) -> str:
+        if not self.ok:
+            return f"FAIL ({self.error or 'unreachable'})"
+        if has_range or self.kib_s >= 64.0:
+            return f"OK ({self.total_ms}ms, {self.kib_s:.0f} KiB/s)"
+        return f"OK ({self.total_ms}ms)"
+
+
+def probe_endpoint_once(
+    url: str,
+    *,
+    via_proxy: str,
+    range_bytes: int = 0,
+    user_agent: str = "DevKit/1.0",
+    connect_timeout: float = 2.0,
+    max_time: float = 3.8,
+    extra_headers: tuple[str, ...] = (),
+) -> EndpointProbeResult:
+    """Measure single-endpoint reachability, latency, and throughput sequentially without ambient proxy interference."""
+    curl_bin = shutil.which("curl")
+    if curl_bin:
+        px_args = ["--noproxy", "*"] if (not via_proxy or via_proxy == "direct") else ["-x", via_proxy]
+        cmd = [
+            curl_bin,
+            "-fsSL",
+            *px_args,
+            "-A",
+            user_agent,
+            "--connect-timeout",
+            f"{connect_timeout:.1f}",
+            "--max-time",
+            f"{max_time:.1f}",
+        ]
+        if range_bytes > 0:
+            cmd.extend(["-r", f"0-{range_bytes - 1}"])
+        for hdr in extra_headers:
+            cmd.extend(["-H", hdr])
+        cmd.extend([
+            "-o",
+            os.devnull,
+            "-w",
+            "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %{speed_download}",
+            url,
+        ])
+        proc = run_cmd(cmd, timeout=max_time + 3.0, check=False)
+        parts = proc.stdout.decode("utf-8", errors="ignore").strip().split()
+        http_code = int(parts[0]) if (parts and parts[0].isdigit()) else 0
+        ttfb_ms = int(float(parts[1]) * 1000.0) if len(parts) >= 2 else 0
+        total_ms = int(float(parts[2]) * 1000.0) if len(parts) >= 3 else 0
+        bytes_dl = int(float(parts[3])) if len(parts) >= 4 else 0
+        spd_bps = float(parts[4]) if len(parts) >= 5 else 0.0
+        if proc.returncode == 0 and 200 <= http_code < 400 and bytes_dl > 0:
+            return EndpointProbeResult(
+                ok=True,
+                http_code=http_code,
+                ttfb_ms=ttfb_ms,
+                total_ms=max(1, total_ms),
+                bytes_dl=bytes_dl,
+                kib_s=round(spd_bps / 1024.0, 1),
+            )
+        rc_map = {6: "dns_fail", 7: "conn_refused", 22: f"http_{http_code or 'err'}", 28: "timeout", 35: "tls_err", 56: "conn_reset"}
+        reason = rc_map.get(proc.returncode, f"curl_{proc.returncode}")
+        return EndpointProbeResult(ok=False, http_code=http_code, total_ms=total_ms, error=reason)
+
+    # Pure-stdlib fallback when curl is unavailable (supports direct and HTTP(S) proxies)
+    if via_proxy and via_proxy != "direct" and via_proxy.startswith("socks"):
+        return EndpointProbeResult(ok=False, error="no_curl_for_socks")
+    headers = {"User-Agent": user_agent}
+    if range_bytes > 0:
+        headers["Range"] = f"bytes=0-{range_bytes - 1}"
+    for hdr in extra_headers:
+        if ":" in hdr:
+            hk, hv = hdr.split(":", 1)
+            headers[hk.strip()] = hv.strip()
+    req = urllib.request.Request(url, headers=headers)
+    t0 = time.monotonic()
+    try:
+        px_arg = "direct" if (not via_proxy or via_proxy == "direct") else via_proxy
+        with open_url_with_proxy(req, proxy=px_arg, timeout=max_time) as resp:
+            t_ttfb = time.monotonic() - t0
+            body = resp.read(range_bytes if range_bytes > 0 else 262144)
+            dt = max(0.001, time.monotonic() - t0)
+            code = int(getattr(resp, "status", 200))
+            return EndpointProbeResult(
+                ok=(200 <= code < 400 and len(body) > 0),
+                http_code=code,
+                ttfb_ms=int(t_ttfb * 1000.0),
+                total_ms=max(1, int(dt * 1000.0)),
+                bytes_dl=len(body),
+                kib_s=round((len(body) / 1024.0) / dt, 1),
+            )
+    except urllib.error.HTTPError as exc:
+        return EndpointProbeResult(ok=False, http_code=exc.code, error=f"http_{exc.code}")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        msg = str(getattr(exc, "reason", exc)).lower()
+        reason = "timeout" if "timed out" in msg else "conn_err"
+        return EndpointProbeResult(ok=False, error=reason)
+
+
+DOMESTIC_DIRECT_SUFFIXES = (
+    ".cn",
+    "aliyun.com",
+    "aliyuncs.com",
+    "tsinghua.edu.cn",
+    "ustc.edu.cn",
+    "bfsu.edu.cn",
+    "tencent.com",
+    "huaweicloud.com",
+)
+
+
+def is_domestic_mirror_host(host: str) -> bool:
+    low = host.lower().strip().rstrip(".")
+    return any(low == s.lstrip(".") or low.endswith(s) for s in DOMESTIC_DIRECT_SUFFIXES)
+
+
+def _select_endpoint_route(
+    *,
+    host: str = "",
+    direct_res: EndpointProbeResult | None,
+    proxy_res: EndpointProbeResult | None,
+    configured_proxy: str,
+    proxy_mode: str,
+    has_range: bool,
+) -> str:
+    has_proxy = bool(configured_proxy and configured_proxy != "direct")
+    if proxy_mode == "off" or not has_proxy:
+        return "direct" if (direct_res and direct_res.ok) else "unreachable"
+    if proxy_mode == "force":
+        return configured_proxy if (proxy_res and proxy_res.ok) else "unreachable"
+
+    d_ok = bool(direct_res and direct_res.ok)
+    p_ok = bool(proxy_res and proxy_res.ok)
+    if d_ok and not p_ok:
+        return "direct"
+    if p_ok and not d_ok:
+        return configured_proxy
+    if not d_ok and not p_ok:
+        return "unreachable"
+
+    assert direct_res is not None and proxy_res is not None
+    if is_domestic_mirror_host(host):
+        # Never waste proxy quota/hops on domestic mirrors when direct is healthy
+        if has_range and direct_res.kib_s >= 384.0:
+            return "direct"
+        if not has_range and direct_res.total_ms <= 2000:
+            return "direct"
+    if has_range:
+        # Prefer direct when its uncontended throughput is >= 512 KiB/s and at least 85% of proxy speed
+        if direct_res.kib_s >= max(512.0, proxy_res.kib_s * 0.85):
+            return "direct"
+        return configured_proxy
+    if direct_res.total_ms <= int(proxy_res.total_ms * 1.15) + 80:
+        return "direct"
+    return configured_proxy
+
+
+class EndpointProxyRouter:
+    """Per-endpoint direct-vs-proxy routing table populated via sequential startup probing."""
+
+    ENV_KEY = "DEVKIT_ENDPOINT_ROUTES"
+
+    def __init__(
+        self,
+        *,
+        configured_proxy: str = "",
+        proxy_mode: str = "auto",
+        proxy_reachable: bool = False,
+        proxy_source: str = "none",
+    ) -> None:
+        self.configured_proxy = configured_proxy if configured_proxy != "direct" else ""
+        self.proxy_mode = proxy_mode
+        self.proxy_reachable = proxy_reachable
+        self.proxy_source = proxy_source
+        self.routes: dict[str, str] = {}
+        self.records: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    @property
+    def has_working_proxy(self) -> bool:
+        return bool(self.configured_proxy and self.proxy_reachable and self.proxy_mode != "off")
+
+    def lookup_host(self, host: str) -> str | None:
+        low = host.lower().strip().rstrip(".")
+        if not low:
+            return None
+        with self._lock:
+            if low in self.routes:
+                return self.routes[low]
+            for dom, route in self.routes.items():
+                if low.endswith("." + dom):
+                    return route
+        return None
+
+    def set_host_route(self, host: str, route: str, aliases: tuple[str, ...] = ()) -> None:
+        with self._lock:
+            for h in (host, *aliases):
+                cl = h.lower().strip().rstrip(".")
+                if cl:
+                    self.routes[cl] = route
+            os.environ[self.ENV_KEY] = self._serialize_unlocked()
+
+    def proxy_for_host(self, host: str, fallback: str = "") -> str:
+        if self.proxy_mode == "off":
+            return "direct"
+        if self.proxy_mode == "force" and self.has_working_proxy:
+            return self.configured_proxy
+        hit = self.lookup_host(host)
+        if hit and hit != "unreachable":
+            return hit
+        if fallback:
+            norm_fb = normalize_proxy_url(fallback)
+            if norm_fb == "direct" or not self.configured_proxy:
+                return norm_fb
+            if self.has_working_proxy:
+                return norm_fb
+            return "direct"
+        if self.has_working_proxy:
+            return self.configured_proxy
+        return "direct"
+
+    def proxy_for_url(self, url: str, fallback: str = "") -> str:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        return self.proxy_for_host(host, fallback=fallback)
+
+    def alternate_route_for(self, primary_route: str) -> str:
+        """Return an alternate route (`'direct'` <-> `configured_proxy`) when both paths are viable candidates."""
+        if self.proxy_mode in ("force", "off"):
+            return ""
+        if primary_route == "direct" and self.has_working_proxy:
+            return self.configured_proxy
+        if primary_route and primary_route != "direct":
+            return "direct"
+        return ""
+
+    def probe_and_cache_url(
+        self,
+        url: str,
+        *,
+        range_bytes: int = 1048576,
+        aliases: tuple[str, ...] = (),
+        user_agent: str = "DevKit/1.0",
+    ) -> str:
+        """Sequentially probe an unseen endpoint URL on first encounter and cache its route."""
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        if not host:
+            return "direct"
+        existing = self.lookup_host(host)
+        if existing and existing != "unreachable":
+            return existing
+        if self.proxy_mode == "off" or not self.has_working_proxy:
+            self.set_host_route(host, "direct", aliases=aliases)
+            return "direct"
+        if self.proxy_mode == "force":
+            self.set_host_route(host, self.configured_proxy, aliases=aliases)
+            return self.configured_proxy
+
+        # Serialize dynamic probes under lock so two threads never compete for bandwidth during speed measurement
+        with self._lock:
+            if host in self.routes and self.routes[host] != "unreachable":
+                return self.routes[host]
+            d_res = probe_endpoint_once(url, via_proxy="direct", range_bytes=range_bytes, user_agent=user_agent)
+            p_res = probe_endpoint_once(url, via_proxy=self.configured_proxy, range_bytes=range_bytes, user_agent=user_agent)
+            chosen = _select_endpoint_route(
+                host=host,
+                direct_res=d_res,
+                proxy_res=p_res,
+                configured_proxy=self.configured_proxy,
+                proxy_mode=self.proxy_mode,
+                has_range=(range_bytes >= 131072),
+            )
+            eff = "direct" if chosen in ("direct", "unreachable") else chosen
+            for h in (host, *aliases):
+                cl = h.lower().strip().rstrip(".")
+                if cl:
+                    self.routes[cl] = eff
+            lbl = "direct" if eff == "direct" else "proxy"
+            print(
+                f"[net] Endpoint probe {host:<34} "
+                f"direct: {d_res.summary_str(has_range=range_bytes >= 131072):<26} | "
+                f"proxy: {p_res.summary_str(has_range=range_bytes >= 131072):<26} -> {lbl}",
+                flush=True,
+            )
+            os.environ[self.ENV_KEY] = self._serialize_unlocked()
+            return eff
+
+    def _serialize_unlocked(self) -> str:
+        return json.dumps(
+            {
+                "configured_proxy": self.configured_proxy,
+                "proxy_mode": self.proxy_mode,
+                "proxy_reachable": self.proxy_reachable,
+                "proxy_source": self.proxy_source,
+                "routes": self.routes,
+            },
+            separators=(",", ":"),
+        )
+
+    def to_report_dict(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "configured_proxy": self.configured_proxy or None,
+                "proxy_source": self.proxy_source,
+                "proxy_mode": self.proxy_mode,
+                "proxy_port_reachable": self.proxy_reachable if self.configured_proxy else None,
+                "routes": {k: ("direct" if v == "direct" else f"proxy ({v})" if v != "unreachable" else v) for k, v in sorted(self.routes.items())},
+            }
+
+    @classmethod
+    def from_env(cls) -> EndpointProxyRouter | None:
+        raw = os.environ.get(cls.ENV_KEY, "").strip()
+        if not raw:
+            return None
+        try:
+            obj = json.loads(raw)
+            inst = cls(
+                configured_proxy=str(obj.get("configured_proxy", "")),
+                proxy_mode=str(obj.get("proxy_mode", "auto")),
+                proxy_reachable=bool(obj.get("proxy_reachable", False)),
+                proxy_source=str(obj.get("proxy_source", "inherited")),
+            )
+            routes = obj.get("routes", {})
+            if isinstance(routes, dict):
+                inst.routes = {str(k).lower(): str(v) for k, v in routes.items()}
+            return inst
+        except (ValueError, TypeError, KeyError):
+            return None
+
+
+_ACTIVE_PROXY_ROUTER: EndpointProxyRouter | None = EndpointProxyRouter.from_env()
+
+
+def get_active_proxy_router() -> EndpointProxyRouter | None:
+    return _ACTIVE_PROXY_ROUTER
+
+
+def resolve_effective_proxy_for_url(url: str, proxy: str = "") -> str:
+    norm_arg = normalize_proxy_url(proxy) if proxy else ""
+    if norm_arg == "direct":
+        return "direct"
+    router = _ACTIVE_PROXY_ROUTER
+    if router is not None:
+        return router.proxy_for_url(url, fallback=norm_arg)
+    return norm_arg
+
+
+def _discover_raw_proxy_input(explicit_proxy: str, proxy_mode: str) -> tuple[str, str]:
+    if proxy_mode == "off":
+        return "direct", "cli:--proxy-mode=off"
+    if explicit_proxy.strip():
+        return explicit_proxy.strip(), "cli:--proxy"
+    env_dk = os.environ.get("DEVKIT_PROXY", "").strip()
+    if env_dk:
+        return env_dk, "env:DEVKIT_PROXY"
+    for ek in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
+        ev = os.environ.get(ek, "").strip()
+        if ev:
+            return ev, f"env:{ek}"
+    return "", "none"
+
+
+def run_network_preflight(
+    *,
+    explicit_proxy: str,
+    proxy_mode: str = "auto",
+    specs: list[EndpointProbeSpec],
+) -> EndpointProxyRouter:
+    """Run sequential (non-concurrent) direct-vs-proxy reachability & speed checks at script startup."""
+    global _ACTIVE_PROXY_ROUTER
+
+    raw_px, px_src = _discover_raw_proxy_input(explicit_proxy, proxy_mode)
+    norm_px = normalize_proxy_url(raw_px) if raw_px else ""
+    if norm_px == "direct":
+        proxy_mode = "off"
+        cfg_px = ""
+    else:
+        cfg_px = norm_px
+
+    if proxy_mode == "force" and not cfg_px:
+        raise RuntimeError("--proxy-mode force requires --proxy <port-or-url> (or HTTPS_PROXY / ALL_PROXY).")
+
+    inherited = EndpointProxyRouter.from_env()
+    if (
+        inherited is not None
+        and inherited.configured_proxy == cfg_px
+        and inherited.proxy_mode == proxy_mode
+        and all(inherited.lookup_host(sp.host) not in (None, "unreachable") for sp in specs)
+    ):
+        _ACTIVE_PROXY_ROUTER = inherited
+        return inherited
+
+    px_ok = False
+    if cfg_px and proxy_mode != "off":
+        try:
+            verify_proxy_reachable(cfg_px, timeout=1.5)
+            px_ok = True
+        except RuntimeError as exc:
+            if proxy_mode == "force":
+                raise
+            print(f"[net] WARNING: {exc} Falling back to direct connection checks.", flush=True)
+            px_ok = False
+
+    router = EndpointProxyRouter(
+        configured_proxy=cfg_px,
+        proxy_mode=proxy_mode,
+        proxy_reachable=px_ok,
+        proxy_source=px_src,
+    )
+    if inherited is not None and inherited.configured_proxy == cfg_px and inherited.proxy_mode == proxy_mode:
+        router.routes.update(inherited.routes)
+
+    specs_to_probe = [sp for sp in specs if router.lookup_host(sp.host) in (None, "unreachable")]
+    if specs_to_probe:
+        px_desc = f"{cfg_px} ({px_src})" if (cfg_px and px_ok) else ("unreachable" if cfg_px else "none")
+        print(f"[net] Sequential endpoint preflight (proxy: {px_desc}, mode: {proxy_mode}):", flush=True)
+
+        gh_tok = ""
+        if any(sp.host == "api.github.com" for sp in specs_to_probe) and shutil.which("gh"):
+            r_t = run_cmd(["gh", "auth", "token"], timeout=5.0, check=False)
+            if r_t.returncode == 0:
+                gh_tok = r_t.stdout.decode("utf-8", errors="ignore").strip()
+
+        for sp in specs_to_probe:
+            has_rng = sp.range_bytes >= 131072
+            hdrs = (f"Authorization: Bearer {gh_tok}",) if (sp.host == "api.github.com" and gh_tok) else ()
+            d_res: EndpointProbeResult | None = None
+            p_res: EndpointProbeResult | None = None
+
+            if proxy_mode != "force":
+                d_res = probe_endpoint_once(
+                    sp.url,
+                    via_proxy="direct",
+                    range_bytes=sp.range_bytes,
+                    user_agent=sp.user_agent,
+                    extra_headers=hdrs,
+                )
+            skip_domestic_px = (
+                proxy_mode == "auto"
+                and is_domestic_mirror_host(sp.host)
+                and d_res is not None
+                and d_res.ok
+                and ((has_rng and d_res.kib_s >= 512.0) or (not has_rng and d_res.total_ms <= 1500))
+            )
+            if cfg_px and px_ok and proxy_mode != "off" and not skip_domestic_px:
+                p_res = probe_endpoint_once(
+                    sp.url,
+                    via_proxy=cfg_px,
+                    range_bytes=sp.range_bytes,
+                    user_agent=sp.user_agent,
+                    extra_headers=hdrs,
+                )
+
+            chosen = _select_endpoint_route(
+                host=sp.host,
+                direct_res=d_res,
+                proxy_res=p_res,
+                configured_proxy=cfg_px,
+                proxy_mode=proxy_mode,
+                has_range=has_rng,
+            )
+            router.set_host_route(sp.host, chosen, aliases=sp.aliases)
+            d_txt = d_res.summary_str(has_range=has_rng) if d_res is not None else "SKIP (force)"
+            lbl = "direct" if chosen == "direct" else ("UNREACHABLE" if chosen == "unreachable" else "proxy")
+            if p_res is not None:
+                p_txt = p_res.summary_str(has_range=has_rng)
+                print(f"      {sp.host:<28} direct: {d_txt:<26} | proxy: {p_txt:<26} -> {lbl}", flush=True)
+            elif skip_domestic_px and cfg_px and px_ok:
+                p_txt = "SKIP (domestic direct)"
+                print(f"      {sp.host:<28} direct: {d_txt:<26} | proxy: {p_txt:<26} -> {lbl}", flush=True)
+            else:
+                p_txt = None
+                print(f"      {sp.host:<28} direct: {d_txt:<26} -> {lbl}", flush=True)
+            router.records.append(
+                {
+                    "host": sp.host,
+                    "required": sp.required,
+                    "direct": d_txt,
+                    "proxy": p_txt,
+                    "selected": chosen,
+                }
+            )
+
+    failed_req = [sp.host for sp in specs if sp.required and router.lookup_host(sp.host) == "unreachable"]
+    if failed_req:
+        joined = ", ".join(failed_req)
+        if not cfg_px:
+            raise RuntimeError(
+                f"Required endpoint(s) unreachable via direct connection: {joined}. "
+                "Pass --proxy <port-or-url> (e.g. --proxy 10808 or --proxy 7890)."
+            )
+        if not px_ok:
+            raise RuntimeError(
+                f"Configured proxy {cfg_px} is not listening AND direct connection failed for required endpoint(s): {joined}."
+            )
+        raise RuntimeError(
+            f"Required endpoint(s) unreachable via both direct connection and proxy ({cfg_px}): {joined}."
+        )
+
+    os.environ[EndpointProxyRouter.ENV_KEY] = router._serialize_unlocked()
+    _ACTIVE_PROXY_ROUTER = router
+    return router
+
+
 def open_url_with_proxy(req: urllib.request.Request, *, proxy: str = "", timeout: float = 30.0):
     if proxy == "direct":
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -317,21 +852,37 @@ def open_url_with_proxy(req: urllib.request.Request, *, proxy: str = "", timeout
 
 
 def fetch_bytes_with_proxy(url: str, *, proxy: str = "", timeout: float = 45.0) -> bytes:
-    """Fetch raw bytes over HTTP(S), honoring explicit HTTP(S)/SOCKS5 proxy or `'direct'`."""
-    norm = normalize_proxy_url(proxy) if proxy else ""
-    if norm.startswith("socks"):
-        curl_bin = shutil.which("curl")
-        if not curl_bin:
-            raise RuntimeError(f"SOCKS proxy {norm!r} requested, but `curl` is not installed in PATH.")
-        proc = run_cmd(
-            [curl_bin, "-fsSL", "-x", norm, "--max-time", str(max(5, int(timeout))), url],
-            timeout=timeout + 10.0,
-            check=True,
-        )
-        return proc.stdout
-    req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
-    with open_url_with_proxy(req, proxy=norm, timeout=timeout) as resp:
-        return resp.read()
+    """Fetch raw bytes over HTTP(S), honoring per-endpoint routing, explicit HTTP(S)/SOCKS5 proxy, or `'direct'`."""
+    router = _ACTIVE_PROXY_ROUTER
+    url_host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if router is not None and proxy != "direct" and router.lookup_host(url_host) is None:
+        norm = router.probe_and_cache_url(url, range_bytes=262144)
+    else:
+        norm = resolve_effective_proxy_for_url(url, proxy)
+    alt = router.alternate_route_for(norm) if (router is not None and proxy != "direct") else ""
+    routes = [norm, *([alt] if alt and alt != norm else [])]
+    curl_bin = shutil.which("curl")
+    last_exc: Exception | None = None
+    for rt in routes:
+        try:
+            if rt.startswith("socks") or (rt == "direct" and curl_bin) or (rt and curl_bin):
+                if not curl_bin:
+                    raise RuntimeError(f"SOCKS proxy {rt!r} requested, but `curl` is not installed in PATH.")
+                px_args = ["--noproxy", "*"] if (not rt or rt == "direct") else ["-x", rt]
+                proc = run_cmd(
+                    [curl_bin, "-fsSL", *px_args, "--max-time", str(max(5, int(timeout))), url],
+                    timeout=timeout + 10.0,
+                    check=True,
+                )
+                return proc.stdout
+            req = urllib.request.Request(url, headers={"User-Agent": "DevKit/1.0"})
+            with open_url_with_proxy(req, proxy=rt, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
 
 
 def venv_python_path(venv_dir: Path) -> Path:
@@ -358,17 +909,18 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool, *, proxy: str 
         print(f"[venv] [resume] Virtual environment up to date ({req_file.name} unchanged).", flush=True)
     else:
         print(f"[venv] Syncing dependencies from {req_file.name} ...", flush=True)
+        eff_pip_proxy = resolve_effective_proxy_for_url("https://pypi.org/simple/pip/", proxy)
         # Standard venv `pip` lacks PySocks; strip `socks*` (or all proxy vars when proxy=='direct'/explicit)
         pip_env = dict(os.environ)
         for k in list(pip_env.keys()):
             if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-                if proxy or pip_env[k].strip().lower().startswith("socks"):
+                if eff_pip_proxy or pip_env[k].strip().lower().startswith("socks"):
                     pip_env.pop(k, None)
         pip_cmd = [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "-q"]
-        if proxy and proxy.startswith(("http://", "https://")):
-            pip_cmd.extend(["--proxy", proxy])
-        elif proxy and proxy.startswith("socks"):
-            parts_p = urllib.parse.urlsplit(proxy)
+        if eff_pip_proxy and eff_pip_proxy != "direct" and eff_pip_proxy.startswith(("http://", "https://")):
+            pip_cmd.extend(["--proxy", eff_pip_proxy])
+        elif eff_pip_proxy and eff_pip_proxy.startswith("socks"):
+            parts_p = urllib.parse.urlsplit(eff_pip_proxy)
             if parts_p.hostname and parts_p.port and _proxy_supports_http(parts_p.hostname, parts_p.port):
                 pip_cmd.extend(["--proxy", f"http://{parts_p.netloc}"])
         pip_cmd.extend(["-r", str(req_file)])
@@ -388,12 +940,30 @@ def ensure_venv(venv_dir: Path, req_file: Path, check_only: bool, *, proxy: str 
     }
 
 
+_HOST_NET_SEMAPHORE = threading.Semaphore(3)
+_GIT_WIN_OPENSSL_LOCK = threading.Lock()
+_GIT_WIN_OPENSSL_ARGS: list[str] | None = None
+
+
+def _git_ssl_backend_args() -> list[str]:
+    """Prefer Git for Windows OpenSSL backend over SChannel to avoid `missing close_notify` drops on long packs."""
+    global _GIT_WIN_OPENSSL_ARGS
+    if os.name != "nt":
+        return []
+    with _GIT_WIN_OPENSSL_LOCK:
+        if _GIT_WIN_OPENSSL_ARGS is None:
+            r = run_cmd(["git", "-c", "http.sslBackend=openssl", "version"], timeout=5.0, check=False)
+            _GIT_WIN_OPENSSL_ARGS = ["-c", "http.sslBackend=openssl"] if r.returncode == 0 else []
+        return list(_GIT_WIN_OPENSSL_ARGS)
+
+
 def _git_proxy_prefix(git_proxy: str) -> list[str]:
+    ssl_args = _git_ssl_backend_args()
     if not git_proxy:
-        return ["git"]
+        return ["git", *ssl_args]
     if git_proxy == "direct":
-        return ["git", "-c", "http.proxy=", "-c", "https.proxy="]
-    return ["git", "-c", f"http.proxy={git_proxy}", "-c", f"https.proxy={git_proxy}"]
+        return ["git", *ssl_args, "-c", "http.proxy=", "-c", "https.proxy="]
+    return ["git", *ssl_args, "-c", f"http.proxy={git_proxy}", "-c", f"https.proxy={git_proxy}"]
 
 
 def _subrepo_ready(dest: Path) -> bool:
@@ -418,7 +988,8 @@ def ensure_subrepo(
 ) -> dict[str, Any]:
     rel = dest.relative_to(REPO_ROOT).as_posix()
     git_dir = dest / ".git"
-    git_prefix = _git_proxy_prefix(git_proxy)
+    eff_git_proxy = resolve_effective_proxy_for_url(repo_url, git_proxy)
+    git_prefix = _git_proxy_prefix(eff_git_proxy)
 
     if check_only:
         exists = _subrepo_ready(dest)
@@ -477,12 +1048,23 @@ def ensure_subrepo(
         if not full_clone:
             fetch_cmd.extend(["--depth", "1"])
         fetch_cmd.extend(["origin", branch])
-        run_cmd(fetch_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
+        for attempt in range(1, 4):
+            try:
+                with _HOST_NET_SEMAPHORE:
+                    run_cmd(fetch_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
+                break
+            except RuntimeError as exc:
+                if attempt >= 3:
+                    raise
+                wait_s = 2.0 * attempt
+                print(f"[repo] [retry {attempt}/3] Transient fetch error on {label}, retrying in {wait_s:.0f}s ...\n{exc}", flush=True)
+                time.sleep(wait_s)
         run_cmd(["git", "-C", str(dest), "checkout", "-f", "-B", branch, "FETCH_HEAD"], timeout=180.0, check=True)
     else:
         if update_existing:
             print(f"[repo] Fetching latest updates for {rel} ...", flush=True)
-            run_cmd([*git_prefix, "-C", str(dest), "fetch", "--prune", "origin", branch], timeout=300.0, check=True)
+            with _HOST_NET_SEMAPHORE:
+                run_cmd([*git_prefix, "-C", str(dest), "fetch", "--prune", "origin", branch], timeout=300.0, check=True)
         else:
             print(f"[repo] [resume] Reusing existing {rel} checkout.", flush=True)
 
@@ -512,21 +1094,45 @@ def ensure_host_git_repo(
     label: str,
     dest: Path,
     repo_url: str,
+    branch: str = "",
     commit: str = "",
     git_proxy: str = "",
 ) -> Path:
-    """Clone or verify a lightweight userspace helper repository on the host PC (using host Git proxy/config)."""
-    git_prefix = _git_proxy_prefix(git_proxy)
+    """Clone or verify a lightweight helper repository on the host PC (using per-endpoint route or host Git proxy)."""
+    eff_git_proxy = resolve_effective_proxy_for_url(repo_url, git_proxy)
+    git_prefix = _git_proxy_prefix(eff_git_proxy)
 
     if not _subrepo_ready(dest):
-        print(f"[repo] Fetching userspace source {label} ({repo_url}) -> {dest.relative_to(REPO_ROOT).as_posix()} ...", flush=True)
+        ref_desc = f" @ {branch}" if branch else ""
+        rel_disp = dest.relative_to(REPO_ROOT).as_posix() if dest.is_relative_to(REPO_ROOT) else str(dest)
+        print(f"[repo] Fetching source {label} ({repo_url}{ref_desc}) -> {rel_disp} ...", flush=True)
         shutil.rmtree(dest, ignore_errors=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        clone_cmd = [*git_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "-q"]
-        if not commit:
+        clone_cmd = [*git_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
+        if os.name == "nt":
+            clone_cmd.extend(["-c", "core.symlinks=false"])
+        clone_cmd.extend(["clone", "-q"])
+        if branch:
+            clone_cmd.extend(["--depth", "1", "--branch", branch])
+        elif commit:
+            clone_cmd.extend(["--filter=blob:none", "--no-checkout"])
+        else:
             clone_cmd.extend(["--depth", "1"])
         clone_cmd.extend([repo_url, str(dest)])
-        run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=300.0, check=True)
+        for attempt in range(1, 4):
+            if attempt > 1:
+                shutil.rmtree(dest, ignore_errors=True)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with _HOST_NET_SEMAPHORE:
+                    run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=300.0, check=True)
+                break
+            except RuntimeError as exc:
+                if attempt >= 3:
+                    raise
+                wait_s = 2.0 * attempt
+                print(f"[repo] [retry {attempt}/3] Transient clone error on {label}, retrying in {wait_s:.0f}s ...\n{exc}", flush=True)
+                time.sleep(wait_s)
         run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
         run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
 
@@ -536,6 +1142,12 @@ def ensure_host_git_repo(
     if commit:
         cur = run_cmd(["git", "-C", str(dest), "rev-parse", "HEAD"], timeout=10.0, check=True).stdout.decode("utf-8", errors="ignore").strip()
         if not cur.startswith(commit):
+            if branch:
+                run_cmd(
+                    [*git_prefix, "-C", str(dest), "fetch", "-q", "--depth", "1", "origin", f"refs/tags/{branch}:refs/tags/{branch}"],
+                    timeout=180.0,
+                    check=False,
+                )
             run_cmd(["git", "-c", "core.autocrlf=false", "-C", str(dest), "checkout", "-f", "-q", commit], timeout=30.0, check=True)
 
     dirty = bool(run_cmd(["git", "-C", str(dest), "status", "--porcelain"], timeout=10.0, check=True).stdout.strip())
@@ -770,21 +1382,27 @@ def download_url_verified(
     proxy: str = "",
 ) -> Path | None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    norm_proxy = normalize_proxy_url(proxy) if proxy else ""
     expected_sha = expected_sha256.strip().lower()
+    if dst.is_file() and dst.stat().st_size >= min_bytes and expected_sha and sha256_file(dst) == expected_sha:
+        return dst
+
+    norm_proxy = resolve_effective_proxy_for_url(url, proxy)
+    api_proxy = resolve_effective_proxy_for_url("https://api.github.com/rate_limit", proxy)
     base_dir_url = url.rsplit("/", 1)[0]
     fname = url.rsplit("/", 1)[-1]
     gh_match = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/latest/download/([^/?#]+)$", url)
     gh_env = dict(os.environ)
-    if norm_proxy == "direct":
-        for k in list(gh_env.keys()):
-            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-                gh_env.pop(k, None)
-    elif norm_proxy:
-        gh_env["HTTPS_PROXY"] = norm_proxy
-        gh_env["HTTP_PROXY"] = norm_proxy
-        gh_env["ALL_PROXY"] = norm_proxy
+    if api_proxy == "direct" or not api_proxy:
+        if api_proxy == "direct":
+            for k in list(gh_env.keys()):
+                if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                    gh_env.pop(k, None)
+    else:
+        gh_env["HTTPS_PROXY"] = api_proxy
+        gh_env["HTTP_PROXY"] = api_proxy
+        gh_env["ALL_PROXY"] = api_proxy
 
+    used_gh_auth = False
     if not expected_sha:
         try:
             sum_txt = fetch_bytes_with_proxy(f"{base_dir_url}/SHA256SUMS.txt", proxy=norm_proxy, timeout=15.0).decode(
@@ -807,6 +1425,7 @@ def download_url_verified(
                     )
                     sfile = Path(tdir) / "SHA256SUMS.txt"
                     if r_sum.returncode == 0 and sfile.is_file():
+                        used_gh_auth = True
                         for raw in sfile.read_text(encoding="utf-8", errors="ignore").splitlines():
                             parts = raw.strip().split(None, 1)
                             if len(parts) == 2 and parts[1].lstrip("*") == fname:
@@ -833,46 +1452,151 @@ def download_url_verified(
 
     existing_bytes = tmp_dst.stat().st_size if tmp_dst.is_file() else 0
 
-    if norm_proxy and norm_proxy != "direct":
-        curl_bin = shutil.which("curl")
-        if curl_bin:
-            curl_proxy_args = ["-x", norm_proxy]
-            via_label = f"proxy {norm_proxy}"
-            if not gh_match and "github.com" not in url:
-                r_probe = subprocess.run(
-                    [curl_bin, "-fsSL", "-r", "0-262143", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "3", "-o", os.devnull, "-w", "%{speed_download}", url],
-                    capture_output=True,
-                    text=True,
-                    timeout=6,
-                    check=False,
+    if used_gh_auth and gh_match and shutil.which("gh"):
+        repo_slug = gh_match.group(1)
+        curl_bin_gh = shutil.which("curl")
+        cdn_url = ""
+        if curl_bin_gh:
+            try:
+                r_tok = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10, check=False)
+                r_rel = subprocess.run(["gh", "api", f"repos/{repo_slug}/releases/latest"], capture_output=True, text=True, env=gh_env, timeout=20, check=False)
+                tok = r_tok.stdout.strip() if r_tok.returncode == 0 else ""
+                if tok and r_rel.returncode == 0:
+                    rel_obj = json.loads(r_rel.stdout)
+                    api_asset_url = next((str(a.get("url", "")) for a in rel_obj.get("assets", []) if a.get("name") == fname), "")
+                    if api_asset_url:
+                        red_px = ["--noproxy", "*"] if api_proxy == "direct" else (["-x", api_proxy] if api_proxy else [])
+                        r_red = subprocess.run(
+                            [
+                                curl_bin_gh, "-fsS", *red_px,
+                                "-H", f"Authorization: Bearer {tok}",
+                                "-H", "Accept: application/octet-stream",
+                                "--connect-timeout", "8", "--max-time", "20",
+                                "-o", os.devnull, "-w", "%{redirect_url}",
+                                api_asset_url,
+                            ],
+                            capture_output=True, text=True, timeout=25, check=False,
+                        )
+                        if r_red.returncode == 0 and r_red.stdout.strip().startswith("https://"):
+                            cdn_url = r_red.stdout.strip()
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+                cdn_url = ""
+
+        if cdn_url and curl_bin_gh:
+            cdn_disp = cdn_url.split("?", 1)[0]
+            router = get_active_proxy_router()
+            if router is not None:
+                cdn_route = router.probe_and_cache_url(
+                    cdn_url,
+                    range_bytes=1048576,
+                    aliases=("release-assets.githubusercontent.com", "objects.githubusercontent.com"),
                 )
-                try:
-                    spd_direct = int(float(r_probe.stdout.strip() or "0")) if r_probe.returncode == 0 else 0
-                except ValueError:
-                    spd_direct = 0
-                if spd_direct >= 512 * 1024:
-                    curl_proxy_args = ["--noproxy", "*"]
-                    via_label = f"direct ({spd_direct // 1024} KiB/s)"
+                alt_route = router.alternate_route_for(cdn_route)
+            else:
+                d_probe = probe_endpoint_once(cdn_url, via_proxy="direct", range_bytes=1048576)
+                p_probe = (
+                    probe_endpoint_once(cdn_url, via_proxy=norm_proxy, range_bytes=1048576)
+                    if (norm_proxy and norm_proxy != "direct")
+                    else None
+                )
+                cdn_route = _select_endpoint_route(
+                    direct_res=d_probe,
+                    proxy_res=p_probe,
+                    configured_proxy=norm_proxy,
+                    proxy_mode="auto",
+                    has_range=True,
+                )
+                if cdn_route == "unreachable":
+                    cdn_route = "direct"
+                alt_route = norm_proxy if (cdn_route == "direct" and norm_proxy and norm_proxy != "direct") else ("direct" if cdn_route != "direct" else "")
+
+            route_candidates = [cdn_route, *([alt_route] if alt_route and alt_route != cdn_route else [])]
+            dl_timeout = max(int(timeout_s), 1200)
+            for idx_rt, rt in enumerate(route_candidates):
+                mode_direct = (rt == "direct" or not rt)
+                px_args = ["--noproxy", "*"] if mode_direct else ["-x", rt]
+                via_lbl = "direct CDN" if mode_direct else f"proxy {rt}"
+                # If a backup route exists and this primary route throttles below 256 KiB/s for 20s on large files, fail over & resume!
+                has_fallback = (idx_rt == 0 and len(route_candidates) > 1 and min_bytes >= 20 * 1024 * 1024)
+                spd_lim = "262144" if has_fallback else "16384"
+                spd_tm = "20" if has_fallback else "30"
+                max_tries = 1 if has_fallback else 3
+                print(f"[host] Downloading {fname} ({cdn_disp}) via {via_lbl} -> {dst} ...", flush=True)
+                for attempt in range(1, max_tries + 1):
+                    if mode_direct:
+                        r_cdl = subprocess.run(
+                            [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout), "-o", str(tmp_dst), cdn_url],
+                            capture_output=True, timeout=dl_timeout + 30, check=False,
+                        )
+                    else:
+                        with _HOST_NET_SEMAPHORE:
+                            r_cdl = subprocess.run(
+                                [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout), "-o", str(tmp_dst), cdn_url],
+                                capture_output=True, timeout=dl_timeout + 30, check=False,
+                            )
+                    if r_cdl.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size >= min_bytes:
+                        return _finalize(tmp_dst)
+                    if attempt < max_tries:
+                        time.sleep(2.0 * attempt)
+
+        dl_timeout = max(int(timeout_s), 1200)
+        for attempt in range(1, 4):
+            with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
+                print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+                with _HOST_NET_SEMAPHORE:
+                    r_gh = subprocess.run(
+                        ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
+                        capture_output=True,
+                        text=True,
+                        env=gh_env,
+                        timeout=dl_timeout,
+                        check=False,
+                    )
+                gh_file = Path(tdir) / fname
+                if r_gh.returncode == 0 and gh_file.is_file():
+                    shutil.copy2(gh_file, tmp_dst)
+                    return _finalize(tmp_dst)
+            if attempt < 3:
+                time.sleep(2.0 * attempt)
+
+    curl_bin = shutil.which("curl")
+    if curl_bin and norm_proxy:
+        router = get_active_proxy_router()
+        url_host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if router is not None and not gh_match and router.lookup_host(url_host) is None:
+            norm_proxy = router.probe_and_cache_url(url, range_bytes=524288)
+        alt_rt = router.alternate_route_for(norm_proxy) if router is not None else ""
+        rt_list = [norm_proxy, *([alt_rt] if alt_rt and alt_rt != norm_proxy else [])]
+        last_err = ""
+        for rt in rt_list:
+            is_dir = (rt == "direct")
+            curl_proxy_args = ["--noproxy", "*"] if is_dir else ["-x", rt]
+            via_label = "direct" if is_dir else f"proxy {rt}"
             print(f"[host] Downloading {url} via {via_label} -> {dst} ...", flush=True)
-            r_curl = subprocess.run(
-                [curl_bin, "-fL", "-C", "-", *curl_proxy_args, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
-                capture_output=True,
-                timeout=timeout_s + 30,
-                check=False,
-            )
-            if (r_curl.returncode != 0 or not tmp_dst.is_file() or tmp_dst.stat().st_size < min_bytes) and curl_proxy_args != ["-x", norm_proxy]:
+            if is_dir:
                 r_curl = subprocess.run(
-                    [curl_bin, "-fL", "-C", "-", "-x", norm_proxy, "--retry", "2", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
+                    [curl_bin, "-fL", "-C", "-", *curl_proxy_args, "--retry", "2", "--speed-limit", "16384", "--speed-time", "30", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
                     capture_output=True,
                     timeout=timeout_s + 30,
                     check=False,
                 )
+            else:
+                with _HOST_NET_SEMAPHORE:
+                    r_curl = subprocess.run(
+                        [curl_bin, "-fL", "-C", "-", *curl_proxy_args, "--retry", "2", "--speed-limit", "16384", "--speed-time", "30", "--max-time", str(timeout_s), "-o", str(tmp_dst), url],
+                        capture_output=True,
+                        timeout=timeout_s + 30,
+                        check=False,
+                    )
             if r_curl.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size >= min_bytes:
                 return _finalize(tmp_dst)
-            if gh_match and shutil.which("gh"):
-                repo_slug = gh_match.group(1)
-                with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
-                    print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+            last_err = r_curl.stderr.decode("utf-8", errors="replace").strip()
+
+        if gh_match and shutil.which("gh"):
+            repo_slug = gh_match.group(1)
+            with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
+                print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
+                with _HOST_NET_SEMAPHORE:
                     r_gh = subprocess.run(
                         ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
                         capture_output=True,
@@ -881,14 +1605,13 @@ def download_url_verified(
                         timeout=timeout_s,
                         check=False,
                     )
-                    gh_file = Path(tdir) / fname
-                    if r_gh.returncode == 0 and gh_file.is_file():
-                        shutil.copy2(gh_file, tmp_dst)
-                        return _finalize(tmp_dst)
-            if allow_404:
-                return None
-            err_txt = r_curl.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"curl download failed via {norm_proxy} for {url}: {err_txt}")
+                gh_file = Path(tdir) / fname
+                if r_gh.returncode == 0 and gh_file.is_file():
+                    shutil.copy2(gh_file, tmp_dst)
+                    return _finalize(tmp_dst)
+        if allow_404:
+            return None
+        raise RuntimeError(f"curl download failed ({rt_list}) for {url}: {last_err}")
 
     headers = {"User-Agent": "DevKit/1.0"}
     if existing_bytes > 0:
@@ -1579,10 +2302,11 @@ for p in {pkg_str}; do
     dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
 done
 if [ -n "$missing" ]; then
-    dpkg --configure -a
+    dpkg --force-unsafe-io --configure -a
     apt-get update -qq
-    apt-get install -y --no-install-recommends {pkg_str}
+    apt-get -o DPkg::Options::=--force-unsafe-io install -y --no-install-recommends {pkg_str}
     apt-get clean
+    sync
 fi
 . /etc/os-release
 echo "BUILDROOT_OS=$PRETTY_NAME"
@@ -1816,6 +2540,12 @@ def main() -> int:
         help="Host network proxy (<port>, <host>:<port>, <scheme>://<host>:<port>, or 'none' for direct; e.g. 7890, 192.168.1.10:7890, socks5h://127.0.0.1:10808)",
     )
     ap.add_argument("--git-proxy", default="", help="Alias for --proxy (backward compatibility)")
+    ap.add_argument(
+        "--proxy-mode",
+        choices=("auto", "force", "off"),
+        default="auto",
+        help="Per-endpoint routing policy: 'auto' probes direct vs proxy sequentially per endpoint (default), 'force' forces proxy, 'off' forces direct",
+    )
     ap.add_argument("--qpst-dir", type=Path, help="Optional directory containing QSaharaServer and fh_loader")
     ap.add_argument(
         "--prepare-board",
@@ -1862,18 +2592,116 @@ def main() -> int:
     if sys.version_info < (3, 10):
         raise SystemExit(f"ERROR: Python 3.10+ required (found {sys.version.split()[0]})")
 
-    try:
-        host_proxy = normalize_proxy_url(args.proxy or args.git_proxy)
-    except ValueError as exc:
-        raise SystemExit(f"ERROR: {exc}") from exc
-    if host_proxy and not args.check_only:
-        try:
-            verify_proxy_reachable(host_proxy)
-        except RuntimeError as exc:
-            raise SystemExit(f"ERROR: {exc}") from exc
-
     boards = ("fv01", "fv04") if args.board == "all" else (args.board,)
     board_cfgs = {b: parse_simple_yaml(REPO_ROOT / "boards" / f"{b}.yaml") for b in boards}
+    sample_cfg = next(iter(board_cfgs.values()))
+
+    raw_proxy_arg = args.proxy or args.git_proxy
+    proxy_router: EndpointProxyRouter | None = None
+    try:
+        host_proxy = "direct" if args.proxy_mode == "off" else normalize_proxy_url(raw_proxy_arg)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+
+    if not args.check_only:
+        vpy_path = venv_python_path(REPO_ROOT / ".venv")
+        req_file = REPO_ROOT / "requirements.txt"
+        req_sha = sha256_file(req_file) if req_file.is_file() else ""
+        req_stamp = REPO_ROOT / ".venv" / ".devkit-req.sha256"
+        need_pip_net = (
+            not args.skip_venv
+            and (
+                not vpy_path.is_file()
+                or not (req_sha and req_stamp.is_file() and req_stamp.read_text(encoding="utf-8", errors="ignore").strip() == req_sha)
+            )
+        )
+        need_git_net = bool(args.update_repos)
+        if not args.skip_kernel_repo and not _subrepo_ready(REPO_ROOT / "kernel" / "linux"):
+            need_git_net = True
+        if not args.skip_uboot_repo and not _subrepo_ready(REPO_ROOT / "uefi" / "u-boot" / "src"):
+            need_git_net = True
+        if not args.skip_kernel_repo or not args.skip_uboot_repo:
+            if not _subrepo_ready(REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public"):
+                need_git_net = True
+            if ("fv01" in boards or "fv04" in boards) and not _subrepo_ready(REPO_ROOT / "scratch" / "shared" / "qcom-va-driver"):
+                need_git_net = True
+            if "fv01" in boards and not args.skip_uboot_repo:
+                if not _subrepo_ready(REPO_ROOT / "scratch" / "shared" / "trusted-firmware-a") or not _subrepo_ready(
+                    REPO_ROOT / "scratch" / "shared" / "optee_os"
+                ):
+                    need_git_net = True
+
+        qtisec_dst_chk = REPO_ROOT / "scratch" / "shared" / "libqtisec.a"
+        need_raw_gh = (
+            "fv01" in boards
+            and not args.skip_uboot_repo
+            and not (qtisec_dst_chk.is_file() and qtisec_dst_chk.stat().st_size == QTISECLIB_SC7280_BYTES)
+        )
+        has_local_br = bool(args.buildroot_archive and not args.buildroot_archive.startswith(("http://", "https://"))) or any(
+            (REPO_ROOT / sub / BUILDROOT_ARCHIVE_NAME).is_file() for sub in ("release/shared", "resources/shared", "scratch/shared")
+        )
+        need_br_release = bool(args.prepare_board and not args.from_ubuntu_base and not has_local_br)
+        need_ubase_mirror = bool(args.prepare_board and args.from_ubuntu_base and not args.ubuntu_base_tar)
+
+        preflight_specs: list[EndpointProbeSpec] = []
+        if need_git_net or raw_proxy_arg:
+            preflight_specs.append(
+                EndpointProbeSpec(
+                    host="github.com",
+                    url=f"{FASTRPC_PUBLIC_REPO.removesuffix('.git')}.git/info/refs?service=git-upload-pack",
+                    required=need_git_net,
+                )
+            )
+        if need_br_release:
+            preflight_specs.append(
+                EndpointProbeSpec(
+                    host="api.github.com",
+                    url="https://api.github.com/rate_limit",
+                    required=False,
+                )
+            )
+        if need_raw_gh:
+            preflight_specs.append(
+                EndpointProbeSpec(
+                    host="raw.githubusercontent.com",
+                    url=QTISECLIB_SC7280_URL,
+                    range_bytes=524288,
+                    required=False,
+                )
+            )
+        if need_pip_net:
+            preflight_specs.append(
+                EndpointProbeSpec(
+                    host="pypi.org",
+                    url="https://pypi.org/simple/pip/",
+                    required=True,
+                    aliases=("files.pythonhosted.org",),
+                )
+            )
+        if need_ubase_mirror:
+            preflight_specs.append(
+                EndpointProbeSpec(
+                    host="mirrors.ustc.edu.cn",
+                    url="https://mirrors.ustc.edu.cn/ubuntu-ports/ls-lR.gz",
+                    range_bytes=1048576,
+                    required=False,
+                    user_agent="Debian APT-HTTP/1.3",
+                )
+            )
+
+        if preflight_specs or raw_proxy_arg or args.proxy_mode == "force":
+            try:
+                proxy_router = run_network_preflight(
+                    explicit_proxy=raw_proxy_arg,
+                    proxy_mode=args.proxy_mode,
+                    specs=preflight_specs,
+                )
+                if proxy_router.has_working_proxy:
+                    host_proxy = proxy_router.configured_proxy
+                elif raw_proxy_arg or args.proxy_mode == "off":
+                    host_proxy = "direct"
+            except (ValueError, RuntimeError) as exc:
+                raise SystemExit(f"ERROR: {exc}") from exc
 
     sahara_name = "QSaharaServer.exe" if os.name == "nt" else "QSaharaServer"
     fh_name = "fh_loader.exe" if os.name == "nt" else "fh_loader"
@@ -1894,78 +2722,181 @@ def main() -> int:
         run_cmd(["git", "-C", str(REPO_ROOT), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
 
     venv_status: dict[str, Any] | None = None
-    if not args.skip_venv:
-        venv_status = ensure_venv(
-            REPO_ROOT / ".venv",
-            REPO_ROOT / "requirements.txt",
-            check_only=args.check_only,
-            proxy=host_proxy,
-        )
-
-    sample_cfg = next(iter(board_cfgs.values()))
     subrepos: list[dict[str, Any]] = []
-    if not args.skip_kernel_repo:
-        kcfg = sample_cfg["kernel"]
-        subrepos.append(
-            ensure_subrepo(
-                label="linux-kernel",
-                dest=REPO_ROOT / "kernel" / "linux",
-                repo_url=str(kcfg["repo"]),
-                branch=str(kcfg["branch"]),
-                check_only=args.check_only,
-                full_clone=args.full_clone,
-                update_existing=args.update_repos,
-                git_proxy=host_proxy,
-            )
-        )
-    if not args.skip_uboot_repo:
-        ucfg = sample_cfg["bootloader"]
-        subrepos.append(
-            ensure_subrepo(
-                label="u-boot",
-                dest=REPO_ROOT / "uefi" / "u-boot" / "src",
-                repo_url=str(ucfg["repo"]),
-                branch=str(ucfg["branch"]),
-                check_only=args.check_only,
-                full_clone=args.full_clone,
-                update_existing=args.update_repos,
-                git_proxy=host_proxy,
-            )
-        )
-
-    if not args.check_only and (not args.skip_kernel_repo or not args.skip_uboot_repo):
-        ensure_host_git_repo(
-            label="fastrpc-public",
-            dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
-            repo_url=FASTRPC_PUBLIC_REPO,
-            commit=FASTRPC_PUBLIC_COMMIT,
-            git_proxy=host_proxy,
-        )
-        if "fv04" in boards:
-            ensure_host_git_repo(
-                label="qcom-va-driver",
-                dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
-                repo_url=QCOM_VA_DRIVER_REPO,
-                git_proxy=host_proxy,
-            )
-
     board_prep: dict[str, Any] | None = None
-    if args.prepare_board or args.clean_board_buildroot:
-        board_prep = prepare_target_board(
-            buildroot_dir=args.buildroot_dir,
-            buildroot_archive=args.buildroot_archive,
-            buildroot_release_url=args.buildroot_release_url,
-            from_ubuntu_base=args.from_ubuntu_base,
-            ubuntu_base_tar=args.ubuntu_base_tar,
-            clean_buildroot=args.clean_board_buildroot,
-            host=args.host,
-            user=args.user,
-            ssh_key=args.ssh_key,
-            adb_serial=args.adb_serial,
-            sudo_pass=args.sudo_pass,
-            check_only=args.check_only,
-            proxy=host_proxy,
-        )
+
+    def _ensure_qtisec() -> None:
+        qtisec_dst = REPO_ROOT / "scratch" / "shared" / "libqtisec.a"
+        if not (
+            qtisec_dst.is_file()
+            and qtisec_dst.stat().st_size == QTISECLIB_SC7280_BYTES
+            and sha256_file(qtisec_dst) == QTISECLIB_SC7280_SHA256
+        ):
+            download_url_verified(
+                QTISECLIB_SC7280_URL,
+                qtisec_dst,
+                expected_sha256=QTISECLIB_SC7280_SHA256,
+                min_bytes=QTISECLIB_SC7280_BYTES,
+                allow_404=True,
+                timeout_s=120,
+                proxy=host_proxy,
+            )
+
+    if args.check_only:
+        if not args.skip_venv:
+            venv_status = ensure_venv(
+                REPO_ROOT / ".venv",
+                REPO_ROOT / "requirements.txt",
+                check_only=True,
+                proxy=host_proxy,
+            )
+        if not args.skip_kernel_repo:
+            kcfg = sample_cfg["kernel"]
+            subrepos.append(
+                ensure_subrepo(
+                    label="linux-kernel",
+                    dest=REPO_ROOT / "kernel" / "linux",
+                    repo_url=str(kcfg["repo"]),
+                    branch=str(kcfg["branch"]),
+                    check_only=True,
+                    full_clone=args.full_clone,
+                    update_existing=args.update_repos,
+                    git_proxy=host_proxy,
+                )
+            )
+        if not args.skip_uboot_repo:
+            ucfg = sample_cfg["bootloader"]
+            subrepos.append(
+                ensure_subrepo(
+                    label="u-boot",
+                    dest=REPO_ROOT / "uefi" / "u-boot" / "src",
+                    repo_url=str(ucfg["repo"]),
+                    branch=str(ucfg["branch"]),
+                    check_only=True,
+                    full_clone=args.full_clone,
+                    update_existing=args.update_repos,
+                    git_proxy=host_proxy,
+                )
+            )
+        if args.prepare_board or args.clean_board_buildroot:
+            board_prep = prepare_target_board(
+                buildroot_dir=args.buildroot_dir,
+                buildroot_archive=args.buildroot_archive,
+                buildroot_release_url=args.buildroot_release_url,
+                from_ubuntu_base=args.from_ubuntu_base,
+                ubuntu_base_tar=args.ubuntu_base_tar,
+                clean_buildroot=args.clean_board_buildroot,
+                host=args.host,
+                user=args.user,
+                ssh_key=args.ssh_key,
+                adb_serial=args.adb_serial,
+                sudo_pass=args.sudo_pass,
+                check_only=True,
+                proxy=host_proxy,
+            )
+    else:
+        # Execute independent host Git clones, .venv creation, and target-board buildroot deployment concurrently
+        futures_map: dict[str, concurrent.futures.Future[Any]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="dk-setup") as pool:
+            if args.prepare_board or args.clean_board_buildroot:
+                futures_map["board_prep"] = pool.submit(
+                    prepare_target_board,
+                    buildroot_dir=args.buildroot_dir,
+                    buildroot_archive=args.buildroot_archive,
+                    buildroot_release_url=args.buildroot_release_url,
+                    from_ubuntu_base=args.from_ubuntu_base,
+                    ubuntu_base_tar=args.ubuntu_base_tar,
+                    clean_buildroot=args.clean_board_buildroot,
+                    host=args.host,
+                    user=args.user,
+                    ssh_key=args.ssh_key,
+                    adb_serial=args.adb_serial,
+                    sudo_pass=args.sudo_pass,
+                    check_only=False,
+                    proxy=host_proxy,
+                )
+            if not args.skip_venv:
+                futures_map["venv"] = pool.submit(
+                    ensure_venv,
+                    REPO_ROOT / ".venv",
+                    REPO_ROOT / "requirements.txt",
+                    False,
+                    proxy=host_proxy,
+                )
+            if not args.skip_kernel_repo:
+                kcfg = sample_cfg["kernel"]
+                futures_map["kernel"] = pool.submit(
+                    ensure_subrepo,
+                    label="linux-kernel",
+                    dest=REPO_ROOT / "kernel" / "linux",
+                    repo_url=str(kcfg["repo"]),
+                    branch=str(kcfg["branch"]),
+                    check_only=False,
+                    full_clone=args.full_clone,
+                    update_existing=args.update_repos,
+                    git_proxy=host_proxy,
+                )
+            if not args.skip_uboot_repo:
+                ucfg = sample_cfg["bootloader"]
+                futures_map["uboot"] = pool.submit(
+                    ensure_subrepo,
+                    label="u-boot",
+                    dest=REPO_ROOT / "uefi" / "u-boot" / "src",
+                    repo_url=str(ucfg["repo"]),
+                    branch=str(ucfg["branch"]),
+                    check_only=False,
+                    full_clone=args.full_clone,
+                    update_existing=args.update_repos,
+                    git_proxy=host_proxy,
+                )
+            if not args.skip_kernel_repo or not args.skip_uboot_repo:
+                futures_map["fastrpc"] = pool.submit(
+                    ensure_host_git_repo,
+                    label="fastrpc-public",
+                    dest=REPO_ROOT / "rootfs" / "common" / "userspace-src" / "fastrpc-public",
+                    repo_url=FASTRPC_PUBLIC_REPO,
+                    commit=FASTRPC_PUBLIC_COMMIT,
+                    git_proxy=host_proxy,
+                )
+                if "fv01" in boards or "fv04" in boards:
+                    futures_map["qcom_va"] = pool.submit(
+                        ensure_host_git_repo,
+                        label="qcom-va-driver",
+                        dest=REPO_ROOT / "scratch" / "shared" / "qcom-va-driver",
+                        repo_url=QCOM_VA_DRIVER_REPO,
+                        git_proxy=host_proxy,
+                    )
+                if "fv01" in boards and not args.skip_uboot_repo:
+                    futures_map["tfa"] = pool.submit(
+                        ensure_host_git_repo,
+                        label="trusted-firmware-a",
+                        dest=REPO_ROOT / "scratch" / "shared" / "trusted-firmware-a",
+                        repo_url=TFA_QCOM_REPO,
+                        branch=TFA_QCOM_REF,
+                        commit=TFA_QCOM_COMMIT,
+                        git_proxy=host_proxy,
+                    )
+                    futures_map["optee"] = pool.submit(
+                        ensure_host_git_repo,
+                        label="optee_os",
+                        dest=REPO_ROOT / "scratch" / "shared" / "optee_os",
+                        repo_url=OPTEE_QCOM_REPO,
+                        branch=OPTEE_QCOM_REF,
+                        commit=OPTEE_QCOM_COMMIT,
+                        git_proxy=host_proxy,
+                    )
+                    futures_map["qtisec"] = pool.submit(_ensure_qtisec)
+
+            # Raise first exception cleanly if any parallel task failed
+            for key in ("venv", "kernel", "uboot", "fastrpc", "qcom_va", "tfa", "optee", "qtisec", "board_prep"):
+                if key in futures_map:
+                    res = futures_map[key].result()
+                    if key == "venv":
+                        venv_status = res
+                    elif key in ("kernel", "uboot"):
+                        subrepos.append(res)
+                    elif key == "board_prep":
+                        board_prep = res
 
     exported_buildroot: dict[str, Any] | None = None
     if args.export_buildroot and not args.check_only:
@@ -1990,6 +2921,7 @@ def main() -> int:
         "mode": "check-only" if args.check_only else "setup",
         "boards": list(boards),
         "host_proxy": host_proxy or None,
+        "endpoint_routes": proxy_router.to_report_dict() if proxy_router is not None else None,
         "host_tools": host_tools,
         "venv": venv_status,
         "subrepositories": subrepos,

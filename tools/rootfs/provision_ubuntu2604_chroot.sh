@@ -51,6 +51,13 @@ if [[ "${BOARD}" != "fv01" && "${BOARD}" != "fv04" ]]; then
     exit 1
 fi
 
+if [[ "${BOARD}" == "fv01" ]]; then
+    SOC_CODENAME="kodiak"
+else
+    SOC_CODENAME="kalama"
+fi
+DEFAULT_HOSTNAME="${DEFAULT_HOSTNAME:-${SOC_CODENAME}-ubuntu}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 REPO_ROOTFS="${REPO_ROOT}/rootfs"
@@ -117,6 +124,38 @@ exit 101
 EOF
 chmod 0755 "${TARGET_ROOT}/usr/sbin/policy-rc.d"
 
+OWN_DPKG_UNSAFE_IO=0
+if [[ ! -f "${TARGET_ROOT}/etc/dpkg/dpkg.cfg.d/99devkit-unsafe-io" ]]; then
+    mkdir -p "${TARGET_ROOT}/etc/dpkg/dpkg.cfg.d"
+    printf 'force-unsafe-io\n' > "${TARGET_ROOT}/etc/dpkg/dpkg.cfg.d/99devkit-unsafe-io"
+    OWN_DPKG_UNSAFE_IO=1
+fi
+OWN_NOFSYNC_SO=0
+NOFSYNC_SO_PATH="${TARGET_ROOT}/usr/lib/aarch64-linux-gnu/libdk_nofsync.so"
+if [[ ! -f "${NOFSYNC_SO_PATH}" ]] && command -v gcc >/dev/null 2>&1; then
+    mkdir -p "${TARGET_ROOT}/usr/lib/aarch64-linux-gnu"
+    gcc -O2 -shared -fPIC -x c - -o "${NOFSYNC_SO_PATH}" << 'CEOF' 2>/dev/null || true
+#define _GNU_SOURCE
+#include <stddef.h>
+#include <sys/types.h>
+int fsync(int fd) { (void)fd; return 0; }
+int fdatasync(int fd) { (void)fd; return 0; }
+void sync(void) {}
+int syncfs(int fd) { (void)fd; return 0; }
+int msync(void *addr, size_t len, int flags) { (void)addr; (void)len; (void)flags; return 0; }
+int sync_file_range(int fd, off64_t off, off64_t n, unsigned int fl) { (void)fd; (void)off; (void)n; (void)fl; return 0; }
+CEOF
+    if [[ -f "${NOFSYNC_SO_PATH}" ]]; then
+        chown 0:0 "${NOFSYNC_SO_PATH}"
+        chmod 4755 "${NOFSYNC_SO_PATH}"
+        OWN_NOFSYNC_SO=1
+    fi
+fi
+DPKG_PRELOAD_ENV=()
+if [[ -f "${NOFSYNC_SO_PATH}" ]]; then
+    DPKG_PRELOAD_ENV=(LD_PRELOAD=libdk_nofsync.so)
+fi
+
 echo "[2/8] Installing Ubuntu 26.04 GNOME Wayland & ${BOARD} hardware packages..."
 mkdir -p "${TARGET_ROOT}/etc/apt/preferences.d"
 cat > "${TARGET_ROOT}/etc/apt/preferences.d/nosnap.pref" << 'EOF'
@@ -168,9 +207,9 @@ EXTRA_APT_PKGS=(
     cifs-utils nfs-common cryptsetup busybox-static cpio
 )
 
-chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive dpkg --configure -a
+chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive "${DPKG_PRELOAD_ENV[@]}" dpkg --force-unsafe-io --configure -a
 chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive "${DPKG_PRELOAD_ENV[@]}" apt-get -o DPkg::Options::=--force-unsafe-io install -y \
     systemd systemd-sysv systemd-timesyncd systemd-resolved dbus udev kmod acl \
     sudo locales tzdata ca-certificates dconf-cli \
     iproute2 iputils-ping net-tools ethtool iw wireless-regdb wpasupplicant \
@@ -193,6 +232,12 @@ chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
 
 install -m 0644 "${OVERLAY_DIR}/apt/nokernel.pref" "${TARGET_ROOT}/etc/apt/preferences.d/nokernel.pref"
 rm -f "${TARGET_ROOT}/usr/sbin/policy-rc.d"
+if [[ "${OWN_DPKG_UNSAFE_IO}" == "1" ]]; then
+    rm -f "${TARGET_ROOT}/etc/dpkg/dpkg.cfg.d/99devkit-unsafe-io"
+fi
+if [[ "${OWN_NOFSYNC_SO}" == "1" ]]; then
+    rm -f "${NOFSYNC_SO_PATH}"
+fi
 if [[ -e "${TARGET_ROOT}/usr/sbin/setcap.distrib" ]]; then
     rm -f "${TARGET_ROOT}/usr/sbin/setcap"
     chroot "${TARGET_ROOT}" dpkg-divert --local --rename --remove /usr/sbin/setcap
@@ -202,10 +247,10 @@ if [[ "${KEEP_APT_CACHE:-0}" != "1" ]]; then
 fi
 
 echo "[3/8] Configuring locale, timezone, hostname, /etc/hosts, and /etc/fstab..."
-echo "${BOARD}-ubuntu" > "${TARGET_ROOT}/etc/hostname"
+echo "${DEFAULT_HOSTNAME}" > "${TARGET_ROOT}/etc/hostname"
 cat > "${TARGET_ROOT}/etc/hosts" << EOF
 127.0.0.1       localhost
-127.0.1.1       ${BOARD}-ubuntu
+127.0.1.1       ${DEFAULT_HOSTNAME}
 ::1             localhost ip6-localhost ip6-loopback
 ff02::1         ip6-allnodes
 ff02::2         ip6-allrouters
@@ -224,7 +269,7 @@ if [[ "${BOARD}" == "fv01" ]]; then
 # FV01 Ubuntu 26.04 LTS
 EOF
     if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
-        printf 'UUID=%s  /     ext4  defaults,noatime,errors=remount-ro  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
+        printf 'UUID=%s  /     ext4  defaults,noatime,errors=remount-ro,x-systemd.growfs  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
     fi
     cat >> "${TARGET_ROOT}/etc/fstab" << 'EOF'
 /dev/disk/by-partlabel/dsp_a  /dsp  ext4  ro,nofail,x-systemd.device-timeout=5s  0  2
@@ -236,7 +281,7 @@ else
 # FV04 Ubuntu 26.04 LTS (Optane NVMe swap disabled by default)
 EOF
     if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
-        printf 'UUID=%s  /  ext4  defaults,noatime,errors=remount-ro  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
+        printf 'UUID=%s  /  ext4  defaults,noatime,errors=remount-ro,x-systemd.growfs  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
     fi
     cat >> "${TARGET_ROOT}/etc/fstab" << 'EOF'
 /dev/disk/by-partlabel/dsp_a        /dsp          ext4  ro,nofail,x-systemd.device-timeout=30s  0  2
@@ -287,7 +332,9 @@ chmod 0600 "${TARGET_ROOT}/etc/netplan/01-network-manager-all.yaml"
 
 echo "[5/8] Populating mainline kernel modules, extlinux menu, and ${BOARD} firmware..."
 mkdir -p "${TARGET_ROOT}/lib/modules" "${TARGET_ROOT}/lib/firmware" "${TARGET_ROOT}/boot"
-if [[ ! -d "${TARGET_ROOT}/lib/modules/7.3.1-${BOARD}" && -d "/lib/modules/7.3.1-${BOARD}" ]]; then
+if [[ ! -d "${TARGET_ROOT}/lib/modules/7.3.1-${SOC_CODENAME}" && -d "/lib/modules/7.3.1-${SOC_CODENAME}" ]]; then
+    cp -a "/lib/modules/7.3.1-${SOC_CODENAME}" "${TARGET_ROOT}/lib/modules/"
+elif [[ -z "$(ls -A "${TARGET_ROOT}/lib/modules" 2>/dev/null || true)" && -d "/lib/modules/7.3.1-${BOARD}" ]]; then
     cp -a "/lib/modules/7.3.1-${BOARD}" "${TARGET_ROOT}/lib/modules/"
 fi
 for kmod_dir in "${TARGET_ROOT}/lib/modules/"*; do
@@ -296,8 +343,8 @@ for kmod_dir in "${TARGET_ROOT}/lib/modules/"*; do
     chroot "${TARGET_ROOT}" depmod -a "$(basename "${kmod_dir}")"
 done
 if [[ "${BOARD}" == "fv01" ]]; then
-    if [[ ! -f "${TARGET_ROOT}/boot/Image-7.3.1-fv01" && -f /boot/Image-7.3.1-fv01 ]]; then
-        cp -af /boot/Image-7.3.1-fv01 "${TARGET_ROOT}/boot/Image-7.3.1-fv01"
+    if [[ ! -f "${TARGET_ROOT}/boot/Image-7.3.1-kodiak" && -f /boot/Image-7.3.1-kodiak ]]; then
+        cp -af /boot/Image-7.3.1-kodiak "${TARGET_ROOT}/boot/Image-7.3.1-kodiak"
     fi
     for dtb_cand in /boot/qcs6490-fv01.dtb /boot/qcs6490-fv01-el2.dtb; do
         [[ ! -f "${TARGET_ROOT}/boot/$(basename "${dtb_cand}")" && -f "${dtb_cand}" ]] && cp -af "${dtb_cand}" "${TARGET_ROOT}/boot/"
@@ -308,11 +355,11 @@ if [[ "${BOARD}" == "fv01" ]]; then
     fi
     mkdir -p "${TARGET_ROOT}/lib/firmware/qcom/fv01" "${TARGET_ROOT}/lib/firmware/qcom/vpu-2.0"
 else
-    if [[ ! -f "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04" ]]; then
-        if [[ -f /boot/vmlinuz-7.3.1-fv04 ]]; then
-            cp -af /boot/vmlinuz-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
-        elif [[ -f /boot/Image-7.3.1-fv04 ]]; then
-            cp -af /boot/Image-7.3.1-fv04 "${TARGET_ROOT}/boot/vmlinuz-7.3.1-fv04"
+    if [[ ! -f "${TARGET_ROOT}/boot/vmlinuz-7.3.1-kalama" ]]; then
+        if [[ -f /boot/vmlinuz-7.3.1-kalama ]]; then
+            cp -af /boot/vmlinuz-7.3.1-kalama "${TARGET_ROOT}/boot/vmlinuz-7.3.1-kalama"
+        elif [[ -f /boot/Image-7.3.1-kalama ]]; then
+            cp -af /boot/Image-7.3.1-kalama "${TARGET_ROOT}/boot/vmlinuz-7.3.1-kalama"
         fi
     fi
     if [[ ! -f "${TARGET_ROOT}/boot/qcs8550-fv04.dtb" && -f /boot/qcs8550-fv04.dtb ]]; then
@@ -454,9 +501,9 @@ sed \
 dtc -I dts -O dtb -o "${GH_DIR}/guest_vm.dtb" /tmp/guest_vm.dts 2>/dev/null
 rm -f /tmp/guest_vm.dts
 python3 /usr/local/bin/gunyah-pack-vm --dump-cert-chain "${GH_DIR}/qtestsign_cert_chain.bin"
-if [[ -f /boot/vmlinuz-7.3.1-fv04 ]]; then
+if [[ -f /boot/vmlinuz-7.3.1-kalama ]]; then
     python3 /usr/local/bin/gunyah-pack-vm \
-        --kernel /boot/vmlinuz-7.3.1-fv04 \
+        --kernel /boot/vmlinuz-7.3.1-kalama \
         --initrd "${GH_DIR}/initrd.img" \
         --dtb "${GH_DIR}/guest_vm.dtb" \
         --cert-chain "${GH_DIR}/qtestsign_cert_chain.bin" \
