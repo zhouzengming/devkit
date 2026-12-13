@@ -1188,12 +1188,21 @@ def ensure_adb_root(serial: str) -> bool:
     r_root = run_cmd(["adb", "-s", serial, "root"], timeout=15.0, check=False)
     if r_root.returncode != 0:
         return False
-    run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=15.0, check=False)
-    for _ in range(8):
+    # Allow stock Qualcomm FunctionFS / usb.service ~1.2s to finish its USB unbind/rebind cycle
+    time.sleep(1.2)
+    run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=20.0, check=False)
+    stable_ok = 0
+    for _ in range(12):
         r_chk = run_cmd(["adb", "-s", serial, "shell", "id -u"], timeout=10.0, check=False)
         if r_chk.returncode == 0 and r_chk.stdout.decode("utf-8", errors="ignore").strip() == "0":
-            return True
-        time.sleep(0.5)
+            stable_ok += 1
+            if stable_ok >= 2:
+                return True
+            time.sleep(0.6)
+        else:
+            stable_ok = 0
+            time.sleep(0.8)
+            run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=15.0, check=False)
     return False
 
 
@@ -1227,20 +1236,7 @@ def run_board_root_script(
         return f"ssh:{target}", proc.stdout.decode("utf-8", errors="replace")
 
     serial = resolve_adb_serial(adb_serial)
-    ensure_adb_root(serial)
     remote_sh = f"/tmp/.dk_setup_{os.getpid()}.sh"
-    with tempfile.TemporaryDirectory(prefix="dk-setup-") as tdir:
-        lsh = Path(tdir) / "setup.sh"
-        lsh.write_bytes(script.encode("utf-8"))
-        r_push = run_cmd(["adb", "-s", serial, "push", str(lsh), remote_sh], timeout=30.0, check=False)
-        if r_push.returncode != 0:
-            b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
-            run_cmd(
-                ["adb", "-s", serial, "shell", f"printf %s {b64} | base64 -d > {remote_sh}"],
-                timeout=30.0,
-                check=True,
-            )
-
     exec_line = (
         f"timeout {timeout_s}s sh -c "
         + shlex.quote(
@@ -1249,15 +1245,52 @@ def run_board_root_script(
             f"sudo -n bash {remote_sh}; rc=$?; fi; rm -f {remote_sh}; printf '\\n__DK_RC__:%s\\n' \"$rc\"; exit $rc"
         )
     )
-    proc = run_cmd(["adb", "-s", serial, "shell", exec_line], timeout=float(timeout_s + 30), check=True)
-    out_txt = proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    m_rc = re.findall(r"__DK_RC__:(\d+)", out_txt)
-    if m_rc:
-        remote_rc = int(m_rc[-1])
-        out_txt = re.sub(r"\n?__DK_RC__:\d+\n?", "\n", out_txt)
-        if remote_rc != 0:
-            raise RuntimeError(f"Remote board script failed on adb:{serial} (rc={remote_rc}):\n{out_txt[-4000:].strip()}")
-    return f"adb:{serial}", out_txt
+
+    last_err = ""
+    for attempt in range(3):
+        ensure_adb_root(serial)
+        with tempfile.TemporaryDirectory(prefix="dk-setup-") as tdir:
+            lsh = Path(tdir) / "setup.sh"
+            lsh.write_bytes(script.encode("utf-8"))
+            r_push = run_cmd(["adb", "-s", serial, "push", str(lsh), remote_sh], timeout=30.0, check=False)
+            if r_push.returncode != 0:
+                b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+                r_b64 = run_cmd(
+                    ["adb", "-s", serial, "shell", f"printf %s {b64} | base64 -d > {remote_sh}"],
+                    timeout=30.0,
+                    check=False,
+                )
+                if r_b64.returncode != 0:
+                    last_err = (r_b64.stdout + b"\n" + r_b64.stderr).decode("utf-8", errors="replace").strip()
+                    if attempt < 2:
+                        time.sleep(1.5)
+                        run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=20.0, check=False)
+                        continue
+                    raise RuntimeError(f"Failed staging script to adb:{serial}: {last_err}")
+
+        proc = run_cmd(["adb", "-s", serial, "shell", exec_line], timeout=float(timeout_s + 30), check=False)
+        out_txt = proc.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        err_txt = proc.stderr.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        m_rc = re.findall(r"__DK_RC__:(\d+)", out_txt)
+        if m_rc:
+            remote_rc = int(m_rc[-1])
+            out_txt = re.sub(r"\n?__DK_RC__:\d+\n?", "\n", out_txt)
+            if remote_rc != 0:
+                raise RuntimeError(f"Remote board script failed on adb:{serial} (rc={remote_rc}):\n{out_txt[-4000:].strip()}")
+            return f"adb:{serial}", out_txt
+
+        if proc.returncode == 0:
+            return f"adb:{serial}", out_txt
+
+        # No __DK_RC__ sentinel + non-zero adb returncode => transient USB/adbd disconnect mid-command
+        last_err = f"rc={proc.returncode}\n{out_txt}\n{err_txt}".strip()
+        if attempt < 2:
+            time.sleep(1.5)
+            run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=25.0, check=False)
+            continue
+        raise RuntimeError(f"ADB command transport failed on adb:{serial} after 3 attempts ({last_err})")
+
+    raise RuntimeError(f"ADB command failed on adb:{serial}: {last_err}")
 
 
 def push_file_to_board(
@@ -1292,8 +1325,21 @@ def push_file_to_board(
     serial = resolve_adb_serial(adb_serial)
     eff_timeout = max(timeout_s, int(local_path.stat().st_size / (512 * 1024)) + 240)
     parent = str(Path(remote_path).parent.as_posix())
-    run_cmd(["adb", "-s", serial, "shell", f"mkdir -p {shlex.quote(parent)}"], timeout=20.0, check=True)
-    run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(eff_timeout), check=True)
+    for attempt in range(3):
+        ensure_adb_root(serial)
+        r_mk = run_cmd(["adb", "-s", serial, "shell", f"mkdir -p {shlex.quote(parent)}"], timeout=20.0, check=False)
+        if r_mk.returncode == 0:
+            r_up = run_cmd(["adb", "-s", serial, "push", str(local_path), remote_path], timeout=float(eff_timeout), check=False)
+            if r_up.returncode == 0:
+                return
+            last_push_err = (r_up.stdout + b"\n" + r_up.stderr).decode("utf-8", errors="replace").strip()
+        else:
+            last_push_err = (r_mk.stdout + b"\n" + r_mk.stderr).decode("utf-8", errors="replace").strip()
+        if attempt < 2:
+            time.sleep(1.5)
+            run_cmd(["adb", "-s", serial, "wait-for-device"], timeout=25.0, check=False)
+            continue
+        raise RuntimeError(f"ADB push failed for {local_path} -> {remote_path} after 3 attempts:\n{last_push_err}")
 
 
 def pull_file_from_board(
