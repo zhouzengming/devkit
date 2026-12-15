@@ -263,18 +263,34 @@ def ensure_fv01_qtiseclib(*, proxy: str = "") -> Path:
                 shutil.copy2(cand, dst)
             return dst
 
+    archive_name = str(spec.get("archive_name") or "fv01-openfw-el2-bootchain.tar.gz")
+    has_local_bootchain_tar = any(
+        (REPO_ROOT / sub / archive_name).is_file()
+        for sub in ("release/shared", "resources/shared", "scratch/shared")
+    )
+    if has_local_bootchain_tar:
+        el2_dir = ensure_fv01_openfw_el2_bootchain(proxy=proxy)
+        fallback = el2_dir / fname
+        if fallback.is_file() and fallback.stat().st_size == exp_bytes and sha256_file(fallback) == exp_sha:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fallback, dst)
+            return dst
+
     if up_url:
-        dl = download_url_verified(
-            up_url,
-            dst,
-            expected_sha256=exp_sha,
-            min_bytes=exp_bytes,
-            allow_404=True,
-            timeout_s=120,
-            proxy=proxy,
-        )
-        if dl is not None and dl.is_file():
-            return dl
+        try:
+            dl = download_url_verified(
+                up_url,
+                dst,
+                expected_sha256=exp_sha,
+                min_bytes=exp_bytes,
+                allow_404=True,
+                timeout_s=120,
+                proxy=proxy,
+            )
+            if dl is not None and dl.is_file():
+                return dl
+        except Exception as exc:
+            print(f"[qtiseclib] Upstream {up_url} unavailable ({exc}); falling back to bootchain archive...", flush=True)
 
     el2_dir = ensure_fv01_openfw_el2_bootchain(proxy=proxy)
     fallback = el2_dir / fname

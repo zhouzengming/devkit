@@ -37,6 +37,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -352,11 +353,16 @@ def probe_endpoint_once(
     via_proxy: str,
     range_bytes: int = 0,
     user_agent: str = "DevKit/1.0",
-    connect_timeout: float = 2.0,
-    max_time: float = 3.8,
+    connect_timeout: float = 0.0,
+    max_time: float = 0.0,
     extra_headers: tuple[str, ...] = (),
 ) -> EndpointProbeResult:
     """Measure single-endpoint reachability, latency, and throughput sequentially without ambient proxy interference."""
+    using_px = bool(via_proxy and via_proxy != "direct")
+    if connect_timeout <= 0.0:
+        connect_timeout = 4.5 if using_px else 2.0
+    if max_time <= 0.0:
+        max_time = 8.0 if using_px else 3.8
     curl_bin = shutil.which("curl")
     if curl_bin:
         px_args = ["--noproxy", "*"] if (not via_proxy or via_proxy == "direct") else ["-x", via_proxy]
@@ -1089,6 +1095,24 @@ def ensure_subrepo(
     }
 
 
+def _rmtree_force(target: Path) -> None:
+    """Remove a directory tree even when Git packfiles are marked read-only on Windows."""
+    if not target.exists() and not target.is_symlink():
+        return
+
+    def _clear_readonly(func: Any, path_str: str, _exc: Any) -> None:
+        try:
+            os.chmod(path_str, stat.S_IWRITE | stat.S_IREAD)
+            func(path_str)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(target, onexc=_clear_readonly)
+    else:
+        shutil.rmtree(target, onerror=_clear_readonly)
+
+
 def ensure_host_git_repo(
     *,
     label: str,
@@ -1106,7 +1130,7 @@ def ensure_host_git_repo(
         ref_desc = f" @ {branch}" if branch else ""
         rel_disp = dest.relative_to(REPO_ROOT).as_posix() if dest.is_relative_to(REPO_ROOT) else str(dest)
         print(f"[repo] Fetching source {label} ({repo_url}{ref_desc}) -> {rel_disp} ...", flush=True)
-        shutil.rmtree(dest, ignore_errors=True)
+        _rmtree_force(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         clone_cmd = [*git_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
         if os.name == "nt":
@@ -1121,7 +1145,7 @@ def ensure_host_git_repo(
         clone_cmd.extend([repo_url, str(dest)])
         for attempt in range(1, 4):
             if attempt > 1:
-                shutil.rmtree(dest, ignore_errors=True)
+                _rmtree_force(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
             try:
                 with _HOST_NET_SEMAPHORE:

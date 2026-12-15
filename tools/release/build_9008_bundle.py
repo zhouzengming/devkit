@@ -2247,7 +2247,7 @@ def main() -> int:
             EndpointProbeSpec(
                 host="dl.google.com",
                 url=GOOGLE_CHROME_ARM64_DEB_URL,
-                range_bytes=1048576,
+                range_bytes=262144,
                 required=True,
             )
         )
