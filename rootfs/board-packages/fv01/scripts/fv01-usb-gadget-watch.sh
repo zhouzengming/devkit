@@ -28,7 +28,6 @@ USB0_CIDR = f"{USB0_IP}/24"
 
 MAX_RECOVERY_ATTEMPTS = 1
 STALL_TIMEOUT_SEC = 25.0
-BOOT_PHY_WAIT_SEC = 5.0
 COMPLIANCE_REBOOT_WAIT_SEC = 10.0
 COMPLIANCE_BOOT_WINDOW_SEC = 90.0
 FFS_DEAD_THRESHOLD_SEC = 3.0
@@ -116,11 +115,9 @@ class UsbGadgetWatcher:
         self.udc_name = ""
         self.state_path = ""
         self.cached_adbd_pid = 0
-        self.boot_phy_reinit_done = False
         self.recovery_attempts = 0
         self.recovery_exhausted = False
         self.stall_since = None
-        self.not_attached_since = None
         self.compliance_since = None
         self.ffs_dead_since = None
         self.ever_configured_this_boot = False
@@ -224,25 +221,21 @@ class UsbGadgetWatcher:
         now = time.monotonic()
         self.ensure_usb0_ip(force=net_usb0_event)
 
-        if not self.state_path or not os.path.exists(self.state_path):
-            self.udc_name, self.state_path = discover_udc()
-        if not self.state_path:
-            self.stall_since = None
-            return ACTIVE_POLL_SEC
-
-        state = read_text(self.state_path)
-        udc = read_text(GADGET_UDC)
         cur_role = read_text(ROLE_SW)
+        udc = read_text(GADGET_UDC)
 
         if cur_role == "host":
             self.saw_host_this_boot = True
             self.compliance_since = None
             self.reset_recovery_latch()
             self.ffs_dead_since = None
+            self.udc_name = ""
+            self.state_path = ""
             if udc:
                 log(f"Type-C role is host; unbinding gadget UDC ({udc}) and pausing adbd")
                 write_text(GADGET_UDC, "\n")
             if self.find_adbd_pid() > 0:
+                log("Type-C role is host; stopping adbd.service")
                 run_quiet(["systemctl", "stop", "adbd.service"])
                 self.cached_adbd_pid = 0
             return STEADY_HEARTBEAT_SEC
@@ -252,6 +245,14 @@ class UsbGadgetWatcher:
             self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
 
+        if not self.state_path or not os.path.exists(self.state_path):
+            self.udc_name, self.state_path = discover_udc()
+        if not self.state_path:
+            self.stall_since = None
+            return ACTIVE_POLL_SEC
+
+        state = read_text(self.state_path)
+
         if self.find_adbd_pid() == 0:
             log("Type-C device partner present; starting adbd.service")
             run_quiet(["systemctl", "start", "adbd.service"])
@@ -259,9 +260,7 @@ class UsbGadgetWatcher:
 
         if state == "configured":
             self.reset_recovery_latch()
-            self.not_attached_since = None
             self.compliance_since = None
-            self.boot_phy_reinit_done = True
             self.ever_configured_this_boot = True
             self.arm_compliance_latch()
 
@@ -323,35 +322,6 @@ class UsbGadgetWatcher:
                     return ACTIVE_POLL_SEC
                 else:
                     self.compliance_since = None
-                if (
-                    not self.boot_phy_reinit_done
-                    and self.udc_name == "a600000.usb"
-                    and not os.path.isdir("/sys/class/typec/port0")
-                ):
-                    if self.not_attached_since is None:
-                        self.not_attached_since = now
-                        return ACTIVE_POLL_SEC
-                    if now - self.not_attached_since >= BOOT_PHY_WAIT_SEC:
-                        self.boot_phy_reinit_done = True
-                        unbind_path = "/sys/bus/platform/drivers/dwc3-qcom/unbind"
-                        bind_path = "/sys/bus/platform/drivers/dwc3-qcom/bind"
-                        if os.access(unbind_path, os.W_OK):
-                            log(f"one-shot post-boot dwc3-qcom PHY re-init ({self.udc_name})")
-                            write_text(GADGET_UDC, "\n")
-                            time.sleep(0.4)
-                            write_text(unbind_path, "a600000.usb\n")
-                            time.sleep(0.3)
-                            write_text(bind_path, "a600000.usb\n")
-                            deadline = time.monotonic() + 2.5
-                            while _running and time.monotonic() < deadline:
-                                if os.path.exists("/sys/class/udc/a600000.usb/state"):
-                                    break
-                                time.sleep(0.1)
-                            self.udc_name, self.state_path = discover_udc()
-                            if self.wait_ffs_ready() and self.bind_gadget_clean():
-                                self.wait_configured()
-                        return ACTIVE_POLL_SEC
-                    return ACTIVE_POLL_SEC
             return STEADY_HEARTBEAT_SEC
 
         if state in ("default", "addressed"):

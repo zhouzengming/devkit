@@ -20,21 +20,11 @@ if [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
     sleep 0.5
 fi
 
-# Fallback only when pmic_glink_ucsi (/sys/class/typec/port0) is unavailable:
-# re-probe dwc3-qcom cleanly while UDC is unbound so 88e3000.phy is freshly
-# initialized in UTMI device mode. Never unbind dwc3-qcom when typec/port0 is
-# active, as pmic_glink_ucsi holds the usb_role_switch and orientation handles.
-if [ ! -d /sys/class/typec/port0 ] && [ -w /sys/bus/platform/drivers/dwc3-qcom/unbind ] && [ -e /sys/bus/platform/drivers/dwc3-qcom/a600000.usb ]; then
-    echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/unbind 2>/dev/null || true
-    sleep 0.3
-    echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/bind 2>/dev/null || true
-    i=0
-    while [ "$i" -lt 20 ]; do
-        [ -r /sys/class/udc/a600000.usb/maximum_speed ] && break
-        i=$((i + 1))
-        sleep 0.1
-    done
-fi
+# Never unbind dwc3-qcom (a600000.usb) from userspace: phy-qcom-snps-femto-v2
+# and dwc3-qcom release ADSP BC1.2 UTMI overrides in-place without gating
+# 88e3000.phy cfg_ahb_clk (which causes a CNOC NOC_ERROR hard reset if ADSP
+# charger_pd accesses 0x088e3000 during cold boot) or breaking pmic_glink UCSI
+# usb_role_switch / orientation device links.
 
 # Match gadget bcdUSB / max_speed to the active UDC capability.
 # Under SuperSpeed UDC (USB 3.2 Gen 1), Linux composite.c automatically sets

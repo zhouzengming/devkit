@@ -1,0 +1,3 @@
+# Allow libudev parent sysfs uevent enumeration on ARM64 DeviceTree platform USB/PCIe buses
+@{sys}/devices/platform/uevent r,
+@{sys}/devices/platform/**/uevent r,

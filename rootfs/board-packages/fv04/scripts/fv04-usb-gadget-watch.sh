@@ -189,23 +189,19 @@ class UsbGadgetWatcher:
         now = time.monotonic()
         self.ensure_usb0_ip(force=net_usb0_event)
 
-        if not self.state_path or not os.path.exists(self.state_path):
-            self.udc_name, self.state_path = discover_udc()
-        if not self.state_path:
-            self.stall_since = None
-            return ACTIVE_POLL_SEC
-
-        state = read_text(self.state_path)
-        udc = read_text(GADGET_UDC)
         cur_role = read_text(ROLE_SW)
+        udc = read_text(GADGET_UDC)
 
         if cur_role == "host":
             self.reset_recovery_latch()
             self.ffs_dead_since = None
+            self.udc_name = ""
+            self.state_path = ""
             if udc:
                 log(f"Type-C role is host; unbinding gadget UDC ({udc}) and pausing adbd")
                 write_text(GADGET_UDC, "\n")
             if self.find_adbd_pid() > 0:
+                log("Type-C role is host; stopping adbd.service")
                 run_quiet(["systemctl", "stop", "adbd.service"])
                 self.cached_adbd_pid = 0
             return STEADY_HEARTBEAT_SEC
@@ -214,6 +210,14 @@ class UsbGadgetWatcher:
             self.reset_recovery_latch()
             self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
+
+        if not self.state_path or not os.path.exists(self.state_path):
+            self.udc_name, self.state_path = discover_udc()
+        if not self.state_path:
+            self.stall_since = None
+            return ACTIVE_POLL_SEC
+
+        state = read_text(self.state_path)
 
         if self.find_adbd_pid() == 0:
             log("Type-C device partner present; starting adbd.service")
