@@ -1841,7 +1841,7 @@ if [ "{qva_flag}" = "1" ] && ! ls /work/built-debs/qcom-va-driver_*+{board}_*.de
     (
         cd /tmp/pkgbuild/qva/qcom-va-driver
         if [ -f /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch ]; then
-            patch -p1 --forward < /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch || true
+            patch -p1 < /work/rootfs-devkit/rootfs/common/userspace-src/qcom-va-driver-grd-enc.patch
             sed -i -E "1s/(\\+[a-z0-9]+)?\\)/+{board})/" debian/changelog
         fi
         DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us

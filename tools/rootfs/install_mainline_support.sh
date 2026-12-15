@@ -127,11 +127,28 @@ case "$MODE" in
               /etc/sysctl.d/90-fv04.conf \
               /etc/tmpfiles.d/90-fv04-mm-tune.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf \
-              /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf
+              /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf \
+              /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf
 
         install -m 0755 "$OVERLAY/scripts/qcom-fv-display-ondemand.sh" /usr/local/sbin/qcom-fv-display-ondemand.sh
         install -m 0755 "$OVERLAY/scripts/qcom-fv-grd-setup.sh" /usr/local/sbin/qcom-fv-grd-setup.sh
         install -m 0755 "$OVERLAY/scripts/qcom-fv-chrome-flags-sync" /usr/local/sbin/qcom-fv-chrome-flags-sync
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-osk-ext-sync" /usr/local/sbin/qcom-fv-osk-ext-sync
+        mkdir -p /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit
+        install -m 0644 "$OVERLAY/gnome-shell/extensions/qcom-fv-touch-osk@devkit/metadata.json" \
+            /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/metadata.json
+        install -m 0644 "$OVERLAY/gnome-shell/extensions/qcom-fv-touch-osk@devkit/extension.js" \
+            /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/extension.js
+        install -m 0644 "$OVERLAY/gnome-shell/extensions/qcom-fv-touch-osk@devkit/stylesheet.css" \
+            /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/stylesheet.css
+        mkdir -p /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix
+        install -m 0644 "$OVERLAY/chrome/extensions/qcom-fv-fullscreen-fix/manifest.json" \
+            /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/manifest.json
+        install -m 0644 "$OVERLAY/chrome/extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css" \
+            /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css
+        mkdir -p /usr/local/bin /etc/xdg/autostart
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-colord-srgb-sync" /usr/local/bin/qcom-fv-colord-srgb-sync
+        install -m 0644 "$OVERLAY/autostart/qcom-fv-colord-srgb.desktop" /etc/xdg/autostart/qcom-fv-colord-srgb.desktop
         install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
         install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/qcom-fv-usb-gadget-setup.sh
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/qcom-fv-usb-gadget-watch.sh
@@ -140,6 +157,10 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "$OVERLAY/src/fan-control.c"
         chmod 0755 /usr/local/sbin/fan-control
+        if [ -f "$OVERLAY/src/qcom-fv-powerkey.c" ] && command -v gcc >/dev/null 2>&1; then
+            gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/qcom-fv-powerkey -x c - < "$OVERLAY/src/qcom-fv-powerkey.c"
+            chmod 0755 /usr/local/sbin/qcom-fv-powerkey
+        fi
         if [ -f "$OVERLAY/src/qcom-fv-hdmi-in-bridge.c" ] && command -v gcc >/dev/null 2>&1; then
             gcc -O2 -Wall -Wextra -Werror -pthread -o /usr/local/sbin/qcom-fv-hdmi-in-bridge -x c - < "$OVERLAY/src/qcom-fv-hdmi-in-bridge.c"
             chmod 0755 /usr/local/sbin/qcom-fv-hdmi-in-bridge
@@ -162,6 +183,13 @@ case "$MODE" in
         install -m 0644 "$OVERLAY/udev/99-z-qcom-fv-udc-nowants.rules" /etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules
 
         mkdir -p /etc/environment.d /etc/profile.d /etc/sysctl.d /etc/tmpfiles.d /usr/share/drirc.d /etc/systemd/sleep.conf.d /etc/polkit-1/rules.d /etc/apt/apt.conf.d
+        if [ -f "$OVERLAY/apparmor/local-lsusb" ]; then
+            mkdir -p /etc/apparmor.d/local
+            install -m 0644 "$OVERLAY/apparmor/local-lsusb" /etc/apparmor.d/local/lsusb
+            if [ -f /etc/apparmor.d/lsusb ] && command -v apparmor_parser >/dev/null 2>&1; then
+                apparmor_parser -r /etc/apparmor.d/lsusb >/dev/null 2>&1 || true
+            fi
+        fi
         install -m 0644 "$OVERLAY/polkit/40-qcom-fv-remote-desktop.rules" /etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules
         install -m 0644 "$OVERLAY/apt/90qcom-fv-chrome-flags" /etc/apt/apt.conf.d/90qcom-fv-chrome-flags
         if [ -f "$BP/chrome/chrome-flags.conf" ]; then
@@ -169,6 +197,7 @@ case "$MODE" in
             install -m 0644 "$BP/chrome/chrome-flags.conf" /etc/opt/chrome/chrome-flags.conf
         fi
         /usr/local/sbin/qcom-fv-chrome-flags-sync || true
+        /usr/local/sbin/qcom-fv-osk-ext-sync || true
         install -m 0644 "$BP/systemd/sleep.conf.d/90-fv04-s2idle.conf" /etc/systemd/sleep.conf.d/90-fv04-s2idle.conf
         install -m 0644 "$OVERLAY/drirc.d/10-qcom-fv-adreno.conf" /usr/share/drirc.d/10-qcom-fv-adreno.conf
         install -m 0644 "$OVERLAY/environment.d/60-qcom-fv-gpu.conf" /etc/environment.d/60-qcom-fv-gpu.conf
@@ -202,6 +231,7 @@ case "$MODE" in
                     qcom-fv-hdmi-in-bridge.service \
                     qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                     qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
+                    qcom-fv-user-reap@.service qcom-fv-powerkey.service \
                     fan-control.service; do
             install -m 0644 "$OVERLAY/systemd/$unit" "/etc/systemd/system/$unit"
         done
@@ -222,6 +252,7 @@ case "$MODE" in
                  /etc/systemd/system/getty@tty1.service.d \
                  /etc/systemd/system/fv04-fan-key-toggle.service.d \
                  /etc/systemd/system/rc-local.service.d \
+                 /etc/systemd/system/serial-getty@.service.d \
                  /etc/systemd/system/serial-getty@ttyGS0.service.d \
                  /etc/systemd/system/bt_firmware-mount.service.d \
                  /etc/systemd/system/dsp-mount.service.d \
@@ -241,16 +272,40 @@ case "$MODE" in
             /etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf
         install -m 0644 "$OVERLAY/wireplumber/scripts/qcom-fv-rdp-audio.lua" \
             /usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua
+        if [ -d /usr/share/alsa/ucm2 ] && [ -d "$BP/ucm2/Qualcomm/sm8550/QCS8550-FV04" ]; then
+            install -d /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04 \
+                       /usr/share/alsa/ucm2/conf.d/sm8550
+            install -m 0644 "$BP/ucm2/Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
+                /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf
+            install -m 0644 "$BP/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf" \
+                /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf
+            ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
+                /usr/share/alsa/ucm2/conf.d/sm8550/QCS8550-FV04.conf
+            ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
+                /usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf
+        fi
         if command -v dconf >/dev/null 2>&1 && [ -f "$OVERLAY/dconf/00-qcom-fv-gdm" ]; then
-            mkdir -p /etc/dconf/profile /etc/dconf/db/gdm.d
+            mkdir -p /etc/dconf/profile /etc/dconf/db/gdm.d/locks
             install -m 0644 "$OVERLAY/dconf/profile-gdm" /etc/dconf/profile/gdm
             install -m 0644 "$OVERLAY/dconf/00-qcom-fv-gdm" /etc/dconf/db/gdm.d/00-qcom-fv-gdm
+            if [ -f "$OVERLAY/dconf/locks/00-qcom-fv-gdm" ]; then
+                install -m 0644 "$OVERLAY/dconf/locks/00-qcom-fv-gdm" /etc/dconf/db/gdm.d/locks/00-qcom-fv-gdm
+            fi
+            rm -f /var/lib/gdm3/seat0/config/dconf/user
             dconf update >/dev/null 2>&1 || true
         fi
         install -m 0644 "$BP/systemd/dropins/10-fv04-adbd-order.conf" \
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-grd-enable.conf" \
             /etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf
+        if [ -f "$OVERLAY/src/qcom-fv-mutter-scale.c" ] && command -v gcc >/dev/null 2>&1; then
+            mkdir -p /usr/local/lib /etc/systemd/user/org.gnome.Shell@.service.d
+            if gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-mutter-scale.so -x c - -x none -ldl < "$OVERLAY/src/qcom-fv-mutter-scale.c"; then
+                chmod 0644 /usr/local/lib/qcom-fv-mutter-scale.so
+                install -m 0644 "$OVERLAY/systemd/org.gnome.Shell@.service.d/10-qcom-fv-mutter-scale.conf" \
+                    /etc/systemd/user/org.gnome.Shell@.service.d/10-qcom-fv-mutter-scale.conf
+            fi
+        fi
         if [ -f "$OVERLAY/src/qcom-fv-grd-rdpgfx.c" ] && command -v gcc >/dev/null 2>&1; then
             mkdir -p /usr/local/lib
             if gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-grd-rdpgfx.so -x c - -x none -ldl -lpthread < "$OVERLAY/src/qcom-fv-grd-rdpgfx.c"; then
@@ -272,8 +327,10 @@ case "$MODE" in
             /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-rc-local-led.conf" \
             /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf
-        install -m 0644 "$BP/systemd/dropins/10-fv04-ttygs0-guard.conf" \
-            /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf
+        install -m 0644 "$OVERLAY/systemd/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf" \
+            /etc/systemd/system/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf
+        install -m 0644 "$OVERLAY/systemd/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf" \
+            /etc/systemd/system/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-bt-firmware-mount.conf" \
             /etc/systemd/system/bt_firmware-mount.service.d/10-fv04-bt-firmware-mount.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-dsp-mount.conf" \
@@ -292,7 +349,7 @@ case "$MODE" in
         systemd-tmpfiles --create /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf >/dev/null 2>&1 || true
         systemctl disable gnome-remote-desktop.service 2>/dev/null || true
         systemctl enable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
-                         fan-control.service fv04-bt-ready.service \
+                         fan-control.service qcom-fv-powerkey.service fv04-bt-ready.service \
                          qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
                          qcom-fv-hdmi-in-bridge.service \
                          qcom-fv-rdp-proxy.socket fv04-network-loader.service \
@@ -308,7 +365,8 @@ case "$MODE" in
         fi
         systemctl disable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                           fv04-usb-gadget-setup.service fv04-usb-gadget-watch.service \
-                          fan-control.service qcom-fv-display-ondemand.service fv04-display-ondemand.service \
+                          fan-control.service qcom-fv-powerkey.service \
+                          qcom-fv-display-ondemand.service fv04-display-ondemand.service \
                           qcom-fv-firstboot-grd.service fv04-firstboot-grd.service \
                           qcom-fv-hdmi-in-bridge.service \
                           qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
@@ -325,33 +383,46 @@ case "$MODE" in
               /etc/systemd/user/gnome-remote-desktop.service.d/10-qcom-fv-rdpgfx.conf \
               /etc/systemd/user/gnome-remote-desktop-handover.service.d/10-qcom-fv-rdpgfx.conf \
               /etc/systemd/user/gnome-remote-desktop-headless.service.d/10-qcom-fv-rdpgfx.conf \
+              /etc/systemd/user/org.gnome.Shell@.service.d/10-qcom-fv-mutter-scale.conf \
               /etc/systemd/user/wireplumber.service.d/10-qcom-fv-gdm-video-only.conf \
               /etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf \
               /usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua \
+              /usr/share/alsa/ucm2/conf.d/sm8550/QCS8550-FV04.conf \
+              /usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf \
+              /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf \
+              /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf \
               /etc/dconf/profile/gdm \
+              /etc/dconf/db/gdm.d/locks/00-qcom-fv-gdm \
               /etc/dconf/db/gdm.d/00-qcom-fv-gdm \
               /etc/systemd/system/user@.service.d/10-qcom-fv-reap-gdm.conf \
               /etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf \
               /etc/systemd/system/getty@tty1.service.d/10-fv04-getty-tty1-hotplug.conf \
               /etc/systemd/system/fv04-fan-key-toggle.service.d/10-fv04-fan-dual-kernel.conf \
               /etc/systemd/system/rc-local.service.d/10-fv04-rc-local-led.conf \
+              /etc/systemd/system/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf \
+              /etc/systemd/system/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf \
               /etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf \
               /etc/systemd/system/bt_firmware-mount.service.d/10-fv04-bt-firmware-mount.conf \
               /etc/systemd/system/dsp-mount.service.d/10-fv04-dsp-mount.conf \
               /etc/systemd/system/firmware-mount.service.d/10-fv04-firmware-mount.conf \
-              /usr/local/lib/qcom-fv-grd-rdpgfx.so
+              /usr/local/lib/qcom-fv-grd-rdpgfx.so \
+              /usr/local/lib/qcom-fv-mutter-scale.so
         rmdir /etc/systemd/system/adbd.service.d \
               /etc/systemd/system/gnome-remote-desktop.service.d \
               /etc/systemd/user/gnome-remote-desktop.service.d \
               /etc/systemd/user/gnome-remote-desktop-handover.service.d \
               /etc/systemd/user/gnome-remote-desktop-headless.service.d \
+              /etc/systemd/user/org.gnome.Shell@.service.d \
               /etc/systemd/user/wireplumber.service.d \
               /etc/wireplumber/wireplumber.conf.d \
               /etc/wireplumber \
+              /etc/dconf/db/gdm.d/locks \
+              /etc/dconf/db/gdm.d \
               /etc/systemd/system/user@.service.d \
               /etc/systemd/system/getty@tty1.service.d \
               /etc/systemd/system/fv04-fan-key-toggle.service.d \
               /etc/systemd/system/rc-local.service.d \
+              /etc/systemd/system/serial-getty@.service.d \
               /etc/systemd/system/serial-getty@ttyGS0.service.d \
               /etc/systemd/system/bt_firmware-mount.service.d \
               /etc/systemd/system/dsp-mount.service.d \
@@ -361,6 +432,9 @@ case "$MODE" in
             gnome-initial-setup-upgrade-login.service \
             gnome-initial-setup-copy-worker.service 2>/dev/null || true
         [ -x /usr/local/sbin/qcom-fv-chrome-flags-sync ] && /usr/local/sbin/qcom-fv-chrome-flags-sync --remove || true
+        rm -rf /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit \
+               /usr/share/qcom-fv-chrome-extensions
+        [ -x /usr/local/sbin/qcom-fv-osk-ext-sync ] && /usr/local/sbin/qcom-fv-osk-ext-sync || true
         rm -f /etc/systemd/system/fv04-*.service \
               /etc/systemd/system/qcom-fv-*.service \
               /etc/systemd/system/qcom-fv-*.socket \
@@ -369,12 +443,17 @@ case "$MODE" in
               /usr/local/sbin/fv04-*.sh \
               /usr/local/sbin/qcom-fv-*.sh \
               /usr/local/sbin/qcom-fv-chrome-flags-sync \
+              /usr/local/sbin/qcom-fv-osk-ext-sync \
+              /usr/local/bin/qcom-fv-colord-srgb-sync \
+              /etc/xdg/autostart/qcom-fv-colord-srgb.desktop \
               /usr/local/sbin/qcom-fv-hdmi-in-bridge \
+              /usr/local/sbin/qcom-fv-powerkey \
               /usr/local/sbin/fv04-wifi-regdom \
               /usr/local/sbin/fan-control \
               /usr/local/sbin/fv04-fan-key-toggle-dual.py \
               /usr/local/sbin/reboot_to_bootloader_clean \
               /etc/apt/apt.conf.d/90qcom-fv-chrome-flags \
+              /etc/apparmor.d/local/lsusb \
               /etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules \
               /etc/default/fv04-wifi-regdom \
               /etc/modules-load.d/fv04-mainline.conf \
@@ -403,6 +482,9 @@ case "$MODE" in
               /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf \
               /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
+        if [ -f /etc/apparmor.d/lsusb ] && command -v apparmor_parser >/dev/null 2>&1; then
+            apparmor_parser -r /etc/apparmor.d/lsusb >/dev/null 2>&1 || true
+        fi
         systemctl daemon-reload
         sync
         echo "FV04 mainline board-package units removed."

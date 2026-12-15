@@ -170,6 +170,8 @@ def main() -> int:
 
     clear_children(root / "var" / "lib" / "gdm3" / ".cache")
     clear_children(root / "var" / "lib" / "gdm3" / ".local")
+    clear_children(root / "var" / "lib" / "gdm3" / "seat0" / "config" / "dconf")
+    clear_children(root / "var" / "lib" / "gdm3" / "seat0" / "state")
 
     # 3. Clean saved Wi-Fi, Bluetooth, DHCP & transient state
     clear_children(root / "etc" / "NetworkManager" / "system-connections")

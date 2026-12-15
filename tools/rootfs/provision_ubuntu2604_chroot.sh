@@ -523,7 +523,7 @@ install -d "${TARGET_ROOT}/etc/modprobe.d" "${TARGET_ROOT}/etc/modules-load.d" \
            "${TARGET_ROOT}/etc/NetworkManager/conf.d" "${TARGET_ROOT}/usr/local/sbin" \
            "${TARGET_ROOT}/usr/local/bin" "${TARGET_ROOT}/var/lib/${BOARD}-fan" \
            "${TARGET_ROOT}/etc/dconf/profile" "${TARGET_ROOT}/etc/dconf/db/local.d" \
-           "${TARGET_ROOT}/etc/dconf/db/gdm.d"
+           "${TARGET_ROOT}/etc/dconf/db/gdm.d/locks"
 
 # Shared cross-board runtime overlays (rootfs/common/overlay-base)
 install -m 0755 "${OVERLAY_DIR}/systemd/system-sleep/qcom-fv-adbd-resume" \
@@ -542,15 +542,26 @@ install -m 0644 "${OVERLAY_DIR}/sysctl.d/60-qcom-fv-console-loglevel.conf" \
     "${TARGET_ROOT}/etc/sysctl.d/60-qcom-fv-console-loglevel.conf"
 install -m 0644 "${OVERLAY_DIR}/sysctl.d/90-qcom-fv.conf" \
     "${TARGET_ROOT}/etc/sysctl.d/90-qcom-fv.conf"
-install -d "${TARGET_ROOT}/etc/systemd/system/getty@tty1.service.d"
+install -d "${TARGET_ROOT}/etc/systemd/system/getty@tty1.service.d" \
+           "${TARGET_ROOT}/etc/systemd/system/serial-getty@.service.d" \
+           "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d"
 install -m 0644 "${OVERLAY_DIR}/systemd/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf" \
     "${TARGET_ROOT}/etc/systemd/system/getty@tty1.service.d/10-qcom-fv-tty1-hotplug.conf"
+install -m 0644 "${OVERLAY_DIR}/systemd/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf" \
+    "${TARGET_ROOT}/etc/systemd/system/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf"
+install -m 0644 "${OVERLAY_DIR}/systemd/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf" \
+    "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf"
 install -m 0644 "${OVERLAY_DIR}/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" \
     "${TARGET_ROOT}/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
 install -m 0644 "${OVERLAY_DIR}/systemd/logind.conf.d/90-qcom-fv-powerkey.conf" \
     "${TARGET_ROOT}/etc/systemd/logind.conf.d/90-qcom-fv-powerkey.conf"
 install -m 0644 "${OVERLAY_DIR}/polkit/40-qcom-fv-remote-desktop.rules" \
     "${TARGET_ROOT}/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules"
+if [[ -f "${OVERLAY_DIR}/apparmor/local-lsusb" ]]; then
+    install -d "${TARGET_ROOT}/etc/apparmor.d/local"
+    install -m 0644 "${OVERLAY_DIR}/apparmor/local-lsusb" \
+        "${TARGET_ROOT}/etc/apparmor.d/local/lsusb"
+fi
 install -d "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d"
 install -m 0644 "${OVERLAY_DIR}/systemd/udisks2.service.d/10-qcom-fv-path.conf" \
     "${TARGET_ROOT}/etc/systemd/system/udisks2.service.d/10-qcom-fv-path.conf"
@@ -565,6 +576,25 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-status-led.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-status-led.sh"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-chrome-flags-sync" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-chrome-flags-sync"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-osk-ext-sync" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-osk-ext-sync"
+install -d "${TARGET_ROOT}/usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit"
+install -m 0644 "${OVERLAY_DIR}/gnome-shell/extensions/qcom-fv-touch-osk@devkit/metadata.json" \
+    "${TARGET_ROOT}/usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/metadata.json"
+install -m 0644 "${OVERLAY_DIR}/gnome-shell/extensions/qcom-fv-touch-osk@devkit/extension.js" \
+    "${TARGET_ROOT}/usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/extension.js"
+install -m 0644 "${OVERLAY_DIR}/gnome-shell/extensions/qcom-fv-touch-osk@devkit/stylesheet.css" \
+    "${TARGET_ROOT}/usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit/stylesheet.css"
+install -d "${TARGET_ROOT}/usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix"
+install -m 0644 "${OVERLAY_DIR}/chrome/extensions/qcom-fv-fullscreen-fix/manifest.json" \
+    "${TARGET_ROOT}/usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/manifest.json"
+install -m 0644 "${OVERLAY_DIR}/chrome/extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css" \
+    "${TARGET_ROOT}/usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-colord-srgb-sync" \
+    "${TARGET_ROOT}/usr/local/bin/qcom-fv-colord-srgb-sync"
+install -d "${TARGET_ROOT}/etc/xdg/autostart"
+install -m 0644 "${OVERLAY_DIR}/autostart/qcom-fv-colord-srgb.desktop" \
+    "${TARGET_ROOT}/etc/xdg/autostart/qcom-fv-colord-srgb.desktop"
 install -m 0644 "${OVERLAY_DIR}/apt/90qcom-fv-chrome-flags" \
     "${TARGET_ROOT}/etc/apt/apt.conf.d/90qcom-fv-chrome-flags"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-eject-wrapper.sh" \
@@ -576,6 +606,7 @@ for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.servic
                    qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                    qcom-fv-status-led.service qcom-fv-usb-gadget-setup.service \
                    qcom-fv-usb-gadget-watch.service qcom-fv-usb-ncm-dhcp.service \
+                   qcom-fv-user-reap@.service qcom-fv-powerkey.service \
                    fan-control.service; do
     install -m 0644 "${OVERLAY_DIR}/systemd/${shared_unit}" \
         "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
@@ -584,6 +615,8 @@ done
 mkdir -p "${TARGET_ROOT}/usr/local/lib" "${TARGET_ROOT}/usr/local/sbin"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "${OVERLAY_DIR}/src/fan-control.c"
 chmod 0755 "${TARGET_ROOT}/usr/local/sbin/fan-control"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/qcom-fv-powerkey -x c - < "${OVERLAY_DIR}/src/qcom-fv-powerkey.c"
+chmod 0755 "${TARGET_ROOT}/usr/local/sbin/qcom-fv-powerkey"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -pthread -o /usr/local/sbin/qcom-fv-hdmi-in-bridge -x c - < "${OVERLAY_DIR}/src/qcom-fv-hdmi-in-bridge.c"
 chmod 0755 "${TARGET_ROOT}/usr/local/sbin/qcom-fv-hdmi-in-bridge"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -ldl < "${OVERLAY_DIR}/src/qcom-fv-adbd-shell.c"
@@ -592,9 +625,14 @@ chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/loca
 chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-grd-rdpgfx.so"
 chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-gdm-atfork.so -x c - -x none -ldl -lpthread < "${OVERLAY_DIR}/src/qcom-fv-gdm-atfork.c"
 chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-gdm-atfork.so"
-install -d "${TARGET_ROOT}/etc/systemd/system/gdm.service.d"
+chroot "${TARGET_ROOT}" gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-mutter-scale.so -x c - -x none -ldl < "${OVERLAY_DIR}/src/qcom-fv-mutter-scale.c"
+chmod 0644 "${TARGET_ROOT}/usr/local/lib/qcom-fv-mutter-scale.so"
+install -d "${TARGET_ROOT}/etc/systemd/system/gdm.service.d" \
+           "${TARGET_ROOT}/etc/systemd/user/org.gnome.Shell@.service.d"
 install -m 0644 "${OVERLAY_DIR}/systemd/gdm.service.d/10-qcom-fv-gdm-atfork.conf" \
     "${TARGET_ROOT}/etc/systemd/system/gdm.service.d/10-qcom-fv-gdm-atfork.conf"
+install -m 0644 "${OVERLAY_DIR}/systemd/org.gnome.Shell@.service.d/10-qcom-fv-mutter-scale.conf" \
+    "${TARGET_ROOT}/etc/systemd/user/org.gnome.Shell@.service.d/10-qcom-fv-mutter-scale.conf"
 for grd_dropin_dir in \
     "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d" \
     "${TARGET_ROOT}/etc/systemd/user/gnome-remote-desktop.service.d" \
@@ -701,7 +739,8 @@ install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-lscpu-wrapper.py" "${TARGET_ROOT}
 if [[ "${BOARD}" == "fv01" ]]; then
     install -m 0644 "${BOARD_DIR}/modules-load.d/"*.conf "${TARGET_ROOT}/etc/modules-load.d/"
     install -m 0644 "${BOARD_DIR}/config/fv01-dtoverlay.conf" "${TARGET_ROOT}/etc/fv01-dtoverlay.conf"
-    install -d "${TARGET_ROOT}/etc/profile.d" "${TARGET_ROOT}/etc/environment.d"
+    install -d "${TARGET_ROOT}/etc/profile.d" "${TARGET_ROOT}/etc/environment.d" "${TARGET_ROOT}/etc/default"
+    install -m 0644 "${BOARD_DIR}/default/fv01-wifi-regdom" "${TARGET_ROOT}/etc/default/fv01-wifi-regdom"
     install -m 0644 "${BOARD_DIR}/profile.d/fv01-vaapi.sh" "${TARGET_ROOT}/etc/profile.d/fv01-vaapi.sh"
     install -m 0644 "${BOARD_DIR}/environment.d/60-fv01-vaapi.conf" "${TARGET_ROOT}/etc/environment.d/60-fv01-vaapi.conf"
     if [[ -f "${BOARD_DIR}/chrome/chrome-flags.conf" ]]; then
@@ -710,8 +749,9 @@ if [[ "${BOARD}" == "fv01" ]]; then
     fi
     install -m 0755 "${BOARD_DIR}/scripts/fv01-dtoverlay" "${TARGET_ROOT}/usr/local/bin/fv01-dtoverlay"
     install -m 0755 "${BOARD_DIR}/scripts/fv01-eud" "${TARGET_ROOT}/usr/local/sbin/fv01-eud"
+    install -m 0755 "${BOARD_DIR}/scripts/fv01-wifi-regdom" "${TARGET_ROOT}/usr/local/sbin/fv01-wifi-regdom"
 
-    for unit in fv01-network-loader.service fv01-renesas-usb3.service fv01-bt-ready.service \
+    for unit in fv01-network-loader.service fv01-wifi-regdom.service fv01-renesas-usb3.service fv01-bt-ready.service \
                 fv01-dtoverlay.service fv01-firstboot-ssh.service adsprpcd.service cdsprpcd.service; do
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
     done
@@ -774,12 +814,9 @@ else
         install -m 0644 "${BOARD_DIR}/systemd/${unit}" "${TARGET_ROOT}/etc/systemd/system/${unit}"
     done
 
-    install -d "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d" \
-               "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d"
+    install -d "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d"
     install -m 0644 "${BOARD_DIR}/systemd/dropins/10-fv04-grd-enable.conf" \
         "${TARGET_ROOT}/etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf"
-    install -m 0644 "${BOARD_DIR}/systemd/dropins/10-fv04-ttygs0-guard.conf" \
-        "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d/10-fv04-ttygs0-guard.conf"
 
     install -d "${TARGET_ROOT}/usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04" \
                "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8550"
@@ -795,6 +832,7 @@ else
 fi
 
 chroot "${TARGET_ROOT}" /usr/local/sbin/qcom-fv-chrome-flags-sync || true
+chroot "${TARGET_ROOT}" /usr/local/sbin/qcom-fv-osk-ext-sync || true
 
 rm -rf "${TARGET_ROOT}/etc/systemd/system/adbd.service.d"
 ADBD_BIN="/usr/lib/android-sdk/platform-tools/adbd"
@@ -857,6 +895,8 @@ install -m 0644 "${OVERLAY_DIR}/dconf/profile-gdm" \
     "${TARGET_ROOT}/etc/dconf/profile/gdm"
 install -m 0644 "${OVERLAY_DIR}/dconf/00-qcom-fv-gdm" \
     "${TARGET_ROOT}/etc/dconf/db/gdm.d/00-qcom-fv-gdm"
+install -m 0644 "${OVERLAY_DIR}/dconf/locks/00-qcom-fv-gdm" \
+    "${TARGET_ROOT}/etc/dconf/db/gdm.d/locks/00-qcom-fv-gdm"
 chroot "${TARGET_ROOT}" dconf update
 
 cat > "${TARGET_ROOT}/etc/apt/apt.conf.d/10periodic" << 'EOF'
@@ -894,6 +934,7 @@ if [[ "${BOARD}" == "fv01" ]]; then
     ln -snf /etc/machine-id "${TARGET_ROOT}/var/lib/dbus/machine-id"
     BOARD_ENABLED_UNITS=(
         fv01-dtoverlay.service
+        fv01-wifi-regdom.service
         fv01-renesas-usb3.service
         fv01-firstboot-setcaps.service
         fv01-firstboot-ssh.service
@@ -929,6 +970,7 @@ chroot "${TARGET_ROOT}" systemctl enable \
     adbd.service \
     qcom-fv-usb-gadget-watch.service \
     qcom-fv-usb-ncm-dhcp.service \
+    qcom-fv-powerkey.service \
     fan-control.service \
     adsprpcd.service \
     cdsprpcd.service \
