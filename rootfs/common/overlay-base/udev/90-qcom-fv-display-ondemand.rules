@@ -1,3 +1,6 @@
 # Start GDM desktop on demand whenever a physical DRM display (HDMI/DP/DSI) is hot-plugged;
 # on unplug, schedule a delayed check that stops GDM only when no RDP clients or user GUI sessions remain.
 ACTION=="change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{HOTPLUG}=="1", RUN+="/usr/bin/systemctl start --no-block qcom-fv-display-ondemand.service"
+
+# Shorten non-DDC DSI/DPI panel runtime-PM autosuspend from 1000 ms to 100 ms so DPMS blanking cuts physical backlight promptly.
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="panel-dsi*", TEST=="power/autosuspend_delay_ms", ATTR{power/autosuspend_delay_ms}="100"

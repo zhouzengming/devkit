@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "DevKit Fullscreen Video Viewport Fix",
+  "version": "1.0.0",
+  "description": "Clamp hardcoded desktop min-height and enforce black letterbox background inside HTML5 fullscreen video containers.",
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*",
+        "file:///*"
+      ],
+      "css": [
+        "fullscreen-fix.css"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

@@ -1,6 +1,10 @@
 [org/gnome/desktop/sound]
 event-sounds=false
 
+[org/gnome/shell]
+disable-user-extensions=false
+enabled-extensions=['qcom-fv-touch-osk@devkit']
+
 [org/gnome/settings-daemon/plugins/media-keys]
 volume-up=@as []
 volume-up-static=@as []

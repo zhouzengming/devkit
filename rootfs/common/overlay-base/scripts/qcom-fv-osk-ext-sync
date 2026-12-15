@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Idempotently register qcom-fv-touch-osk@devkit in Ubuntu's GNOME Shell mode
+definition (/usr/share/gnome-shell/modes/ubuntu.json) when present, so the
+touchscreen On-Screen Keyboard helper remains active for all users across
+gnome-shell package upgrades.
+"""
+import json
+from pathlib import Path
+
+EXT_UUID = "qcom-fv-touch-osk@devkit"
+EXT_DIR = Path("/usr/share/gnome-shell/extensions") / EXT_UUID
+MODE_FILE = Path("/usr/share/gnome-shell/modes/ubuntu.json")
+
+
+def main() -> int:
+    if not MODE_FILE.is_file():
+        return 0
+    try:
+        data = json.loads(MODE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+
+    exts = data.get("enabledExtensions")
+    if not isinstance(exts, list):
+        return 0
+
+    changed = False
+    if EXT_DIR.is_dir():
+        if EXT_UUID not in exts:
+            exts.append(EXT_UUID)
+            changed = True
+    else:
+        if EXT_UUID in exts:
+            exts.remove(EXT_UUID)
+            changed = True
+
+    if changed:
+        tmp = MODE_FILE.with_suffix(".json.devkit-tmp")
+        tmp.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8", newline="\n")
+        tmp.chmod(0o644)
+        tmp.replace(MODE_FILE)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

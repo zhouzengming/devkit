@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * DevKit Fullscreen Video Viewport & Letterbox Fix
+ *
+ * 1. Enforce a pure black background on HTML5 fullscreen roots and backdrops so
+ *    non-16:9 displays (such as 800x480 16:10 DSI panels) never expose white or
+ *    transparent page theme backgrounds in top/bottom letterbox areas.
+ * 2. Reset hardcoded desktop min-height (e.g. min-height: 600px assuming >=768p
+ *    PC monitors) along the ancestor wrapper chain containing <video> inside
+ *    :fullscreen, without touching popups, dropdown menus, or scrollable side
+ *    panels that do not wrap <video>.
+ * 3. For dedicated (non-document-root) fullscreen player containers, clamp the
+ *    <video> wrapper chain to 100vh and enforce a black background behind <video>
+ *    (fixing sites like Bilibili Live pure_room_root where JS sets inline
+ *    background: transparent on the player mounter over a white parent box).
+ */
+
+:fullscreen,
+:fullscreen::backdrop,
+:-webkit-full-screen {
+  background-color: #000 !important;
+}
+
+:fullscreen:has(video),
+:fullscreen :has(video),
+:fullscreen video,
+:-webkit-full-screen:has(video),
+:-webkit-full-screen :has(video),
+:-webkit-full-screen video {
+  min-height: 0 !important;
+}
+
+:not(:root):not(body):fullscreen :has(video),
+:not(:root):not(body):fullscreen video,
+:not(:root):not(body):-webkit-full-screen :has(video),
+:not(:root):not(body):-webkit-full-screen video {
+  max-height: 100vh !important;
+  background-color: #000 !important;
+  border-radius: 0 !important;
+}
+
+body.fullscreen-fix #fullscreen-container .player-section,
+body.player-full-win #fullscreen-container .player-section {
+  min-height: 0 !important;
+  background-color: #000 !important;
+  border-radius: 0 !important;
+}
+
+body.fullscreen-fix #fullscreen-container .live-player-mounter,
+body.player-full-win #fullscreen-container .live-player-mounter {
+  background-color: #000 !important;
+}

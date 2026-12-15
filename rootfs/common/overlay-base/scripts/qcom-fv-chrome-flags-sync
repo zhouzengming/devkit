@@ -11,8 +11,153 @@ DIVERTED="/opt/google/chrome/google-chrome.real"
 PKG_TAG="devkit-chrome-flags"
 MARKER="# devkit-chrome-flags-wrapper"
 
+EXT_BASE="/usr/share/qcom-fv-chrome-extensions"
+EXT_SRC="${EXT_BASE}/qcom-fv-fullscreen-fix"
+EXT_PEM="${EXT_BASE}/qcom-fv-fullscreen-fix.pem"
+EXT_CRX="${EXT_BASE}/qcom-fv-fullscreen-fix.crx"
+EXT_XML="${EXT_BASE}/updates.xml"
+CHROME_POLICY="/etc/opt/chrome/policies/managed/qcom-fv-fullscreen-fix.json"
+CHROMIUM_POLICY="/etc/chromium/policies/managed/qcom-fv-fullscreen-fix.json"
+
 has_diversion() {
     dpkg-divert --list "$TARGET" 2>/dev/null | grep -Fq "$DIVERTED"
+}
+
+remove_fullscreen_ext() {
+    rm -f "$CHROME_POLICY" "$CHROMIUM_POLICY" "$EXT_CRX" "$EXT_PEM" "$EXT_XML"
+    rmdir /etc/opt/chrome/policies/managed /etc/opt/chrome/policies \
+          /etc/chromium/policies/managed /etc/chromium/policies 2>/dev/null || true
+}
+
+sync_fullscreen_ext() {
+    [ -f "${EXT_SRC}/manifest.json" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    command -v openssl >/dev/null 2>&1 || return 0
+
+    python3 - "$EXT_SRC" "$EXT_PEM" "$EXT_CRX" "$EXT_XML" \
+              "$CHROME_POLICY" "$CHROMIUM_POLICY" "$TARGET" "$DIVERTED" << 'PYEOF'
+import hashlib
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import zipfile
+
+ext_src, pem_path, crx_path, xml_path, chrome_pol, chromium_pol, target, diverted = sys.argv[1:9]
+
+def varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+def pb_bytes(field_no: int, data: bytes) -> bytes:
+    return varint((field_no << 3) | 2) + varint(len(data)) + data
+
+def atomic_write(path: str, data: bytes, mode: int) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.devkit-tmp.{os.getpid()}"
+    with open(tmp, "wb") as fp:
+        fp.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+with open(os.path.join(ext_src, "manifest.json"), "r", encoding="utf-8") as fp:
+    version = json.load(fp).get("version", "1.0.0")
+
+if not os.path.exists(pem_path):
+    os.makedirs(os.path.dirname(pem_path), exist_ok=True)
+    tmp_pem = f"{pem_path}.devkit-tmp.{os.getpid()}"
+    subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", tmp_pem],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    os.chmod(tmp_pem, 0o600)
+    os.replace(tmp_pem, pem_path)
+else:
+    os.chmod(pem_path, 0o600)
+
+pub_der = subprocess.run(
+    ["openssl", "rsa", "-in", pem_path, "-pubout", "-outform", "DER"],
+    check=True,
+    capture_output=True,
+).stdout
+crx_id = hashlib.sha256(pub_der).digest()[:16]
+ext_id = "".join(chr(ord("a") + (b >> 4)) + chr(ord("a") + (b & 0xf)) for b in crx_id)
+
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    for root, _, files in sorted(os.walk(ext_src)):
+        for fn in sorted(files):
+            ap = os.path.join(root, fn)
+            rp = os.path.relpath(ap, ext_src).replace("\\", "/")
+            zi = zipfile.ZipInfo(rp, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            with open(ap, "rb") as src_fp:
+                zf.writestr(zi, src_fp.read())
+zip_bytes = buf.getvalue()
+
+signed_data = pb_bytes(1, crx_id)
+to_sign = b"CRX3 SignedData\x00" + struct.pack("<I", len(signed_data)) + signed_data + zip_bytes
+sig = subprocess.run(
+    ["openssl", "dgst", "-sha256", "-sign", pem_path],
+    input=to_sign,
+    check=True,
+    capture_output=True,
+).stdout
+
+asym_proof = pb_bytes(1, pub_der) + pb_bytes(2, sig)
+crx_header = pb_bytes(2, asym_proof) + pb_bytes(10000, signed_data)
+crx_bytes = b"Cr24" + struct.pack("<II", 3, len(crx_header)) + crx_header + zip_bytes
+atomic_write(crx_path, crx_bytes, 0o644)
+
+xml_text = (
+    "<?xml version='1.0' encoding='UTF-8'?>\n"
+    "<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>\n"
+    f"  <app appid='{ext_id}'>\n"
+    f"    <updatecheck codebase='file://{crx_path}' version='{version}' />\n"
+    "  </app>\n"
+    "</gupdate>\n"
+)
+atomic_write(xml_path, xml_text.encode("utf-8"), 0o644)
+
+policy_bytes = (
+    json.dumps(
+        {
+            "ExtensionSettings": {
+                ext_id: {
+                    "installation_mode": "normal_installed",
+                    "update_url": f"file://{xml_path}",
+                }
+            }
+        },
+        indent=2,
+    )
+    + "\n"
+).encode("utf-8")
+
+if os.path.isdir("/etc/opt/chrome") or os.path.exists(target) or os.path.exists(diverted):
+    atomic_write(chrome_pol, policy_bytes, 0o644)
+
+if (
+    os.path.isdir("/etc/chromium")
+    or os.path.exists("/usr/bin/chromium")
+    or os.path.exists("/usr/bin/chromium-browser")
+):
+    atomic_write(chromium_pol, policy_bytes, 0o644)
+elif os.path.exists(chromium_pol):
+    os.remove(chromium_pol)
+PYEOF
 }
 
 remove_wrapper() {
@@ -25,9 +170,12 @@ remove_wrapper() {
 }
 
 if [ "${1:-}" = "--remove" ]; then
+    remove_fullscreen_ext
     remove_wrapper
     exit 0
 fi
+
+sync_fullscreen_ext || true
 
 # If Google Chrome is not installed (or was just removed via apt), clean up any orphaned diversion.
 if [ ! -e "$TARGET" ] && [ ! -e "$DIVERTED" ]; then

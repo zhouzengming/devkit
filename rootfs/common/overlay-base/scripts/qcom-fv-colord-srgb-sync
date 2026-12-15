@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Automatically assign the system standard sRGB ICC profile to EDID-less
+# embedded MIPI DSI / DPI displays in colord so GNOME/Mutter Night Light
+# hardware GAMMA_LUT works out-of-the-box without an EDID EEPROM.
+set -eu
+
+SRGB_ICC="/usr/share/color/icc/colord/sRGB.icc"
+command -v colormgr >/dev/null 2>&1 || exit 0
+[ -r "$SRGB_ICC" ] || exit 0
+
+# Quick exit if no DPI-* or DSI-* DRM connector is currently connected.
+has_edidless_panel=0
+for st in /sys/class/drm/card*-DPI-*/status /sys/class/drm/card*-DSI-*/status; do
+    [ -r "$st" ] || continue
+    if [ "$(cat "$st" 2>/dev/null || true)" = "connected" ]; then
+        edid_file="$(dirname "$st")/edid"
+        if [ ! -s "$edid_file" ]; then
+            has_edidless_panel=1
+            break
+        fi
+    fi
+done
+[ "$has_edidless_panel" -eq 1 ] || exit 0
+
+PROF_PATH="$(colormgr find-profile-by-filename "$SRGB_ICC" 2>/dev/null | awk '/Object Path:/{print $3; exit}')"
+[ -n "$PROF_PATH" ] || exit 0
+
+# Wait up to ~6s for gnome-shell to register its temp xrandr-DPI-*/DSI-* device in colord.
+attempt=0
+while [ "$attempt" -lt 12 ]; do
+    found_dev=0
+    for conn_dir in /sys/class/drm/card*-DPI-* /sys/class/drm/card*-DSI-*; do
+        [ -d "$conn_dir" ] || continue
+        [ "$(cat "$conn_dir/status" 2>/dev/null || true)" = "connected" ] || continue
+        [ ! -s "$conn_dir/edid" ] || continue
+        xrandr_name="$(basename "$conn_dir" | sed 's/^card[0-9]*-//')"
+        dev_info="$(colormgr find-device-by-property XRANDR_name "$xrandr_name" 2>/dev/null || true)"
+        [ -n "$dev_info" ] || continue
+        found_dev=1
+        if ! printf '%s\n' "$dev_info" | grep -q 'Profile 1:'; then
+            dev_path="$(printf '%s\n' "$dev_info" | awk '/Object Path:/{print $3; exit}')"
+            if [ -n "$dev_path" ]; then
+                colormgr device-add-profile "$dev_path" "$PROF_PATH" >/dev/null 2>&1 || true
+                colormgr device-make-profile-default "$dev_path" "$PROF_PATH" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    [ "$found_dev" -eq 1 ] && exit 0
+    attempt=$((attempt + 1))
+    sleep 0.5
+done
+exit 0

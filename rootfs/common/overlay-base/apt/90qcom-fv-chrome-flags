@@ -1,2 +1,2 @@
-// Keep /opt/google/chrome/google-chrome chrome-flags.conf wrapper synced across apt installs/upgrades.
-DPkg::Post-Invoke { "if [ -x /usr/local/sbin/qcom-fv-chrome-flags-sync ]; then /usr/local/sbin/qcom-fv-chrome-flags-sync || true; fi"; };
+// Keep /opt/google/chrome/google-chrome chrome-flags.conf wrapper and GNOME touch OSK mode entry synced across apt installs/upgrades.
+DPkg::Post-Invoke { "if [ -x /usr/local/sbin/qcom-fv-chrome-flags-sync ]; then /usr/local/sbin/qcom-fv-chrome-flags-sync || true; fi; if [ -x /usr/local/sbin/qcom-fv-osk-ext-sync ]; then /usr/local/sbin/qcom-fv-osk-ext-sync || true; fi"; };

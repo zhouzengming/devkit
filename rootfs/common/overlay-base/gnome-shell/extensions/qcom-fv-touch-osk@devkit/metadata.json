@@ -1,0 +1,18 @@
+{
+  "uuid": "qcom-fv-touch-osk@devkit",
+  "name": "DevKit Touch On-Screen Keyboard Auto-Show",
+  "description": "Automatically opens GNOME On-Screen Keyboard for Wayland text-input-v3 apps (Chrome/Chromium/Electron) and fixes low-height display (e.g. 800x480 DSI) keyboard bottom-row clipping with a compact layout.",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "session-modes": [
+    "user",
+    "ubuntu",
+    "unlock-dialog",
+    "gdm"
+  ]
+}

@@ -9,6 +9,7 @@ idle-dim=false
 
 [org.gnome.shell]
 last-selected-power-profile='balanced'
+enabled-extensions=['qcom-fv-touch-osk@devkit']
 
 [org.gnome.desktop.session]
 idle-delay=0

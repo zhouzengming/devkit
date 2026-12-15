@@ -12,6 +12,7 @@ PUBLIC_RDP_PORT="${PUBLIC_RDP_PORT:-3389}"
 BACKEND_RDP_PORT="${BACKEND_RDP_PORT:-3390}"
 REAP_UNIT="qcom-fv-desktop-reap"
 LOCK_FILE="/run/qcom-fv-display-ondemand.lock"
+MANUAL_STOP_FLAG="/run/qcom-fv-gdm-manual-stop"
 
 scan_connected_display() {
     [ ! -e /run/qcom-fv-ignore-drm-test ] || return 1
@@ -55,7 +56,10 @@ find_connected_display() {
 
 wait_fbcon_settled() {
     i=0
-    while [ ! -e /dev/fb0 ] && [ "$i" -lt 8 ]; do
+    while [ "$i" -lt 8 ]; do
+        if [ -e /dev/fb0 ] && { [ ! -f /sys/class/vtconsole/vtcon1/bind ] || [ "$(cat /sys/class/vtconsole/vtcon1/bind 2>/dev/null || echo 0)" = "1" ]; }; then
+            break
+        fi
         sleep 0.25
         i=$((i + 1))
     done
@@ -68,6 +72,15 @@ is_post_boot_hotplug() {
 cancel_pending_reap() {
     systemctl stop "${REAP_UNIT}.timer" "${REAP_UNIT}.service" 2>/dev/null || true
     systemctl reset-failed "${REAP_UNIT}.timer" "${REAP_UNIT}.service" 2>/dev/null || true
+}
+
+restore_tty1_console() {
+    if [ -e /dev/fb0 ]; then
+        if [ "$(cat /sys/class/tty/tty0/active 2>/dev/null || true)" != "tty1" ]; then
+            chvt 1 2>/dev/null || true
+        fi
+        systemctl start --no-block getty@tty1.service 2>/dev/null || true
+    fi
 }
 
 schedule_reap_timer() {
@@ -126,11 +139,16 @@ case "$cmd" in
             QCOM_FV_DISPLAY_LOCKED=1 exec flock -n "$LOCK_FILE" "$0" check || exit 0
         fi
         if systemctl is-active --quiet gdm.service; then
+            rm -f "$MANUAL_STOP_FLAG"
             if conn=$(scan_connected_display); then
                 cancel_pending_reap
             else
                 schedule_reap_timer 30s
             fi
+            exit 0
+        fi
+        if [ -e "$MANUAL_STOP_FLAG" ]; then
+            echo "qcom-fv-display-ondemand: gdm manually stopped; skipping hotplug auto-start"
             exit 0
         fi
         conn=""
@@ -171,6 +189,7 @@ case "$cmd" in
         fi
         ;;
     ensure-rdp-backend)
+        rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
         if [ -x /usr/local/sbin/qcom-fv-grd-setup.sh ]; then
             /usr/local/sbin/qcom-fv-grd-setup.sh
@@ -208,6 +227,7 @@ case "$cmd" in
         fi
         echo "qcom-fv-display-ondemand: no connected display, no RDP traffic, and no logged-in desktop sessions; stopping gnome-remote-desktop.service and gdm.service"
         systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        restore_tty1_console
         ;;
     status)
         if conn=$(find_connected_display cached); then
@@ -215,21 +235,31 @@ case "$cmd" in
         else
             echo "display   : none connected"
         fi
-        echo "gdm       : $(systemctl is-active gdm.service 2>/dev/null || true)"
+        echo "gdm       : $(systemctl is-active gdm.service 2>/dev/null || true)$([ -e "$MANUAL_STOP_FLAG" ] && printf ' (manual-stop)' || true)"
+        echo "tty1      : $(systemctl is-active getty@tty1.service 2>/dev/null || true) (active_vt=$(cat /sys/class/tty/tty0/active 2>/dev/null || echo unknown))"
         echo "grd       : $(systemctl is-active gnome-remote-desktop.service 2>/dev/null || true)"
         echo "rdp-3389  : $(systemctl is-active qcom-fv-rdp-proxy.socket 2>/dev/null || true) (proxy: $(systemctl is-active qcom-fv-rdp-proxy.service 2>/dev/null || true))"
         echo "default   : $(systemctl get-default 2>/dev/null || true)"
         ;;
-    start)
+    start|manual-start)
+        rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
         systemctl start gdm.service
         ;;
     stop)
+        rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
         systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        restore_tty1_console
+        ;;
+    manual-stop)
+        : > "$MANUAL_STOP_FLAG"
+        cancel_pending_reap
+        systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        restore_tty1_console
         ;;
     *)
-        echo "Usage: $0 [check|ensure-rdp-backend|schedule-reap [delay]|reap|status|start|stop]" >&2
+        echo "Usage: $0 [check|ensure-rdp-backend|schedule-reap [delay]|reap|status|start|manual-start|stop|manual-stop]" >&2
         exit 2
         ;;
 esac

@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule On-Demand GDM Auto-Reap After User Manager %i Stops
+BindsTo=user@%i.service
+After=user@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=-/usr/local/sbin/qcom-fv-display-ondemand.sh schedule-reap 15s

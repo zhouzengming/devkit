@@ -665,7 +665,7 @@ index 1b13105..ec51a02 100644
      auto start = std::chrono::steady_clock::now();
      std::shared_ptr<Memory> slot;
 diff --git a/src/encoder.cpp b/src/encoder.cpp
-index c78ff5c..76b5ee1 100644
+index 55a8dc2..3e1656a 100644
 --- a/src/encoder.cpp
 +++ b/src/encoder.cpp
 @@ -1,6 +1,8 @@
@@ -690,7 +690,7 @@ index c78ff5c..76b5ee1 100644
  
  namespace irisva {
  namespace {
-@@ -200,7 +206,7 @@ void validate(const EncodeSettings &s, const EncodePicture &p, unsigned width, u
+@@ -215,7 +221,7 @@ void validate(const EncodeSettings &s, const EncodePicture &p, unsigned width, u
  }
  } // namespace
  
@@ -699,7 +699,7 @@ index c78ff5c..76b5ee1 100644
      std::vector<std::string> paths;
      if (const char *p = std::getenv("IRIS_VAAPI_ENCODER_DEVICE"))
          paths.emplace_back(p);
-@@ -216,21 +222,27 @@ std::string find_encoder_device() {
+@@ -231,21 +237,27 @@ std::string find_encoder_device() {
          if (fd < 0)
              continue;
          v4l2_capability cap{};
@@ -737,7 +737,7 @@ index c78ff5c..76b5ee1 100644
      }
      return {};
  }
-@@ -272,6 +284,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -287,6 +299,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
                  seq.vui_fields.bits.vui_timing_info_present_flag) {
                  s.fps_num = seq.vui_time_scale;
                  s.fps_den = seq.vui_num_units_in_tick;
@@ -748,7 +748,7 @@ index c78ff5c..76b5ee1 100644
              }
              if (!s.bitrate)
                  s.bitrate = s.peak_bitrate = seq.bits_per_second;
-@@ -285,6 +301,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -300,6 +316,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
                    "invalid encoder timing", VA_STATUS_ERROR_INVALID_PARAMETER);
              s.fps_num = s.sequence.time_scale;
              s.fps_den = s.sequence.num_units_in_tick * 2;
@@ -759,7 +759,7 @@ index c78ff5c..76b5ee1 100644
          }
          if (!s.bitrate)
              s.bitrate = s.peak_bitrate = s.sequence.bits_per_second;
-@@ -331,8 +351,12 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -346,8 +366,12 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
              s.bitrate = s.rate_control == VA_RC_VBR && rc.target_percentage
                              ? uint64_t(rc.bits_per_second) * rc.target_percentage / 100
                              : rc.bits_per_second;
@@ -773,7 +773,7 @@ index c78ff5c..76b5ee1 100644
              break;
          }
          case VAEncMiscParameterTypeFrameRate: {
-@@ -341,6 +365,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -356,6 +380,10 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
                    VA_STATUS_ERROR_UNIMPLEMENTED);
              s.fps_num = fr.framerate & 0xffff;
              s.fps_den = std::max(1u, fr.framerate >> 16);
@@ -784,7 +784,7 @@ index c78ff5c..76b5ee1 100644
              break;
          }
          case VAEncMiscParameterTypeQualityLevel: {
-@@ -354,25 +382,88 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
+@@ -369,25 +397,88 @@ void render_encode_buffer(EncodeSettings &s, EncodePicture &p, const Buffer &b)
              // rate-control buffer; HRD values are advisory for this backend.
              (void)parameter<VAEncMiscParameterHRD>(b, off);
              break;
@@ -855,7 +855,7 @@ index c78ff5c..76b5ee1 100644
 +        ~Job() {
 +            release_input();
 +        }
-+    };
+     };
 +    struct PendingSubmit {
 +        unsigned index;
 +        uint64_t token;
@@ -865,7 +865,7 @@ index c78ff5c..76b5ee1 100644
 +        bool needs_cache_sync;
 +        std::shared_ptr<Memory> memory;
 +        std::shared_ptr<Job> job;
-     };
++    };
 +    std::mutex state_mutex;
 +    std::condition_variable submit_cv;
 +    std::deque<PendingSubmit> submit_queue;
@@ -876,7 +876,7 @@ index c78ff5c..76b5ee1 100644
      std::vector<std::shared_ptr<Memory>> staging;
      std::vector<std::shared_ptr<Job>> slots;
      std::map<uint64_t, std::shared_ptr<Job>> jobs;
-@@ -388,16 +479,161 @@ struct Encoder::Impl {
+@@ -404,16 +495,161 @@ struct Encoder::Impl {
      std::array<int, 3> filter{};
      std::vector<std::shared_ptr<Memory>> capture, raw;
  
@@ -1039,7 +1039,7 @@ index c78ff5c..76b5ee1 100644
      void control(unsigned id, int value) {
          v4l2_control ctrl{};
          ctrl.id = id;
-@@ -405,6 +641,18 @@ struct Encoder::Impl {
+@@ -421,6 +657,18 @@ struct Encoder::Impl {
          trace("encoder control id=%#x value=%d", id, value);
          checked(fd, VIDIOC_S_CTRL, &ctrl, "encoder S_CTRL");
      }
@@ -1058,7 +1058,7 @@ index c78ff5c..76b5ee1 100644
      void configure_deblocking() {
          const int ids[] = {settings.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE
                                           : V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_MODE,
-@@ -452,7 +700,10 @@ struct Encoder::Impl {
+@@ -468,7 +716,10 @@ struct Encoder::Impl {
          q.plane.length = capture[index]->size;
          checked(fd, VIDIOC_QBUF, &q.buffer, "encoder QBUF CAPTURE");
      }
@@ -1070,7 +1070,7 @@ index c78ff5c..76b5ee1 100644
          if (fd >= 0) {
              unsigned type = OUTPUT;
              if (output_on)
-@@ -465,18 +716,30 @@ struct Encoder::Impl {
+@@ -481,18 +732,30 @@ struct Encoder::Impl {
          }
          failed = true;
          // STREAMOFF must precede release of imported input storage.
@@ -1105,7 +1105,7 @@ index c78ff5c..76b5ee1 100644
          try {
              for (;;) {
                  QueueBuffer q(OUTPUT, 0, import);
-@@ -486,10 +749,12 @@ struct Encoder::Impl {
+@@ -502,10 +765,12 @@ struct Encoder::Impl {
                      break;
                  }
                  check(q.buffer.index < slots.size() && slots[q.buffer.index] &&
@@ -1118,7 +1118,7 @@ index c78ff5c..76b5ee1 100644
                  // OUTPUT DQBUF returns ownership of the raw slot even if the
                  // corresponding coded output is still in the hardware pipeline.
                  slots[q.buffer.index].reset();
-@@ -508,19 +773,24 @@ struct Encoder::Impl {
+@@ -524,19 +789,24 @@ struct Encoder::Impl {
                        "invalid encoder bitstream range", VA_STATUS_ERROR_ENCODING_ERROR);
                  unsigned size = q.plane.bytesused - q.plane.data_offset;
                  if (size) {
@@ -1151,7 +1151,7 @@ index c78ff5c..76b5ee1 100644
                      output.coded.buf = output.data.data();
                      job.frame_done = true;
                  }
-@@ -530,7 +800,7 @@ struct Encoder::Impl {
+@@ -546,7 +816,7 @@ struct Encoder::Impl {
                  auto &job = *it->second;
                  if (job.input_done && job.frame_done) {
                      job.output->coded_ready = true;
@@ -1160,7 +1160,7 @@ index c78ff5c..76b5ee1 100644
                      trace("encoded token=%llu bytes=%u", (unsigned long long)it->first,
                            job.output->coded.size);
                      it = jobs.erase(it);
-@@ -539,56 +809,86 @@ struct Encoder::Impl {
+@@ -555,56 +825,86 @@ struct Encoder::Impl {
                  }
              }
          } catch (const Error &error) {
@@ -1265,7 +1265,7 @@ index c78ff5c..76b5ee1 100644
      // VA contexts may use macroblock-aligned dimensions (FFmpeg does this).
      // The sequence crop determines the visible dimensions sent to Iris.
      if (!s.hevc) {
-@@ -621,7 +921,12 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+@@ -637,7 +937,12 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
      auto impl = std::make_unique<Impl>(
          width, height, s, s.hevc ? 1 : p.params.pic_fields.bits.entropy_coding_mode_flag);
      auto &e = *impl;
@@ -1278,7 +1278,7 @@ index c78ff5c..76b5ee1 100644
      e.render_fd = fcntl(render_fd, F_DUPFD_CLOEXEC, 0);
      check(e.render_fd >= 0, "duplicate encoder DRM fd");
      int coherent = 0;
-@@ -664,8 +969,9 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+@@ -687,8 +992,9 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
      if (s.hevc) {
          e.control(V4L2_CID_MPEG_VIDEO_HEVC_PROFILE, main10 ? V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10
                                                             : V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN);
@@ -1289,7 +1289,7 @@ index c78ff5c..76b5ee1 100644
          v4l2_queryctrl tier{};
          tier.id = V4L2_CID_MPEG_VIDEO_HEVC_TIER;
          int ret = call(e.fd, VIDIOC_QUERYCTRL, &tier);
-@@ -682,31 +988,60 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+@@ -705,24 +1011,48 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
                    : profile == VAProfileH264Main
                        ? V4L2_MPEG_VIDEO_H264_PROFILE_MAIN
                        : V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE);
@@ -1323,9 +1323,7 @@ index c78ff5c..76b5ee1 100644
 +                       : int(s.peak_bitrate);
 +        e.control(V4L2_CID_MPEG_VIDEO_BITRATE, br);
 +        e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, peak);
-     }
--    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, s.min_qp);
--    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, s.max_qp);
++    }
 +    int init_qp = s.hevc ? int(p.hevc_params.pic_init_qp) + p.hevc_slices.front().slice_qp_delta
 +                         : int(p.params.pic_init_qp) + p.slices.front().slice_qp_delta;
 +    init_qp = std::clamp(init_qp, 1, 51);
@@ -1339,26 +1337,15 @@ index c78ff5c..76b5ee1 100644
 +                         : V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP,
 +                  init_qp);
 +        e.current_qp = init_qp;
-+    }
+     }
+-    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, s.min_qp);
+-    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, s.max_qp);
 +    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, min_qp);
 +    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, max_qp);
      e.configure_deblocking();
-     for (unsigned type : {CAPTURE, OUTPUT}) {
-         v4l2_streamparm parm{};
-         parm.type = type;
-         parm.parm.output.timeperframe.numerator = s.fps_den;
-         parm.parm.output.timeperframe.denominator = s.fps_num;
--        checked(e.fd, VIDIOC_S_PARM, &parm, "encoder S_PARM");
-+        if (type == CAPTURE && is_venus) {
-+            if (call(e.fd, VIDIOC_S_PARM, &parm) < 0)
-+                check(errno == EINVAL, "encoder S_PARM CAPTURE", VA_STATUS_ERROR_ENCODING_ERROR);
-+        } else {
-+            checked(e.fd, VIDIOC_S_PARM, &parm, "encoder S_PARM");
-+        }
-     }
+     set_frame_interval(e.fd, s.fps_num, s.fps_den, e.capture_interval);
      // Iris sizes coded buffers differently when rate control is disabled.
-     // Refresh CAPTURE after controls, before allocating either queue.
-@@ -716,11 +1051,13 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
+@@ -733,11 +1063,13 @@ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAP
      fmt.fmt.pix_mp.height = height;
      fmt.fmt.pix_mp.pixelformat = s.hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
      checked(e.fd, VIDIOC_S_FMT, &fmt, "encoder refresh CAPTURE format");
@@ -1373,7 +1360,7 @@ index c78ff5c..76b5ee1 100644
          checked(e.fd, VIDIOC_REQBUFS, &req, "encoder REQBUFS");
          check(req.count && req.count <= 64, "invalid encoder buffer count");
          if (type == OUTPUT) {
-@@ -777,6 +1114,7 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+@@ -794,6 +1126,7 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
                                              const std::shared_ptr<Buffer> &coded) {
      auto &output = *coded;
      auto &e = *impl_;
@@ -1381,7 +1368,7 @@ index c78ff5c..76b5ee1 100644
      check(!e.failed, "encoder session failed; create a new context",
            VA_STATUS_ERROR_ENCODING_ERROR);
      validate(s, p, e.width, e.height);
-@@ -832,17 +1170,17 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+@@ -847,32 +1180,44 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
      int qp = s.hevc ? int(p.hevc_params.pic_init_qp) + p.hevc_slices.front().slice_qp_delta
                      : int(p.params.pic_init_qp) + p.slices.front().slice_qp_delta;
      check(qp >= 1 && qp <= 51, "invalid encode picture QP", VA_STATUS_ERROR_INVALID_PARAMETER);
@@ -1392,11 +1379,43 @@ index c78ff5c..76b5ee1 100644
 +    check(!output.encode_task || !output.encode_task->pending.load(std::memory_order_acquire),
 +          "coded buffer is pending", VA_STATUS_ERROR_SURFACE_BUSY);
      try {
++        const bool fps_changed = s.fps_num != e.settings.fps_num || s.fps_den != e.settings.fps_den;
++        const bool br_changed =
++            s.rate_control != VA_RC_CQP &&
++            (s.bitrate != e.settings.bitrate || s.peak_bitrate != e.settings.peak_bitrate);
          // Scalar V4L2 controls have no per-request association. Drain before a
-         // QP change or forced IDR so they cannot affect an earlier queued frame.
-         if ((s.rate_control == VA_RC_CQP && qp != e.current_qp) || (intra && e.token))
+-        // QP change or forced IDR so they cannot affect an earlier queued frame.
+-        if ((s.rate_control == VA_RC_CQP && qp != e.current_qp) || (intra && e.token))
 -            e.finish();
+-        if (s.fps_num != e.settings.fps_num || s.fps_den != e.settings.fps_den) {
++        // QP, bitrate/fps change, or forced IDR so they cannot affect an earlier queued frame.
++        if ((s.rate_control == VA_RC_CQP && qp != e.current_qp) || (intra && e.token) ||
++            fps_changed || br_changed)
 +            e.finish_locked(lock);
++        if (fps_changed) {
+             set_frame_interval(e.fd, s.fps_num, s.fps_den, e.capture_interval);
+             e.settings.fps_num = s.fps_num;
+             e.settings.fps_den = s.fps_den;
++            e.dvfs_boosted = false;
+         }
+         if (s.rate_control != VA_RC_CQP) {
++            int br = e.is_venus ? e.clamp_control(V4L2_CID_MPEG_VIDEO_BITRATE, int(s.bitrate))
++                                : int(s.bitrate);
++            int peak = e.is_venus
++                           ? std::max(br, e.clamp_control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK,
++                                                          int(s.peak_bitrate)))
++                           : int(s.peak_bitrate);
+             if (s.bitrate != e.settings.bitrate) {
+-                e.control(V4L2_CID_MPEG_VIDEO_BITRATE, s.bitrate);
++                e.control(V4L2_CID_MPEG_VIDEO_BITRATE, br);
+                 e.settings.bitrate = s.bitrate;
+             }
+             if (s.peak_bitrate != e.settings.peak_bitrate) {
+-                e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, s.peak_bitrate);
++                e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, peak);
+                 e.settings.peak_bitrate = s.peak_bitrate;
+             }
+         }
          if (e.jobs.size() == e.input_count + e.capture.size()) {
              auto task = e.jobs.begin()->second->task;
 -            check(e.wait(task, VA_TIMEOUT_INFINITE), "encoder timed out",
@@ -1404,7 +1423,7 @@ index c78ff5c..76b5ee1 100644
                    VA_STATUS_ERROR_ENCODING_ERROR);
          }
          unsigned index;
-@@ -854,53 +1192,105 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+@@ -884,53 +1229,105 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
                  break;
              check(std::chrono::steady_clock::now() < slot_deadline, "encoder input queue timed out",
                    VA_STATUS_ERROR_ENCODING_ERROR);
@@ -1534,7 +1553,7 @@ index c78ff5c..76b5ee1 100644
          if (s.rate_control == VA_RC_CQP && qp != e.current_qp) {
              e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP
                               : V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP,
-@@ -910,35 +1300,65 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
+@@ -940,35 +1337,65 @@ std::shared_ptr<EncodeTask> Encoder::encode(const EncodeSettings &s, const Encod
                        qp);
              e.current_qp = qp;
          }
