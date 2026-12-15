@@ -1,0 +1,13 @@
+[Unit]
+Description=FV01 WCN6855 Default Wi-Fi Regulatory Domain Policy (CN / Ch 12-13 On / 6 GHz Off)
+ConditionKernelVersion=!5.4.*
+After=local-fs.target fv01-network-loader.service wpa_supplicant.service NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fv01-wifi-regdom apply-boot
+
+[Install]
+WantedBy=multi-user.target

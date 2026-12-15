@@ -2,11 +2,11 @@
   "board": "fv01",
   "soc": "QCS6490",
   "pil_squash_verified": true,
-  "ath11k_board2_added_fv01_entries": 163,
+  "ath11k_board2_added_fv01_entries": 366,
   "staging_dir": "firmware/staging/fv01",
-  "extraction_mode": "adb",
+  "extraction_mode": "backup",
   "file_count": 112,
-  "total_bytes": 67414943,
+  "total_bytes": 79488295,
   "files": [
     {
       "staged": "adsp.mdt",
@@ -22,9 +22,9 @@
     },
     {
       "staged": "ath11k/WCN6855/hw2.1/board-2.bin",
-      "source": "cached:firmware/staging/fv01/ath11k/WCN6855/hw2.1/board-2.bin + 163 FV01 bdwlan.e* entries",
-      "bytes": 17254312,
-      "sha256": "0645e7b81995ed213a717464297702288c846f820f0669133fbfdc6ff2c52f33"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0/board-2.bin + 366 FV01 bdwlang/bdwlan OEM entries",
+      "bytes": 29327664,
+      "sha256": "281b545bfc22e8121dbbc2c5dd8930488f46566ac481d93c7c501787980164b3"
     },
     {
       "staged": "ath11k/WCN6855/hw2.1/m3.bin",

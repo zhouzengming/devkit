@@ -12,12 +12,27 @@ if [ -r "$CONF_FILE" ]; then
     DEFAULT_CC="${FV04_WIFI_REGDOM:-CN}"
 fi
 
+resolve_phy() {
+    if [ -L /sys/class/net/wlan0/phy80211 ]; then
+        basename "$(readlink /sys/class/net/wlan0/phy80211)"
+        return 0
+    fi
+    for p in /sys/class/ieee80211/phy*; do
+        if [ -e "$p" ]; then
+            printf '%s\n' "${p##*/}"
+            return 0
+        fi
+    done
+    printf 'phy0\n'
+}
+
 get_global_cc() {
     /usr/sbin/iw reg get 2>/dev/null | awk '/^global/{f=1;next} f && /^country /{gsub(":","",$2); print $2; exit}'
 }
 
 get_phy_cc() {
-    /usr/sbin/iw reg get 2>/dev/null | awk '/^phy#0/{f=1;next} f && /^country /{gsub(":","",$2); print $2; exit}'
+    p_tag="phy#$(resolve_phy | sed 's/^phy//')"
+    /usr/sbin/iw reg get 2>/dev/null | awk -v tag="$p_tag" '$1 == tag {f=1;next} f && /^country /{gsub(":","",$2); print $2; exit}'
 }
 
 apply_cc() {
@@ -28,9 +43,9 @@ apply_cc() {
         /usr/sbin/iw reg reload 2>/dev/null || true
     fi
 
-    # Wait up to 5s if phy0 is still finishing QMI firmware init
+    # Wait up to 5s if wiphy is still finishing QMI firmware init
     for _ in $(seq 1 25); do
-        [ -d /sys/class/ieee80211/phy0 ] && break
+        [ -d "/sys/class/ieee80211/$(resolve_phy)" ] && break
         sleep 0.2
     done
 
@@ -47,7 +62,10 @@ apply_cc() {
     fi
 
     /usr/sbin/iw reg set "$target"
-    sleep 0.5
+    for _ in $(seq 1 15); do
+        [ "$(get_phy_cc || true)" = "$target" ] && break
+        sleep 0.2
+    done
 
     if [ -d /sys/class/net/wlan0 ]; then
         if [ -n "$limit_dbm" ]; then
@@ -60,20 +78,22 @@ apply_cc() {
 }
 
 show_status() {
+    phy_name="$(resolve_phy)"
+    phy_tag="phy#${phy_name#phy}"
     g_cc="$(get_global_cc || echo unknown)"
     p_cc="$(get_phy_cc || echo unknown)"
-    b4_total="$(/usr/sbin/iw phy phy0 info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c 'MHz \[' || true)"
-    b4_disabled="$(/usr/sbin/iw phy phy0 info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c '(disabled)' || true)"
+    b4_total="$(/usr/sbin/iw phy "$phy_name" info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c 'MHz \[' || true)"
+    b4_disabled="$(/usr/sbin/iw phy "$phy_name" info 2>/dev/null | sed -n '/Band 4:/,/Supported interface modes/p' | grep -c '(disabled)' || true)"
     b4_enabled=$((b4_total - b4_disabled))
 
     echo "Boot default ($CONF_FILE): FV04_WIFI_REGDOM=$DEFAULT_CC"
-    echo "Active regulatory domain : global=$g_cc, phy#0=$p_cc"
+    echo "Active regulatory domain : global=$g_cc, ${phy_tag}=$p_cc"
     if [ "$b4_enabled" -gt 0 ]; then
         echo "6 GHz (Band 4) status    : ENABLED ($b4_enabled/$b4_total channels open)"
     else
         echo "6 GHz (Band 4) status    : DISABLED (0/$b4_total channels open)"
     fi
-    /usr/sbin/iw reg get 2>/dev/null | sed -n '/^phy#0/,/^$/p'
+    /usr/sbin/iw reg get 2>/dev/null | awk -v tag="$phy_tag" '$1 == tag {f=1} f {print; if ($0 == "") exit}'
 }
 
 cmd="${1:-status}"

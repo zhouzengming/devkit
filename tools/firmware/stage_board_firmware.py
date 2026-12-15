@@ -441,7 +441,8 @@ for p in \
   /firmware/image/cdsp.mdt /firmware/image/cdsp.b* \
   /firmware/image/adspr.jsn /firmware/image/adsps.jsn /firmware/image/adspua.jsn /firmware/image/battmgr.jsn /firmware/image/cdspr.jsn \
   /firmware/image/amss20.bin /firmware/image/m3.bin /firmware/image/regdb.bin \
-  /firmware/image/bdwlan.e* \
+  /firmware/image/bdwlan.elf /firmware/image/bdwlan.e* \
+  /firmware/image/bdwlang.elf /firmware/image/bdwlang.e* \
   /bt_firmware/image \
   /tmp/qupfw_a.bin; do
   [ -e "$p" ] && set -- "$@" "$p"
@@ -516,6 +517,11 @@ def load_fv01_sources_from_backup(backup_dir: Path, prev_stage: Path) -> tuple[d
                 fobj = tf.extractfile(m)
                 if fobj is not None:
                     mem_fs["/" + m.name.lstrip("./")] = fobj.read()
+
+    modem_img = backup_dir / "modem_a.bin"
+    if modem_img.is_file():
+        for rel, data in read_fat16_image(modem_img).items():
+            mem_fs.setdefault(f"/firmware/{rel}", data)
 
     bt_img = backup_dir / "bluetooth_a.bin"
     if bt_img.is_file():
@@ -687,9 +693,8 @@ def stage_fv01(
     if "/firmware/image/regdb.bin" in mem_fs:
         put("ath11k/WCN6855/hw2.1/regdb.bin", mem_fs["/firmware/image/regdb.bin"], "/firmware/image/regdb.bin")
     if "/cached/wcn6855-board-2.bin" in mem_fs:
-        wcn6855_b2 = mem_fs["/cached/wcn6855-board-2.bin"]
-        wcn6855_b2_src = f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + FV01 /firmware/image/bdwlan.e* entries"
-        added_wcn6855 = 0
+        up_11k_b2 = mem_fs["/cached/wcn6855-board-2.bin"]
+        up_11k_src = "cached:firmware/staging/fv01/ath11k/WCN6855/hw2.1/board-2.bin"
     else:
         b2_local_cands = (
             [prev_stage / "ath11k/WCN6855/hw2.0/board-2.bin", prev_stage / "ath11k/WCN6855/hw2.1/board-2.bin"]
@@ -697,22 +702,46 @@ def stage_fv01(
             else []
         )
         up_11k_b2, up_11k_src = fetch_upstream_or_cached("ath11k/WCN6855/hw2.0/board-2.bin", b2_local_cands, proxy=proxy)
-        b2_entries_11k, b2_other_11k = parse_ath_board2(up_11k_b2, ATH_BOARD_MAGIC_11K)
-        added_wcn6855 = 0
-        for k, v in sorted(mem_fs.items()):
-            if k.startswith("/firmware/image/bdwlan.e") and not k.endswith(".elf"):
-                ext = k.rsplit(".e", 1)[1]
-                try:
-                    bid = int(ext, 16)
-                except ValueError:
-                    continue
-                key = f"bus=pci,qmi-chip-id=2,qmi-board-id={bid}"
-                b2_entries_11k[key] = v
-                added_wcn6855 += 1
-        wcn6855_b2 = build_ath_board2(b2_entries_11k, b2_other_11k, ATH_BOARD_MAGIC_11K)
-        wcn6855_b2_src = (
-            f"{up_11k_src} + {added_wcn6855} FV01 bdwlan.e* entries"
-        )
+
+    b2_entries_11k, b2_other_11k = parse_ath_board2(up_11k_b2, ATH_BOARD_MAGIC_11K)
+    fv01_pci_prefix = "bus=pci,vendor=17cb,device=1103,subsystem-vendor=17cb,subsystem-device=0108"
+    added_wcn6855 = 0
+
+    # Inject OEM-calibrated board-id=255 ELF BDFs for both GF (chip-id=18, bdwlang.elf)
+    # and non-GF (chip-id=2, bdwlan.elf) WCN6855 hw2.1 silicon, matching DT variant
+    # `FAIOT_FV01` as well as non-variant board-specific fallback.
+    for bdf_path, chip_id in (("/firmware/image/bdwlang.elf", 18), ("/firmware/image/bdwlan.elf", 2)):
+        if bdf_path in mem_fs:
+            bdf_blob = mem_fs[bdf_path]
+            verify_single_file_elf(bdf_blob)
+            b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255,variant=FAIOT_FV01"] = bdf_blob
+            b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255"] = bdf_blob
+            added_wcn6855 += 2
+
+    for k, v in sorted(mem_fs.items()):
+        if k.startswith("/firmware/image/bdwlang.e") and not k.endswith(".elf"):
+            chip_id = 18
+            ext = k.rsplit(".e", 1)[1]
+        elif k.startswith("/firmware/image/bdwlan.e") and not k.endswith(".elf"):
+            chip_id = 2
+            ext = k.rsplit(".e", 1)[1]
+        else:
+            continue
+        try:
+            bid = int(ext, 16)
+        except ValueError:
+            continue
+        b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id={bid},variant=FAIOT_FV01"] = v
+        b2_entries_11k[f"bus=pci,qmi-chip-id={chip_id},qmi-board-id={bid}"] = v
+        added_wcn6855 += 2
+
+    if "/firmware/image/bdwlang.elf" not in mem_fs:
+        raise RuntimeError("Missing OEM GF WCN6855 BDF /firmware/image/bdwlang.elf in FV01 firmware source")
+
+    wcn6855_b2 = build_ath_board2(b2_entries_11k, b2_other_11k, ATH_BOARD_MAGIC_11K)
+    wcn6855_b2_src = (
+        f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + {added_wcn6855} FV01 bdwlang/bdwlan OEM entries"
+    )
     put("ath11k/WCN6855/hw2.1/board-2.bin", wcn6855_b2, wcn6855_b2_src)
 
     sorted_list = [records[k] for k in sorted(records)]
