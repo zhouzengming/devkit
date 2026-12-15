@@ -54,7 +54,7 @@
 | **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver`（`qcom-iris`）支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-va-driver`（`qcom-venus`）支持 H.264/HEVC/VP9 零拷贝硬解及 H.264 / HEVC VA-API 硬编 |
 | **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | 双板 `qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Venus / Iris VPU H.264 硬编（未装 VA-API 驱动时自动回退至 `Fast-Path SurfaceBits`） |
 | **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
-| **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
+| **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-wifi-regdom` Wi-Fi 6E 国家码与 2.4G 12-13 信道 / 6G 切换工具；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
 
 ### 2.4 板端常用控制命令速查
 
@@ -69,7 +69,8 @@ fv01-dtoverlay list && fv01-dtoverlay pins               # [FV01] 查看可用 4
 sudo fv01-dtoverlay enable fv01-rpi-spi12 --now          # [FV01] 立即热加载 SPI12 并写入开机自启（disable --now 热卸载）
 i2cdetect -l && ls /dev/spidev* /dev/ttyHS*              # [双板] 查看已启用的排针 I2C、SPI 与高速 UART 节点
 
-# 3. 单板专属射频 / 调试 / 单线切模式工具
+# 3. 射频监管域 / 调试 / 单线切模式工具
+sudo fv01-wifi-regdom status        # [FV01] 查看或切换 Wi-Fi 6E 国家码、2.4G 12-13 信道与 6 GHz 频段（支持 cn | hk | us | set-default）
 sudo fv04-wifi-regdom status        # [FV04] 查看或切换 Wi-Fi 7 国家码与 6 GHz 频段（支持 cn | hk | us | set-default）
 sudo fv01-eud status                # [FV01] 查看或动态启停高通 EUD 调试口与 CoreSight 追踪（支持 on | off | trace-stm）
 sudo /usr/local/sbin/reboot_to_bootloader_clean          # [双板] 单线有序重启进入 Fastboot（进 9008 用 systemctl --reboot-argument=edl reboot）
@@ -83,7 +84,7 @@ sudo /usr/local/sbin/reboot_to_bootloader_clean          # [双板] 单线有序
 
 | 类别 | 文档入口 | 适用内容 |
 | :--- | :--- | :--- |
-| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、9008 刷机、风扇控制、`fv01-dtoverlay` 排针控制、`fv01-eud` 与日常维护 |
+| **板级完整使用指南** | [FV01 使用指南](docs/fv01/usage-guide.md) | FV01 原厂备份、`fastboot boot` 临时引导、开源 EL2 U-Boot 切换、9008 刷机、风扇控制、`fv01-dtoverlay` 排针控制、`fv01-wifi-regdom`、`fv01-eud` 与日常维护 |
 | | [FV04 使用指南](docs/fv04/usage-guide.md) | FV04 原厂备份、双内核无损试跑、开源 `uefi_a` U-Boot 与 Ubuntu 26.04 部署、9008 刷机、风扇控制、40-Pin 排针、RDP/VA-API、`fv04-wifi-regdom` 与 Gunyah VM 使用 |
 | | [FV01 Project Mu UEFI 指南（待实现）](docs/fv01/project-mu-uefi-guide.md) | **待实现（尚未实机验证）**：EDK2 二级 UEFI + ACPI 6.4 桌面引导离线草案与后续联调说明 |
 | | [双板硬件与引脚速查手册](docs/hardware-reference.md) | FV04 vs FV01 全子系统对照、总线地址、GPIO 映射与原厂固件包结构说明 |

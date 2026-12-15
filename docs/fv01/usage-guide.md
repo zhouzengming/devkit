@@ -252,9 +252,22 @@ sudo fv01-eud coresight-on              # 按需加载 CoreSight / QDSS 与 STM 
 sudo fv01-eud trace-stm on              # 开启 CoreSight STM 追踪链路（关闭执行 trace-stm off）
 ```
 
-### 6.5 显示、远程桌面、浏览器硬解、GPU/NPU/Docker 直通与系统维护策略
+### 6.5 Wi-Fi 6E 国家码与 2.4 GHz 12-13 信道 / 6 GHz 频段控制（`fv01-wifi-regdom`）
+
+板载 `WCN6855`（`ath11k`）支持 2.4 / 5 / 6 GHz 三频 Wi-Fi 6E，系统默认开机应用 `CN` 监管域（开启 2.4 GHz `1~13` 全信道与 5 GHz，关闭 6 GHz）。可通过预装的 `/usr/local/sbin/fv01-wifi-regdom` 查看状态、临时切换国家码或限制发射功率、以及持久化开机默认监管域：
+
+```bash
+sudo fv01-wifi-regdom status                # 查看当前无线监管域、2.4 GHz 12-13 信道与 6 GHz 开启状态
+sudo fv01-wifi-regdom hk                    # 临时切换至 HK（同时开启 2.4 GHz 12-13 信道与 5945-6425 MHz 6 GHz 频段）
+sudo fv01-wifi-regdom us --limit-dbm 20     # 临时切换至 US（5925-7125 MHz 6 GHz 全开）并限制最大发射功率为 20 dBm
+sudo fv01-wifi-regdom cn                    # 切回 CN 默认合规模式（开启 2.4 GHz 12-13 信道，关闭 6 GHz）
+sudo fv01-wifi-regdom set-default HK        # 写入 /etc/default/fv01-wifi-regdom 开机持久化并立即应用
+```
+
+### 6.6 显示、远程桌面、浏览器硬解、GPU/NPU/Docker 直通与系统维护策略
 
 - **按需桌面与 RDP 套接字自动唤醒 / VPU H.264 硬编 / 注销回收**：未接物理显示器且无远程连接时保持 `gdm.service` 与 `gnome-remote-desktop.service` 停止（零图形内存占用）；当热插拔接入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求（由 `qcom-fv-rdp-proxy.socket` 唤醒并转发至内部 `127.0.0.1:3390`）时自动拉起 GNOME Wayland 登录页（已全局屏蔽 `gnome-initial-setup` 首次/升级向导）。直接关闭 RDP 窗口时保留后台已登录桌面会话，点击「注销」且无显示器连接时自动停止 `gnome-remote-desktop` 与 `gdm` 回收内存（也可通过 `sudo /usr/local/sbin/qcom-fv-display-ondemand.sh status|start|stop` 手动查看或控制）。板端预装 `qcom-va-driver`（`>= 1.2.0-1+fv01`）后，`qcom-fv-grd-rdpgfx.so` 默认直连 **Turnip Vulkan 零拷贝 + `qcom-venus`（`/dev/video-enc0`）硬件 H.264（`AVC444v2` / `AVC420`）编码管线**（未装 VA-API 驱动或客户端不支持 H.264 时自动回退至 `Fast-Path SurfaceBits`），并由 `/etc/polkit-1/rules.d/40-qcom-fv-remote-desktop.rules` 免除活跃远程桌面会话的重复鉴权弹窗。
+- **音频输出与外设切换**：ALSA UCM2（`QCS6490-FV01`）与内置 `snd-usb-audio` 同时支持 **HDMI 数字音频输出**（处于 7 寸 DSI 屏幕显示模式时自动跳过未激活的 `LT9611` HDMI 音频节点）、**3.5mm 耳机孔模拟音频**（启用 `LOHIFI` / `CLS_AB_HIFI` 恒定满摆幅高保真供电轨、`-2 dB` 数字裕量与 `-12 dB` 固定模拟增益，由 PipeWire 执行浮点软件音量控制）以及 **Type-C / USB 数字音频外设**（接入后自动优先切换）。
 - **HDMI-IN 采集与热插拔自动同步（`/dev/video20`）**：`fv01-lt6911c` 驱动在上电与唤醒时自动向 `LT6911C` Shadow SRAM 装载 256 字节高刷 EDID（不改写芯片外挂 SPI Flash），支持 `3840×2160@30Hz`、`2560×1440@60Hz`、`1920×1080@120/100/75/60Hz` 及 `1280×720@120/100/60Hz` 等 HDMI 1.4b（`<= 340 MHz` TMDS）信号输入，并针对窄水平消隐（`HBLANK < 1.5 µs`，如 `1920×1080@120Hz` 与 `2560×1440@60Hz` CVT-RB）时序自动提升 MIPI D-PHY `byte_clk` 与行缓存读取延迟，消除奇数行丢弃导致的画面纵向压缩；后台 `qcom-fv-hdmi-in-bridge.service` 基于内核 `V4L2_EVENT_SOURCE_CHANGE` 事件自动同步 `CAMSS` 链路并映射为即选即用的 `/dev/video20`（设备名 `FV01 HDMI-IN`，`YUYV` 格式，`max_buffers=4` + `latest_frame=1` 零排队延迟防撕裂缓冲，OBS / Chrome / FFmpeg 可直接选用，无客户端采集时自动释放底层 `/dev/video0`）。
 - **VA-API 硬件视频编解码、OBS 零拷贝高刷录制与播放器/浏览器硬解**：预装 `qcom-va-driver`（`1.2.0-1+fv01`）后，OBS Studio（`ffmpeg_vaapi_tex` / `hevc_ffmpeg_vaapi_tex` OpenGL DMA-BUF 纹理零拷贝，通过驱动内可写导出缓冲池轮转、持久 `EGLImage` 驻留注册、异步栅栏 FIFO 提交工作线程、按帧率步进的微秒级 V4L2 时间戳、`CBR/VBR` 默认 `min_qp = 14` 码控下限及 `>60 fps` 高刷频点/总线带宽提升，配合 OBS 录像编码器「FFmpeg 选项」设置 `async_depth=6` 支持在活跃 RDP 会话下以 `12 ~ 20 Mbps` 清晰稳定录制 `1920×1080@100fps` 高动态 HEVC/H.264 画面）、VLC / mpv / FFmpeg（`h264_vaapi` / `hevc_vaapi` / `-hwaccel vaapi`，驱动自动为高刷解码会话投票提升 VPU 频点与总线带宽并动态溢出扩展 `CAPTURE` 帧池）、GStreamer（`vah264enc` / `vah265enc` / `vah264dec` / `vah265dec` / `vavp9dec`）与官方 Google Chrome（通过 `qcom-fv-chrome-flags-sync` 自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`）及双板定制版 `ungoogled-chromium` 均可直接调用 `/dev/video-dec0` 与 `/dev/video-enc0` 硬件编解码。
 - **定制版 `Resources` 监控、GPU/NPU 与 Docker 容器直通**：桌面预装定制版 `resources`（`1.10.2-0ubuntu3.1+fv01`）实时监控 CPU、Adreno 643 GPU、Venus VPU 与 Hexagon `v68` NPU；全局已启用 `Freedreno` OpenGL 4.6、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`RUSTICL_ENABLE=freedreno`）及公开 FastRPC 服务（`cdsprpcd` / `adsprpcd`），支持在 Docker 容器内同时直通 GPU、VPU、NPU 与原生 EL2 `/dev/kvm`：
