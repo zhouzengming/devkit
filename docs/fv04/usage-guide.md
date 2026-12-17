@@ -297,4 +297,4 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净�
 .\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --check
 ```
 
-安装完成后可直接在 GNOME 应用列表点击 **Steam (ARM64 Native)**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏。
+安装完成后可直接在 GNOME 应用列表点击 **Steam**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏。

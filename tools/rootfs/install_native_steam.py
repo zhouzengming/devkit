@@ -570,7 +570,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
     pv_unpacked = (pv_dir / "steam-runtime-steamrt/_v2-entry-point").is_file()
     pv_arm64_link_ok = (pv_dir / "steam-runtime-steamrt-arm64").is_symlink()
-    desktop_ok = (home / ".local/share/applications/steam-arm64.desktop").is_file()
+    desktop_ok = (home / ".local/share/applications/steam.desktop").is_file()
     cli_link_ok = (home / ".local/bin/steam").is_symlink()
 
     pv_fex_vulkan_ok = False
@@ -1082,11 +1082,12 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
 
         apps_dir = home / ".local/share/applications"
         apps_dir.mkdir(parents=True, exist_ok=True)
-        desktop_path = apps_dir / "steam-arm64.desktop"
+        remove_existing_path(apps_dir / "steam-arm64.desktop")
+        desktop_path = apps_dir / "steam.desktop"
         desktop_path.write_text(
             f"""[Desktop Entry]
-Name=Steam (ARM64 Native)
-Comment=Application for managing and playing games on Steam (Native ARM64 + FEX)
+Name=Steam
+Comment=Application for managing and playing games on Steam
 Exec={steam_root / 'steam.sh'} %U
 Icon={icon_val}
 Terminal=false
@@ -1145,6 +1146,7 @@ def board_uninstall(args: argparse.Namespace) -> int:
         ".local/share/Steam",
         ".steam",
         ".local/bin/steam",
+        ".local/share/applications/steam.desktop",
         ".local/share/applications/steam-arm64.desktop",
         ".local/share/fex-emu/RootFS/fex-mesa",
         ".config/fex-emu",
