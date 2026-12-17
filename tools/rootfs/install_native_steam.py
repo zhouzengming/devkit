@@ -10,7 +10,8 @@ mainline Linux (4K pages + 48-bit VA + NTSYNC + Mesa Turnip Vulkan 1.3+) on Ubun
   3. Valve official steam_client_publicbeta_linuxarm64 native ARM64 client + SteamRT3arm64
      pressure-vessel runtime (with automatic domestic/global CDN selection, SHA-256 verification,
      backslash path normalization, and steamrt64 / pv-runtime compatibility symlinks).
-  4. Steam Input /dev/uinput uaccess rule, ~/.local/bin/steam CLI symlink, and GNOME desktop entry.
+  4. Steam Input /dev/uinput uaccess rule, self-update-safe ~/.local/bin/steam SteamRT3c
+     container launcher (pv-run.sh + persistent FEXServer + exit-42 restart loop), and GNOME desktop entry.
 
 Execution modes (pure Python 3 standard library):
   - On-board direct:
@@ -100,6 +101,87 @@ FEX_CONFIG_JSON = {
         "MemcpySetTSOEnabled": "0",
     }
 }
+
+STEAM_WRAPPER_SCRIPT = r"""#!/usr/bin/env bash
+set -uo pipefail
+
+STEAMROOT="${STEAMROOT:-$HOME/.local/share/Steam}"
+if [ ! -d "$STEAMROOT/steamrtarm64" ]; then
+    echo "steam-wrapper: missing $STEAMROOT/steamrtarm64" >&2
+    exit 1
+fi
+
+ln -sfn steamrtarm64 "$STEAMROOT/steamrt64"
+
+PV_DIR="$STEAMROOT/steamrtarm64/pv-runtime"
+if [ -x "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.sh" ] && [ -f "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.tar.xz" ]; then
+    "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.sh" \
+        --unpack-dir="$STEAMROOT/steamrtarm64" \
+        --runtime=steam-runtime-steamrt >/dev/null
+elif [ -x "$PV_DIR/steam-runtime-steamrt.sh" ] && [ -f "$PV_DIR/steam-runtime-steamrt.tar.xz" ]; then
+    "$PV_DIR/steam-runtime-steamrt.sh" \
+        --unpack-dir="$PV_DIR" \
+        --runtime=steam-runtime-steamrt >/dev/null
+fi
+
+if [ -d "$PV_DIR/steam-runtime-steamrt" ]; then
+    ln -sfn steam-runtime-steamrt "$PV_DIR/steam-runtime-steamrt-arm64"
+    if [ -f "$PV_DIR/steam-runtime-steamrt.version.txt" ]; then
+        ln -sfn steam-runtime-steamrt.version.txt "$PV_DIR/steam-runtime-steamrt-arm64.version.txt"
+    fi
+    LEGACY="$STEAMROOT/ubuntu12_32/steam-runtime"
+    rm -rf "${LEGACY}.old"
+    if [ -e "$LEGACY" ]; then
+        mv -f "$LEGACY" "${LEGACY}.old"
+    fi
+    mkdir -p "$LEGACY/amd64/usr/bin" "$LEGACY/usr/libexec/steam-runtime-tools-0"
+    ln -fns "$PV_DIR/steam-runtime-steamrt/bin"/* "$LEGACY/amd64/usr/bin/" 2>/dev/null || true
+    ln -fns "$PV_DIR/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-tools-0/logger-0.bash" \
+        "$LEGACY/usr/libexec/steam-runtime-tools-0/" 2>/dev/null || true
+    ln -fns "$PV_DIR/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-tools-0/srt-logger" \
+        "$LEGACY/usr/libexec/steam-runtime-tools-0/" 2>/dev/null || true
+    ln -fns ../legacy-run-stub.sh "$LEGACY/run.sh"
+    ln -fns ../legacy-setup-stub.sh "$LEGACY/setup.sh"
+fi
+
+# Ensure persistent host FEXServer socket is active so x86_64/i386 binaries work inside srt-client-container
+if command -v FEXServer >/dev/null 2>&1; then
+    FEXServer -p >/dev/null 2>&1 || true
+fi
+
+# Forward external Steam library mounts (outside $HOME) into pressure-vessel if configured
+EXTRA_MOUNTS=""
+for vdf in "$STEAMROOT/steamapps/libraryfolders.vdf" "$STEAMROOT/config/libraryfolders.vdf"; do
+    if [ -f "$vdf" ]; then
+        while IFS= read -r libpath; do
+            [ -n "$libpath" ] && [ -d "$libpath" ] || continue
+            case "$libpath" in
+                "$HOME"/*|"$HOME") ;;
+                *) EXTRA_MOUNTS="${EXTRA_MOUNTS:+$EXTRA_MOUNTS:}$libpath" ;;
+            esac
+        done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$vdf")
+    fi
+done
+if [ -n "$EXTRA_MOUNTS" ]; then
+    export STEAM_COMPAT_MOUNTS="${STEAM_COMPAT_MOUNTS:+$STEAM_COMPAT_MOUNTS:}$EXTRA_MOUNTS"
+fi
+
+unset STEAM_RUNTIME
+unset STEAM_RUNTIME_LIBRARY_PATH
+if [ "${SDL_VIDEO_DRIVER-}" = "wayland" ]; then
+    export SDL_VIDEO_DRIVER="wayland,x11"
+fi
+if [ "${SDL_VIDEODRIVER-}" = "wayland" ]; then
+    export SDL_VIDEODRIVER="wayland,x11"
+fi
+
+"$STEAMROOT/steamrtarm64/pv-run.sh" -- "$STEAMROOT/steamrt64/steam" "$@"
+STATUS=$?
+if [ "$STATUS" -eq 42 ]; then
+    exec "$0" "$@"
+fi
+exit "$STATUS"
+"""
 
 
 def log(msg: str) -> None:
@@ -565,18 +647,37 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     steam_root = home / ".local/share/Steam"
     steam_bin = steam_root / "steamrtarm64/steam"
     steam_sh = steam_root / "steam.sh"
+    pv_run_sh = steam_root / "steamrtarm64/pv-run.sh"
     rt64_ok = (steam_root / "steamrt64").is_symlink()
     pv_dir = steam_root / "steamrtarm64/pv-runtime"
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
     pv_unpacked = (pv_dir / "steam-runtime-steamrt/_v2-entry-point").is_file()
     pv_arm64_link_ok = (pv_dir / "steam-runtime-steamrt-arm64").is_symlink()
-    desktop_ok = (home / ".local/share/applications/steam.desktop").is_file()
-    cli_link_ok = (home / ".local/bin/steam").is_symlink()
+    cli_wrapper = home / ".local/bin/steam"
+    cli_link_ok = (
+        cli_wrapper.is_file()
+        and not cli_wrapper.is_symlink()
+        and os.access(cli_wrapper, os.X_OK)
+        and "pv-run.sh" in cli_wrapper.read_text(encoding="utf-8", errors="ignore")
+    )
+    desktop_file = home / ".local/share/applications/steam.desktop"
+    desktop_ok = (
+        desktop_file.is_file()
+        and str(cli_wrapper) in desktop_file.read_text(encoding="utf-8", errors="ignore")
+    )
 
     pv_fex_vulkan_ok = False
     pv_summary = ""
     missing_libs: list[str] = []
-    if pv_runner.is_file() and pv_unpacked and pv_arm64_link_ok and guestos_ok and x86_uname and steam_bin.is_file():
+    if (
+        pv_runner.is_file()
+        and pv_run_sh.is_file()
+        and pv_unpacked
+        and pv_arm64_link_ok
+        and guestos_ok
+        and x86_uname
+        and steam_bin.is_file()
+    ):
         xdg_dir = Path(f"/run/user/{uid}")
         temp_xdg = False
         if not xdg_dir.is_dir():
@@ -600,13 +701,14 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
                 "  echo \"PV_VK=$VK_OUT\"\n"
                 "fi\n"
                 f"SR={shlex.quote(str(steam_root / 'steamrt64'))}\n"
-                "LD_LIBRARY_PATH=\"$SR:$SR/libs\" ldd \"$SR/steam\" \"$SR/steamwebhelper\" \"$SR/steamclient.so\" 2>/dev/null "
+                "LD_LIBRARY_PATH=\"$SR:$SR/libs\" ldd \"$SR/steam\" \"$SR/steamui.so\" \"$SR/steamwebhelper\" \"$SR/steamclient.so\" 2>/dev/null "
                 "| grep 'not found' | sed 's/^/MISSING_LIB:/' || true\n"
             )
+            fex_start = "FEXServer -p 10 >/dev/null 2>&1 & sleep 0.25" if temp_xdg else "FEXServer -p >/dev/null 2>&1 || true; sleep 0.15"
             fex_stop = "FEXServer -k >/dev/null 2>&1 || true" if temp_xdg else "true"
             pv_cmd = (
                 f"export XDG_RUNTIME_DIR={shlex.quote(str(xdg_dir))}; "
-                "FEXServer -p 10 >/dev/null 2>&1 & sleep 0.25; "
+                f"{fex_start}; "
                 f"{shlex.quote(str(pv_runner))} -- bash -c {shlex.quote(inner_sh)}; "
                 f"rc=$?; {fex_stop}; exit $rc"
             )
@@ -1044,7 +1146,9 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             "steamrtarm64/steamwebhelper",
             "steamrtarm64/steamwebhelper.sh",
             "steamrtarm64/reaper",
+            "steamrtarm64/pv-run.sh",
             "steamrtarm64/steam-runtime-steamrt.sh",
+            "steamrtarm64/pv-runtime/steam-runtime-steamrt.sh",
         ):
             ep = steam_root / rel_exec
             if ep.is_file() and not ep.is_symlink():
@@ -1068,8 +1172,10 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
 
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
-        remove_existing_path(local_bin / "steam")
-        os.symlink(str(steam_root / "steam.sh"), local_bin / "steam")
+        cli_wrapper_path = local_bin / "steam"
+        remove_existing_path(cli_wrapper_path)
+        cli_wrapper_path.write_text(STEAM_WRAPPER_SCRIPT, encoding="utf-8")
+        os.chmod(cli_wrapper_path, 0o755)
 
         icon_val = "steam"
         tray_png = steam_root / "public/steam_tray_mono.png"
@@ -1088,7 +1194,7 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             f"""[Desktop Entry]
 Name=Steam
 Comment=Application for managing and playing games on Steam
-Exec={steam_root / 'steam.sh'} %U
+Exec={cli_wrapper_path} %U
 Icon={icon_val}
 Terminal=false
 Type=Application
@@ -1104,19 +1210,32 @@ StartupWMClass=steam
 
         # Unpack SteamRT3arm64 pressure-vessel runtime if needed and ensure -arm64 symlinks exist
         pv_dir = steam_root / "steamrtarm64/pv-runtime"
-        pv_tar = steam_root / "steamrtarm64/steam-runtime-steamrt.tar.xz"
-        pv_unpack_sh = steam_root / "steamrtarm64/steam-runtime-steamrt.sh"
-        if (pv_tar.is_file() or not (pv_dir / "steam-runtime-steamrt").is_dir()) and pv_unpack_sh.is_file():
+        pv_tar_outer = steam_root / "steamrtarm64/steam-runtime-steamrt.tar.xz"
+        pv_unpack_outer = steam_root / "steamrtarm64/steam-runtime-steamrt.sh"
+        pv_tar_inner = pv_dir / "steam-runtime-steamrt.tar.xz"
+        pv_unpack_inner = pv_dir / "steam-runtime-steamrt.sh"
+        if (pv_tar_outer.is_file() or not (pv_dir / "steam-runtime-steamrt").is_dir()) and pv_unpack_outer.is_file():
             log("  Unpacking SteamRT3arm64 pressure-vessel runtime...")
             r_pv = run_as_user(
                 user,
-                f"{shlex.quote(str(pv_unpack_sh))} "
+                f"{shlex.quote(str(pv_unpack_outer))} "
                 f"--unpack-dir={shlex.quote(str(steam_root / 'steamrtarm64'))} "
                 "--runtime=steam-runtime-steamrt",
                 timeout_s=300,
             )
             if r_pv.returncode != 0:
                 raise RuntimeError(f"steam-runtime-steamrt.sh unpack failed:\n{r_pv.stdout}")
+        elif (pv_tar_inner.is_file() or not (pv_dir / "steam-runtime-steamrt").is_dir()) and pv_unpack_inner.is_file():
+            log("  Unpacking SteamRT3arm64 pressure-vessel runtime (pv-runtime/)...")
+            r_pv = run_as_user(
+                user,
+                f"{shlex.quote(str(pv_unpack_inner))} "
+                f"--unpack-dir={shlex.quote(str(pv_dir))} "
+                "--runtime=steam-runtime-steamrt",
+                timeout_s=300,
+            )
+            if r_pv.returncode != 0:
+                raise RuntimeError(f"pv-runtime/steam-runtime-steamrt.sh unpack failed:\n{r_pv.stdout}")
 
         if (pv_dir / "steam-runtime-steamrt").is_dir():
             for src_name, link_name in (
