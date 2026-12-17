@@ -1190,7 +1190,21 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
         apps_dir.mkdir(parents=True, exist_ok=True)
         remove_existing_path(apps_dir / "steam-arm64.desktop")
         desktop_path = apps_dir / "steam.desktop"
-        desktop_path.write_text(
+        had_existing_desktop = desktop_path.exists()
+        if had_existing_desktop:
+            remove_existing_path(desktop_path)
+            if shutil.which("update-desktop-database"):
+                subprocess.run(
+                    ["update-desktop-database", str(apps_dir)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    check=False,
+                )
+            time.sleep(1.2)
+
+        desktop_tmp = work_dir / "steam.desktop"
+        desktop_tmp.write_text(
             f"""[Desktop Entry]
 Name=Steam
 Comment=Application for managing and playing games on Steam
@@ -1204,9 +1218,18 @@ StartupWMClass=steam
 """,
             encoding="utf-8",
         )
-        os.chmod(desktop_path, 0o755)
+        os.chmod(desktop_tmp, 0o755)
+        shutil.move(str(desktop_tmp), str(desktop_path))
         chown_tree(dot_steam, uid, gid)
         chown_tree(home / ".local", uid, gid)
+        if shutil.which("update-desktop-database"):
+            subprocess.run(
+                ["update-desktop-database", str(apps_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
 
         # Unpack SteamRT3arm64 pressure-vessel runtime if needed and ensure -arm64 symlinks exist
         pv_dir = steam_root / "steamrtarm64/pv-runtime"
