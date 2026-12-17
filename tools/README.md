@@ -26,6 +26,7 @@ tools/
 │   ├── provision_ubuntu2604_chroot.sh # 双板统一 Ubuntu 26.04 LTS GNOME Wayland chroot 自动化装机脚本 (--board {fv01,fv04})
 │   ├── oem_prepare_rootfs.py        # 离线根分区 OEM 分发前置脱敏清理工具 (--root <dir> --board {auto,fv01,fv04})
 │   ├── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
+│   ├── install_native_steam.py      # 零 Snap 原生 ARM64 Steam + FEX-Emu + fex-mesa 一键按需安装、自检与卸载工具 (--install/--check/--uninstall)
 │   └── build_loop_trial_initramfs.sh # 双板通用零刷写 Loop 镜像试跑 initramfs 生成脚本 (--board {fv01,fv04})
 ├── release/
 │   ├── build_9008_bundle.py         # 双板通用一键全链路构建与 6-LUN 9008 刷机包生成脚本 (--board {fv01,fv04})
@@ -89,6 +90,10 @@ wsl -e bash tools/bootimg/build_uboot.sh --board fv04
 ```bash
 # 或在开发板本机终端执行
 sudo python3 tools/target/verify_debug_stress.py --board fv04 --duration 300 --allow-production-kernel
+
+# 按需一键安装/自检/卸载零 Snap 原生 ARM64 Steam + FEX-Emu（板端直跑，或在宿主机传 --board fv04 --adb [--proxy 7890]）
+sudo python3 tools/rootfs/install_native_steam.py --install
+python3 tools/rootfs/install_native_steam.py --check
 ```
 
 ---

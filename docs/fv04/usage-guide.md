@@ -279,3 +279,22 @@ gunyah-vmm \
   --cpus 2 \
   --mem-mib 64
 ```
+
+### 5.8 按需一键部署零 Snap 原生 ARM64 Steam 与 FEX-Emu
+
+FV04 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简纯净；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前建议先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
+
+```bash
+# 方式一：在 FV04 板端终端直接运行（国内 Valve CDN 直连 + 官方 FEX PPA）
+sudo python3 tools/rootfs/install_native_steam.py --install
+python3 tools/rootfs/install_native_steam.py --check
+sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净卸载并恢复原状
+```
+
+```powershell
+# 方式二：在宿主机通过单根 USB ADB（或 --host ubuntu@<IP>）远程安装；附加 --proxy 时由宿主机代理高速预拉取海外 FEX 包与 RootFS 并校验推送上板
+.\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --proxy 7890 --install
+.\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --check
+```
+
+安装完成后可直接在 GNOME 应用列表点击 **Steam (ARM64 Native)**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏。

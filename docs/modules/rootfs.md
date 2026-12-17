@@ -16,6 +16,7 @@
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 ARM64 `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统 OEM 分发前置脱敏清理工具；
   - `install_mainline_support.sh`：FV04 原厂系统主线双内核兼容支持包安装器；
+  - `install_native_steam.py`：零 Snap 原生 ARM64 Steam + `FEX-Emu` + `fex-mesa` 按需一键安装、自检与卸载工具；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 生成脚本。
 
 ---
@@ -131,4 +132,24 @@ DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us
 ```bash
 gcc -O2 -Wall -Wextra -pthread rootfs/common/userspace-src/gunyah-vmm/gunyah_vmm.c -o /usr/local/bin/gunyah-vmm
 sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /usr/local/bin/gunyah-pack-vm
+```
+
+### 4.4 按需一键安装零 Snap 原生 ARM64 Steam 与 FEX-Emu（`install_native_steam.py`）
+
+出厂 9008 分发包默认保持纯净且通过 `nosnap.pref` 禁用 `snapd`。如需在运行主线 Ubuntu 26.04 的开发板（满足 `4K` 页大小、`48-bit VA`、`/dev/ntsync` 与 Mesa `Turnip` Vulkan 1.3+，运行大型 x86 游戏前建议为开发板配置 `>= 8 GiB` NVMe / 傲腾 Swap）上部署与 SteamOS ARM 同源的混合原生运行栈，可直接运行纯标准库脚本 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py)：
+- 自动配置官方 `FEX-Emu` APT 源并按 CPU 指令集安装 `fex-emu-armv8.2`、`fex-emu-binfmt{32,64}`、`fex-emu-wine` 及 `/etc/udev/rules.d/70-steam-uinput.rules`；
+- 拉取并校验 Ubuntu 24.04 多架构 SquashFS Guest RootFS 解包至 `~/.local/share/fex-emu/RootFS/fex-mesa`，写入 `~/.config/fex-emu/Config.json` 并建立容器安全的正向软链 `/usr/share/guestos/fex-mesa -> ~/.local/share/fex-emu/RootFS/fex-mesa`；
+- 优先经国内高速 Valve CDN 拉取并逐包校验 `steam_client_publicbeta_linuxarm64`，自动归一化归档内反斜杠路径、解包 `SteamRT3arm64` `pressure-vessel` 运行时并补齐 `steamrt64 -> steamrtarm64`、`pv-runtime/steam-runtime-steamrt-arm64 -> steam-runtime-steamrt`、`~/.local/bin/steam` 与 GNOME 桌面图标 `steam-arm64.desktop`。
+
+```bash
+# 方式 A：在开发板本机终端直接一键安装、自检或干净卸载
+sudo python3 tools/rootfs/install_native_steam.py --install
+python3 tools/rootfs/install_native_steam.py --check
+sudo python3 tools/rootfs/install_native_steam.py --uninstall
+```
+
+```powershell
+# 方式 B：从宿主机经 USB ADB（或 --host ubuntu@<ip>）远程部署；传入 --proxy 时自动在宿主机预拉取海外 FEX 包与 RootFS 并校验推送上板
+.\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --proxy 7890 --install
+.\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --check
 ```

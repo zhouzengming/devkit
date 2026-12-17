@@ -37,6 +37,7 @@ python tools/setup_env.py --prepare-board
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 LTS GNOME Wayland `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统机器标识、无线凭据与缓存脱敏清理工具（`--root <dir> --board {auto,fv01,fv04}`）；
   - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
+  - `install_native_steam.py`：零 Snap 原生 ARM64 Steam（`steam_client_publicbeta_linuxarm64`）+ `FEX-Emu` + `fex-mesa` 多架构 Guest RootFS 按需一键安装、容器冒烟自检与干净卸载工具（支持板端直跑与宿主机 `--adb` / `--host` + `--proxy` 预拉取推送）；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
   - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失基础用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱；`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
