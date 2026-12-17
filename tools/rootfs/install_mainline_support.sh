@@ -298,6 +298,12 @@ case "$MODE" in
             /etc/systemd/system/adbd.service.d/10-fv04-adbd-order.conf
         install -m 0644 "$BP/systemd/dropins/10-fv04-grd-enable.conf" \
             /etc/systemd/system/gnome-remote-desktop.service.d/10-fv04-grd-enable.conf
+        if [ -f "$OVERLAY/src/qcom-fv-adbd-shell.c" ] && command -v gcc >/dev/null 2>&1; then
+            mkdir -p /usr/local/lib
+            if gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-adbd-shell.so -x c - -x none -ldl < "$OVERLAY/src/qcom-fv-adbd-shell.c"; then
+                chmod 0644 /usr/local/lib/qcom-fv-adbd-shell.so
+            fi
+        fi
         if [ -f "$OVERLAY/src/qcom-fv-mutter-scale.c" ] && command -v gcc >/dev/null 2>&1; then
             mkdir -p /usr/local/lib /etc/systemd/user/org.gnome.Shell@.service.d
             if gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /usr/local/lib/qcom-fv-mutter-scale.so -x c - -x none -ldl < "$OVERLAY/src/qcom-fv-mutter-scale.c"; then

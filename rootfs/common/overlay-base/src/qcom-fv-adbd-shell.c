@@ -16,6 +16,13 @@
 
 static __thread int tls_reboot_pending;
 static __thread char tls_reboot_arg[64];
+static pid_t g_adbd_pid;
+
+__attribute__((constructor))
+static void init_adbd_shim(void)
+{
+	g_adbd_pid = getpid();
+}
 
 static void spawn_detached_reboot(const char *arg)
 {
@@ -75,6 +82,34 @@ static int create_eof_pipe_fd(void)
 		return pfd[0];
 	}
 	return -1;
+}
+
+/*
+ * Upstream AOSP ~UsbFfsConnection() calls exit(0) under #if defined(__ANDROID__)
+ * right after logging "UsbFfsConnection being destroyed" so init/systemd restarts
+ * a fresh FunctionFS session immediately on USB disconnect/reset. Debian/Ubuntu
+ * builds adbd without __ANDROID__, causing ~UsbFfsConnection() to deadlock while
+ * joining UsbFfs-monitor and leaving adbd without a UsbFfs-worker.
+ */
+void _ZN7android4base12StderrLoggerENS0_5LogIdENS0_11LogSeverityEPKcS4_jS4_(
+	int log_id, int severity, const char *tag, const char *file,
+	unsigned int line, const char *message)
+{
+	static void (*real_stderr_logger)(int, int, const char *, const char *,
+					  unsigned int, const char *);
+
+	if (!real_stderr_logger) {
+		real_stderr_logger = dlsym(
+			RTLD_NEXT,
+			"_ZN7android4base12StderrLoggerENS0_5LogIdENS0_11LogSeverityEPKcS4_jS4_");
+	}
+	if (real_stderr_logger)
+		real_stderr_logger(log_id, severity, tag, file, line, message);
+
+	if (message && getpid() == g_adbd_pid &&
+	    strstr(message, "UsbFfsConnection being destroyed") != NULL) {
+		_exit(0);
+	}
 }
 
 /*

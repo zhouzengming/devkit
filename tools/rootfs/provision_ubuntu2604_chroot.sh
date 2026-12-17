@@ -845,13 +845,14 @@ Description=Android Debug Bridge Daemon (${ADBD_DESC})
 After=qcom-fv-usb-gadget-setup.service
 Requires=qcom-fv-usb-gadget-setup.service
 ConditionPathExists=/dev/usb-ffs/adb
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 Environment="LD_PRELOAD=/usr/local/lib/qcom-fv-adbd-shell.so"
 ExecStart=${ADBD_BIN}
 Restart=always
-RestartSec=2
+RestartSec=0.2
 
 [Install]
 WantedBy=multi-user.target

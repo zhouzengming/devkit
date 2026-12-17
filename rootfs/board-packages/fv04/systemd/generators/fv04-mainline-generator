@@ -34,17 +34,23 @@ done
 # Override it in volatile generator.early so mainline FunctionFS adbd starts cleanly while
 # factory 5.15.* keeps its original /lib/systemd/system/adbd.service untouched.
 if [ -x /sbin/launch_adbd ] && [ -x /sbin/adbd ]; then
-    cat > "$EARLY_DIR/adbd.service" << 'EOF'
+    ADBD_PRELOAD_LINE=""
+    if [ -r /usr/local/lib/qcom-fv-adbd-shell.so ]; then
+        ADBD_PRELOAD_LINE='Environment="LD_PRELOAD=/usr/local/lib/qcom-fv-adbd-shell.so"'
+    fi
+    cat > "$EARLY_DIR/adbd.service" << EOF
 [Unit]
 Description=Mainline FunctionFS adbd Daemon
 After=qcom-fv-usb-gadget-setup.service
 Wants=qcom-fv-usb-gadget-setup.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+${ADBD_PRELOAD_LINE}
 ExecStart=/sbin/adbd
 Restart=always
-RestartSec=2
+RestartSec=0.2
 KillMode=process
 Nice=-5
 

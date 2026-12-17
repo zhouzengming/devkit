@@ -31,7 +31,6 @@ USB0_CIDR = f"{USB0_IP}/24"
 MAX_RECOVERY_ATTEMPTS = 1
 STALL_TIMEOUT_SEC = 25.0
 BOOT_PHY_WAIT_SEC = 5.0
-FFS_DEAD_THRESHOLD_SEC = 3.0
 STEADY_HEARTBEAT_SEC = 15.0
 ACTIVE_POLL_SEC = 1.0
 
@@ -110,7 +109,6 @@ class UsbGadgetWatcher:
         self.recovery_exhausted = False
         self.stall_since = None
         self.not_attached_since = None
-        self.ffs_dead_since = None
 
     def ensure_usb0_ip(self, force: bool = False) -> None:
         if not os.path.isdir("/sys/class/net/usb0"):
@@ -142,17 +140,6 @@ class UsbGadgetWatcher:
         except OSError:
             pass
         return 0
-
-    def adbd_has_ffs_worker(self, pid: int) -> bool:
-        task_dir = f"/proc/{pid}/task"
-        try:
-            with os.scandir(task_dir) as it:
-                for entry in it:
-                    if read_text(f"{task_dir}/{entry.name}/comm") == "UsbFfs-worker":
-                        return True
-        except OSError:
-            return False
-        return False
 
     def wait_ffs_ready(self) -> bool:
         deadline = time.monotonic() + 10.0
@@ -194,7 +181,6 @@ class UsbGadgetWatcher:
 
         if cur_role == "host":
             self.reset_recovery_latch()
-            self.ffs_dead_since = None
             self.udc_name = ""
             self.state_path = ""
             if udc:
@@ -208,7 +194,6 @@ class UsbGadgetWatcher:
 
         if os.path.isdir("/sys/class/typec/port0") and not os.path.exists("/sys/class/typec/port0-partner"):
             self.reset_recovery_latch()
-            self.ffs_dead_since = None
             return STEADY_HEARTBEAT_SEC
 
         if not self.state_path or not os.path.exists(self.state_path):
@@ -224,40 +209,21 @@ class UsbGadgetWatcher:
             run_quiet(["systemctl", "start", "adbd.service"])
             self.cached_adbd_pid = 0
 
-        if state == "configured":
-            self.reset_recovery_latch()
-            self.not_attached_since = None
-            self.boot_phy_reinit_done = True
-
-            adbd_pid = self.find_adbd_pid()
-            if adbd_pid > 0 and not self.adbd_has_ffs_worker(adbd_pid):
-                if self.ffs_dead_since is None:
-                    self.ffs_dead_since = now
-                elif now - self.ffs_dead_since >= FFS_DEAD_THRESHOLD_SEC:
-                    log(f"UDC configured (NCM active) but adbd missing UsbFfs-worker; rebinding UDC ({self.udc_name})")
-                    self.ffs_dead_since = None
-                    write_text(GADGET_UDC, "\n")
-                    time.sleep(1.0)
-                    run_quiet(["systemctl", "restart", "adbd.service"])
-                    self.cached_adbd_pid = 0
-                    if self.wait_ffs_ready() and self.bind_gadget_clean():
-                        self.wait_configured()
-                return ACTIVE_POLL_SEC
-            else:
-                self.ffs_dead_since = None
-                return STEADY_HEARTBEAT_SEC
-
         if not udc:
             self.stall_since = None
-            self.ffs_dead_since = None
             if self.wait_ffs_ready() and self.bind_gadget_clean():
                 log(f"bound UDC ({self.udc_name}) after FunctionFS ADB ready")
                 self.wait_configured()
             return ACTIVE_POLL_SEC
 
+        if state == "configured":
+            self.reset_recovery_latch()
+            self.not_attached_since = None
+            self.boot_phy_reinit_done = True
+            return STEADY_HEARTBEAT_SEC
+
         if state in ("not attached", "suspended", "powered"):
             self.stall_since = None
-            self.ffs_dead_since = None
             if state == "not attached":
                 self.recovery_attempts = 0
                 self.recovery_exhausted = False
@@ -293,7 +259,6 @@ class UsbGadgetWatcher:
             return STEADY_HEARTBEAT_SEC
 
         if state in ("default", "addressed"):
-            self.ffs_dead_since = None
             if not self.recovery_exhausted:
                 if self.stall_since is None:
                     self.stall_since = now
