@@ -7,11 +7,10 @@ mainline Linux (4K pages + 48-bit VA + NTSYNC + Mesa Turnip Vulkan 1.3+) on Ubun
   1. FEX-Emu (fex-emu-armv8.2 / armv8.0 + binfmt32/64 + wine) via official FEX PPA (zero snapd).
   2. Multi-arch Ubuntu x86_64/i386 Guest RootFS (fex-mesa) mapped to /usr/share/guestos/fex-mesa
      with pressure-vessel bwrap-safe symlink direction.
-  3. Valve official steam_client_publicbeta_linuxarm64 native ARM64 client + SteamRT3arm64
-     pressure-vessel runtime (with automatic domestic/global CDN selection, SHA-256 verification,
-     backslash path normalization, and steamrt64 / pv-runtime compatibility symlinks).
-  4. Steam Input /dev/uinput uaccess rule, self-update-safe ~/.local/bin/steam SteamRT3c
-     container launcher (pv-run.sh + persistent FEXServer + exit-42 restart loop), and GNOME desktop entry.
+   3. Valve official steam_client_publicbeta_linuxarm64 native ARM64 client + SteamRT3arm64
+      pressure-vessel runtime (with automatic domestic/global CDN selection, SHA-256 verification,
+      backslash path normalization, and steamrt64/steam two-stage host-updater + SteamRT3c pv-run.sh bridge).
+  4. Steam Input /dev/uinput uaccess rule, ~/.local/bin/steam CLI symlink, and GNOME desktop entry.
 
 Execution modes (pure Python 3 standard library):
   - On-board direct:
@@ -102,49 +101,45 @@ FEX_CONFIG_JSON = {
     }
 }
 
-STEAM_WRAPPER_SCRIPT = r"""#!/usr/bin/env bash
-set -uo pipefail
+STEAMRT64_BRIDGE_SCRIPT = r"""#!/usr/bin/env bash
+set -euo pipefail
 
-STEAMROOT="${STEAMROOT:-$HOME/.local/share/Steam}"
-if [ ! -d "$STEAMROOT/steamrtarm64" ]; then
-    echo "steam-wrapper: missing $STEAMROOT/steamrtarm64" >&2
-    exit 1
+STEAMROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ARM64_DIR="$STEAMROOT/steamrtarm64"
+
+# If already inside the SteamRT3c pressure-vessel container, invoke the real ARM64 binary directly
+if [ -d /run/pressure-vessel ] || grep -q '^ID=steamrt' /etc/os-release 2>/dev/null; then
+    exec "$ARM64_DIR/steam" "$@"
 fi
 
-ln -sfn steamrtarm64 "$STEAMROOT/steamrt64"
-
-PV_DIR="$STEAMROOT/steamrtarm64/pv-runtime"
-if [ -x "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.sh" ] && [ -f "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.tar.xz" ]; then
-    "$STEAMROOT/steamrtarm64/steam-runtime-steamrt.sh" \
-        --unpack-dir="$STEAMROOT/steamrtarm64" \
-        --runtime=steam-runtime-steamrt >/dev/null
-elif [ -x "$PV_DIR/steam-runtime-steamrt.sh" ] && [ -f "$PV_DIR/steam-runtime-steamrt.tar.xz" ]; then
-    "$PV_DIR/steam-runtime-steamrt.sh" \
-        --unpack-dir="$PV_DIR" \
-        --runtime=steam-runtime-steamrt >/dev/null
+# Run bootstrapper/self-updater stage on the host first (avoids container bind-mount EXDEV on rename,
+# completes in <0.4s when already up to date, and exits cleanly before loading steamui.so)
+SKIP_HOST_BOOTSTRAP=0
+for arg in "$@"; do
+    case "$arg" in
+        -version|--version|-h|--help|-shutdown|+quit)
+            SKIP_HOST_BOOTSTRAP=1
+            break
+            ;;
+    esac
+done
+STEAM_PID_FILE="$HOME/.steam/steam.pid"
+if [ "$SKIP_HOST_BOOTSTRAP" -eq 0 ] && { [ -n "${DISPLAY-}" ] || [ -n "${WAYLAND_DISPLAY-}" ]; }; then
+    if [ ! -f "$STEAM_PID_FILE" ] || ! kill -0 "$(cat "$STEAM_PID_FILE" 2>/dev/null)" 2>/dev/null; then
+        "$ARM64_DIR/steam" -exitsteam || true
+    fi
 fi
 
+# Ensure -arm64 runtime compatibility symlinks exist
+PV_DIR="$ARM64_DIR/pv-runtime"
 if [ -d "$PV_DIR/steam-runtime-steamrt" ]; then
     ln -sfn steam-runtime-steamrt "$PV_DIR/steam-runtime-steamrt-arm64"
     if [ -f "$PV_DIR/steam-runtime-steamrt.version.txt" ]; then
         ln -sfn steam-runtime-steamrt.version.txt "$PV_DIR/steam-runtime-steamrt-arm64.version.txt"
     fi
-    LEGACY="$STEAMROOT/ubuntu12_32/steam-runtime"
-    rm -rf "${LEGACY}.old"
-    if [ -e "$LEGACY" ]; then
-        mv -f "$LEGACY" "${LEGACY}.old"
-    fi
-    mkdir -p "$LEGACY/amd64/usr/bin" "$LEGACY/usr/libexec/steam-runtime-tools-0"
-    ln -fns "$PV_DIR/steam-runtime-steamrt/bin"/* "$LEGACY/amd64/usr/bin/" 2>/dev/null || true
-    ln -fns "$PV_DIR/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-tools-0/logger-0.bash" \
-        "$LEGACY/usr/libexec/steam-runtime-tools-0/" 2>/dev/null || true
-    ln -fns "$PV_DIR/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-tools-0/srt-logger" \
-        "$LEGACY/usr/libexec/steam-runtime-tools-0/" 2>/dev/null || true
-    ln -fns ../legacy-run-stub.sh "$LEGACY/run.sh"
-    ln -fns ../legacy-setup-stub.sh "$LEGACY/setup.sh"
 fi
 
-# Ensure persistent host FEXServer socket is active so x86_64/i386 binaries work inside srt-client-container
+# Ensure persistent host FEXServer socket is active so x86_64/i386 binaries run inside pressure-vessel
 if command -v FEXServer >/dev/null 2>&1; then
     FEXServer -p >/dev/null 2>&1 || true
 fi
@@ -166,8 +161,6 @@ if [ -n "$EXTRA_MOUNTS" ]; then
     export STEAM_COMPAT_MOUNTS="${STEAM_COMPAT_MOUNTS:+$STEAM_COMPAT_MOUNTS:}$EXTRA_MOUNTS"
 fi
 
-unset STEAM_RUNTIME
-unset STEAM_RUNTIME_LIBRARY_PATH
 if [ "${SDL_VIDEO_DRIVER-}" = "wayland" ]; then
     export SDL_VIDEO_DRIVER="wayland,x11"
 fi
@@ -175,12 +168,7 @@ if [ "${SDL_VIDEODRIVER-}" = "wayland" ]; then
     export SDL_VIDEODRIVER="wayland,x11"
 fi
 
-"$STEAMROOT/steamrtarm64/pv-run.sh" -- "$STEAMROOT/steamrt64/steam" "$@"
-STATUS=$?
-if [ "$STATUS" -eq 42 ]; then
-    exec "$0" "$@"
-fi
-exit "$STATUS"
+exec "$ARM64_DIR/pv-run.sh" -- "$ARM64_DIR/steam" "$@"
 """
 
 
@@ -648,23 +636,27 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     steam_bin = steam_root / "steamrtarm64/steam"
     steam_sh = steam_root / "steam.sh"
     pv_run_sh = steam_root / "steamrtarm64/pv-run.sh"
-    rt64_ok = (steam_root / "steamrt64").is_symlink()
+    rt64_dir = steam_root / "steamrt64"
+    rt64_bridge = rt64_dir / "steam"
+    rt64_ok = (
+        rt64_dir.is_dir()
+        and not rt64_dir.is_symlink()
+        and rt64_bridge.is_file()
+        and not rt64_bridge.is_symlink()
+        and os.access(rt64_bridge, os.X_OK)
+        and (rt64_dir / "pv-runtime").is_symlink()
+        and (rt64_dir / "pv-run.sh").is_file()
+        and not (rt64_dir / "pv-run.sh").is_symlink()
+        and "pv-run.sh" in rt64_bridge.read_text(encoding="utf-8", errors="ignore")
+    )
     pv_dir = steam_root / "steamrtarm64/pv-runtime"
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
     pv_unpacked = (pv_dir / "steam-runtime-steamrt/_v2-entry-point").is_file()
     pv_arm64_link_ok = (pv_dir / "steam-runtime-steamrt-arm64").is_symlink()
-    cli_wrapper = home / ".local/bin/steam"
-    cli_link_ok = (
-        cli_wrapper.is_file()
-        and not cli_wrapper.is_symlink()
-        and os.access(cli_wrapper, os.X_OK)
-        and "pv-run.sh" in cli_wrapper.read_text(encoding="utf-8", errors="ignore")
-    )
+    cli_link = home / ".local/bin/steam"
+    cli_link_ok = cli_link.is_symlink() and cli_link.resolve() == steam_sh.resolve()
     desktop_file = home / ".local/share/applications/steam.desktop"
-    desktop_ok = (
-        desktop_file.is_file()
-        and str(cli_wrapper) in desktop_file.read_text(encoding="utf-8", errors="ignore")
-    )
+    desktop_ok = desktop_file.is_file()
 
     pv_fex_vulkan_ok = False
     pv_summary = ""
@@ -700,7 +692,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
                 "/run/host/usr/bin/vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | head -n 2 | tr '\\n' ' ')\n"
                 "  echo \"PV_VK=$VK_OUT\"\n"
                 "fi\n"
-                f"SR={shlex.quote(str(steam_root / 'steamrt64'))}\n"
+                f"SR={shlex.quote(str(steam_root / 'steamrtarm64'))}\n"
                 "LD_LIBRARY_PATH=\"$SR:$SR/libs\" ldd \"$SR/steam\" \"$SR/steamui.so\" \"$SR/steamwebhelper\" \"$SR/steamclient.so\" 2>/dev/null "
                 "| grep 'not found' | sed 's/^/MISSING_LIB:/' || true\n"
             )
@@ -1154,9 +1146,25 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             if ep.is_file() and not ep.is_symlink():
                 os.chmod(ep, ep.stat().st_mode | 0o755)
 
-        rt64_link = steam_root / "steamrt64"
-        remove_existing_path(rt64_link)
-        os.symlink("steamrtarm64", rt64_link)
+        # Build steamrt64/ bridge directory so Valve's unmodified steam.sh seamlessly runs
+        # host-side self-updates (-exitsteam) and then enters SteamRT3c (steamrtarm64/pv-run.sh)
+        rt64_dir = steam_root / "steamrt64"
+        if rt64_dir.is_symlink() or rt64_dir.is_file():
+            rt64_dir.unlink()
+        rt64_dir.mkdir(parents=True, exist_ok=True)
+        remove_existing_path(rt64_dir / "pv-runtime")
+        os.symlink("../steamrtarm64/pv-runtime", rt64_dir / "pv-runtime")
+        # BVerifyInstalledFiles expects steamrt64/pv-run.sh as a regular non-symlink file
+        rt64_pv_run = rt64_dir / "pv-run.sh"
+        if rt64_pv_run.is_symlink() or not rt64_pv_run.is_file():
+            remove_existing_path(rt64_pv_run)
+            shutil.copy2(steam_root / "steamrtarm64/pv-run.sh", rt64_pv_run)
+        os.chmod(rt64_pv_run, 0o755)
+        rt64_bridge = rt64_dir / "steam"
+        remove_existing_path(rt64_bridge)
+        rt64_bridge.write_text(STEAMRT64_BRIDGE_SCRIPT, encoding="utf-8")
+        os.chmod(rt64_bridge, 0o755)
+        chown_tree(rt64_dir, uid, gid)
 
         dot_steam = home / ".steam"
         dot_steam.mkdir(parents=True, exist_ok=True)
@@ -1172,10 +1180,9 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
 
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
-        cli_wrapper_path = local_bin / "steam"
-        remove_existing_path(cli_wrapper_path)
-        cli_wrapper_path.write_text(STEAM_WRAPPER_SCRIPT, encoding="utf-8")
-        os.chmod(cli_wrapper_path, 0o755)
+        cli_link_path = local_bin / "steam"
+        remove_existing_path(cli_link_path)
+        os.symlink(str(steam_root / "steam.sh"), cli_link_path)
 
         icon_val = "steam"
         tray_png = steam_root / "public/steam_tray_mono.png"
@@ -1190,25 +1197,12 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
         apps_dir.mkdir(parents=True, exist_ok=True)
         remove_existing_path(apps_dir / "steam-arm64.desktop")
         desktop_path = apps_dir / "steam.desktop"
-        had_existing_desktop = desktop_path.exists()
-        if had_existing_desktop:
-            remove_existing_path(desktop_path)
-            if shutil.which("update-desktop-database"):
-                subprocess.run(
-                    ["update-desktop-database", str(apps_dir)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                )
-            time.sleep(1.2)
-
         desktop_tmp = work_dir / "steam.desktop"
         desktop_tmp.write_text(
             f"""[Desktop Entry]
 Name=Steam
 Comment=Application for managing and playing games on Steam
-Exec={cli_wrapper_path} %U
+Exec={steam_root / 'steam.sh'} %U
 Icon={icon_val}
 Terminal=false
 Type=Application

@@ -139,7 +139,7 @@ sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /u
 出厂 9008 分发包默认保持纯净且通过 `nosnap.pref` 禁用 `snapd`。如需在运行主线 Ubuntu 26.04 的开发板（满足 `4K` 页大小、`48-bit VA`、`/dev/ntsync` 与 Mesa `Turnip` Vulkan 1.3+，运行大型 x86 游戏前建议为开发板配置 `>= 8 GiB` NVMe / 傲腾 Swap）上部署与 SteamOS ARM 同源的混合原生运行栈，可直接运行纯标准库脚本 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py)：
 - 自动配置官方 `FEX-Emu` APT 源并按 CPU 指令集安装 `fex-emu-armv8.2`、`fex-emu-binfmt{32,64}`、`fex-emu-wine` 及 `/etc/udev/rules.d/70-steam-uinput.rules`；
 - 拉取并校验 Ubuntu 24.04 多架构 SquashFS Guest RootFS 解包至 `~/.local/share/fex-emu/RootFS/fex-mesa`，写入 `~/.config/fex-emu/Config.json` 并建立容器安全的正向软链 `/usr/share/guestos/fex-mesa -> ~/.local/share/fex-emu/RootFS/fex-mesa`；
-- 优先经国内高速 Valve CDN 拉取并逐包校验 `steam_client_publicbeta_linuxarm64`，自动归一化归档内反斜杠路径、解包 `SteamRT3arm64` `pressure-vessel` 运行时并补齐 `steamrt64 -> steamrtarm64`、`pv-runtime/steam-runtime-steamrt-arm64 -> steam-runtime-steamrt`、免受自更新覆盖的 `SteamRT3c` 容器启动脚本 `~/.local/bin/steam`（自动拉起宿主常驻 `FEXServer -p`、调用 `pv-run.sh` 并接管自更新重启码 `42`）与 GNOME 桌面图标 `steam.desktop`。
+- 优先经国内高速 Valve CDN 拉取并逐包校验 `steam_client_publicbeta_linuxarm64`，自动归一化归档内反斜杠路径、解包 `SteamRT3arm64` `pressure-vessel` 运行时，建立 `steamrt64/steam` 两阶段容器桥接目录（保持原版 `steam.sh` 不动，先在宿主侧以 `-exitsteam` 完成无跨挂载点自更新，再拉起宿主常驻 `FEXServer -p` 并经 `steamrtarm64/pv-run.sh` 进入 `SteamRT3c` 容器运行客户端），并配置 `~/.local/bin/steam` 与 GNOME 桌面图标 `steam.desktop`。
 
 ```bash
 # 方式 A：在开发板本机终端直接一键安装、自检或干净卸载
