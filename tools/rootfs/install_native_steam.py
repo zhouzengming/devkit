@@ -104,67 +104,94 @@ FEX_CONFIG_JSON = {
 SDKARM64_LAUNCH_WRAPPER_SCRIPT = r"""#!/bin/sh
 set -eu
 
-# Escape SteamRT3c client container to the host alongside-steam launcher service
+# Escape SteamRT3c client container to the OUTER host srt-launcher-service
 # so compatibility tools (FEX fex-compat-tool, Proton, SteamLinuxRuntime 3.0) run
 # directly in the host namespace with system /usr/bin/python3, /usr/share/guestos/fex-mesa,
 # external Steam libraries, and unnested bubblewrap namespaces.
-if [ -d /run/pressure-vessel ] && [ -n "${SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM-}" ]; then
+#
+# Note: Steam spawns a second inner steam-runtime-launcher-service inside SteamRT3c and
+# overwrites SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM in child environments to that inner
+# instance. We therefore recover the immutable initial host bus name from
+# /proc/<steam.pid>/environ and guard with DEVKIT_STEAMRT_ESCAPE_ATTEMPTED=1 so recursion
+# is impossible.
+if [ -d /run/pressure-vessel ]; then
+    if [ "${DEVKIT_STEAMRT_ESCAPE_ATTEMPTED-}" = "1" ]; then
+        echo "steam-launch-wrapper: ERROR: host launcher escape stayed inside pressure-vessel; aborting to prevent recursion." >&2
+        exit 126
+    fi
     LAUNCH_CLIENT=""
     if command -v steam-runtime-launch-client >/dev/null 2>&1; then
         LAUNCH_CLIENT="$(command -v steam-runtime-launch-client)"
     elif [ -x /usr/bin/steam-runtime-launch-client ]; then
         LAUNCH_CLIENT="/usr/bin/steam-runtime-launch-client"
     fi
-    if [ -n "$LAUNCH_CLIENT" ]; then
-        CLEAN_LDLP=""
-        if [ -n "${LD_LIBRARY_PATH-}" ]; then
-            OLD_IFS="$IFS"
-            IFS=":"
-            for p in $LD_LIBRARY_PATH; do
-                case "$p" in
-                    ""|/usr/lib/pressure-vessel*|/tmp/pressure-vessel-libs-*) ;;
-                    *) CLEAN_LDLP="${CLEAN_LDLP:+$CLEAN_LDLP:}$p" ;;
-                esac
-            done
-            IFS="$OLD_IFS"
+    HOST_BUS=""
+    STEAM_PID_FILE="$HOME/.steam/steam.pid"
+    if [ -f "$STEAM_PID_FILE" ]; then
+        STEAM_PID="$(cat "$STEAM_PID_FILE" 2>/dev/null || true)"
+        if [ -n "$STEAM_PID" ] && [ -r "/proc/$STEAM_PID/environ" ]; then
+            HOST_BUS="$(tr '\0' '\n' < "/proc/$STEAM_PID/environ" | sed -n 's/^SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM=//p' | head -n 1)"
         fi
-        set -- \
-            --alongside-steam \
-            "--directory=$(pwd)" \
-            --pass-env-matching='*' \
-            --inherit-env=AT_SPI_BUS_ADDRESS \
-            --inherit-env=DBUS_SESSION_BUS_ADDRESS \
-            --inherit-env=EGL_EXTERNAL_PLATFORM_CONFIG_DIRS \
-            --inherit-env=GBM_BACKENDS_PATH \
-            --inherit-env=LD_LIBRARY_PATH \
-            --inherit-env=LIBGL_DRIVERS_PATH \
-            --inherit-env=LIBVA_DRIVERS_PATH \
-            --inherit-env=PATH \
-            --inherit-env=PRESSURE_VESSEL_ARCHITECTURES \
-            --inherit-env=PRESSURE_VESSEL_COPY_RUNTIME \
-            --inherit-env=PRESSURE_VESSEL_RUNTIME \
-            --inherit-env=PRESSURE_VESSEL_RUNTIME_BASE \
-            --inherit-env=PULSE_CLIENTCONFIG \
-            --inherit-env=PULSE_SERVER \
-            --inherit-env=STEAM_ZENITY \
-            --inherit-env=TERMINFO_DIRS \
-            --inherit-env=TZDIR \
-            --inherit-env=VDPAU_DRIVER_PATH \
-            --inherit-env=VK_DRIVER_FILES \
-            --inherit-env=VK_ICD_FILENAMES \
-            --inherit-env=VK_IMPLICIT_LAYER_PATH \
-            --inherit-env=VK_LAYER_PATH \
-            --inherit-env=XAUTHORITY \
-            --inherit-env=XCURSOR_PATH \
-            --inherit-env=XDG_DATA_DIRS \
-            --inherit-env=__EGL_VENDOR_LIBRARY_DIRS \
-            --inherit-env=__EGL_VENDOR_LIBRARY_FILENAMES \
-            --inherit-env=container \
-            ${CLEAN_LDLP:+"--env=LD_LIBRARY_PATH=$CLEAN_LDLP"} \
-            -- "$0" "$@"
-        exec "$LAUNCH_CLIENT" "$@"
     fi
+    if [ -z "$HOST_BUS" ]; then
+        HOST_BUS="${SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM-}"
+    fi
+    if [ -z "$LAUNCH_CLIENT" ] || [ -z "$HOST_BUS" ]; then
+        echo "steam-launch-wrapper: ERROR: missing steam-runtime-launch-client or host launcher bus inside SteamRT3c." >&2
+        exit 126
+    fi
+    CLEAN_LDLP=""
+    if [ -n "${LD_LIBRARY_PATH-}" ]; then
+        OLD_IFS="$IFS"
+        IFS=":"
+        for p in $LD_LIBRARY_PATH; do
+            case "$p" in
+                ""|/usr/lib/pressure-vessel*|/tmp/pressure-vessel-libs-*) ;;
+                *) CLEAN_LDLP="${CLEAN_LDLP:+$CLEAN_LDLP:}$p" ;;
+            esac
+        done
+        IFS="$OLD_IFS"
+    fi
+    set -- \
+        "--bus-name=$HOST_BUS" \
+        "--directory=$(pwd)" \
+        --pass-env-matching='*' \
+        --env=DEVKIT_STEAMRT_ESCAPE_ATTEMPTED=1 \
+        --inherit-env=AT_SPI_BUS_ADDRESS \
+        --inherit-env=DBUS_SESSION_BUS_ADDRESS \
+        --inherit-env=EGL_EXTERNAL_PLATFORM_CONFIG_DIRS \
+        --inherit-env=GBM_BACKENDS_PATH \
+        --inherit-env=LD_LIBRARY_PATH \
+        --inherit-env=LIBGL_DRIVERS_PATH \
+        --inherit-env=LIBVA_DRIVERS_PATH \
+        --inherit-env=PATH \
+        --inherit-env=PRESSURE_VESSEL_ARCHITECTURES \
+        --inherit-env=PRESSURE_VESSEL_COPY_RUNTIME \
+        --inherit-env=PRESSURE_VESSEL_RUNTIME \
+        --inherit-env=PRESSURE_VESSEL_RUNTIME_BASE \
+        --inherit-env=PULSE_CLIENTCONFIG \
+        --inherit-env=PULSE_SERVER \
+        --inherit-env=SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM \
+        --inherit-env=STEAM_ZENITY \
+        --inherit-env=TERMINFO_DIRS \
+        --inherit-env=TZDIR \
+        --inherit-env=VDPAU_DRIVER_PATH \
+        --inherit-env=VK_DRIVER_FILES \
+        --inherit-env=VK_ICD_FILENAMES \
+        --inherit-env=VK_IMPLICIT_LAYER_PATH \
+        --inherit-env=VK_LAYER_PATH \
+        --inherit-env=XAUTHORITY \
+        --inherit-env=XCURSOR_PATH \
+        --inherit-env=XDG_DATA_DIRS \
+        --inherit-env=__EGL_VENDOR_LIBRARY_DIRS \
+        --inherit-env=__EGL_VENDOR_LIBRARY_FILENAMES \
+        --inherit-env=container \
+        ${CLEAN_LDLP:+"--env=LD_LIBRARY_PATH=$CLEAN_LDLP"} \
+        -- "$0" "$@"
+    exec "$LAUNCH_CLIENT" "$@"
 fi
+
+unset DEVKIT_STEAMRT_ESCAPE_ATTEMPTED || true
 
 STEAMROOT="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
 if [ ! -d "$STEAMROOT" ] && [ -L "$HOME/.steam/root" ]; then
@@ -799,6 +826,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and not launch_wrapper.is_symlink()
         and os.access(launch_wrapper, os.X_OK)
         and "steam-runtime-launch-client" in launch_wrapper.read_text(encoding="utf-8", errors="ignore")
+        and "DEVKIT_STEAMRT_ESCAPE_ATTEMPTED" in launch_wrapper.read_text(encoding="utf-8", errors="ignore")
         and (dot_steam / "sdk64").is_symlink()
         and (dot_steam / "sdk64").resolve() == (steam_root / "linux64").resolve()
         and (dot_steam / "sdk32").is_symlink()
