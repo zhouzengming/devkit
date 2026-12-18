@@ -227,6 +227,47 @@ fi
 exec "$STEAMROOT/linuxarm64/steam-launch-wrapper" "$@"
 """
 
+CEF_TASKSET_WRAPPER_SCRIPT = r"""#!/bin/sh
+# Intercept steamwebhelper.sh's `exec taskset ... .../steamwebhelper "$@"`
+# to switch Chromium 126 V4L2 decode from legacy V4L2VDA (V4L2DevicePoller CPU spin
+# on empty-queue EPOLLERR) to V4L2FlatStatefulVideoDecoder without touching Valve files.
+TASKSET_BIN="/usr/bin/taskset"
+[ -x "$TASKSET_BIN" ] || TASKSET_BIN="/bin/taskset"
+
+is_webhelper=0
+for arg in "$@"; do
+    case "$arg" in
+        */steamwebhelper|steamwebhelper)
+            is_webhelper=1
+            break
+            ;;
+    esac
+done
+
+if [ "$is_webhelper" -eq 1 ]; then
+    rewritten=0
+    for arg in "$@"; do
+        if [ "$rewritten" -eq 0 ]; then
+            set --
+            rewritten=1
+        fi
+        case "$arg" in
+            --enable-features=*V4L2VideoDecode*)
+                case "$arg" in
+                    *V4L2FlatStatefulVideoDecoder*) set -- "$@" "$arg" ;;
+                    *) set -- "$@" "${arg},V4L2FlatStatefulVideoDecoder" ;;
+                esac
+                ;;
+            *)
+                set -- "$@" "$arg"
+                ;;
+        esac
+    done
+fi
+
+exec "$TASKSET_BIN" "$@"
+"""
+
 STEAMRT64_BRIDGE_SCRIPT = (
     r"""#!/usr/bin/env bash
 set -euo pipefail
@@ -234,8 +275,15 @@ set -euo pipefail
 STEAMROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARM64_DIR="$STEAMROOT/steamrtarm64"
 
-# If already inside the SteamRT3c pressure-vessel container, invoke the real ARM64 binary directly
+# If already inside the SteamRT3c pressure-vessel container, prepend ~/.steam/cef-bin
+# (pv-adverb resets PATH on container entry) and invoke the real ARM64 binary directly
 if [ -d /run/pressure-vessel ] || grep -q '^ID=steamrt' /etc/os-release 2>/dev/null; then
+    if [ -d "$HOME/.steam/cef-bin" ]; then
+        case ":${PATH-}:" in
+            *":$HOME/.steam/cef-bin:"*) ;;
+            *) export PATH="$HOME/.steam/cef-bin${PATH:+:$PATH}" ;;
+        esac
+    fi
     exec "$ARM64_DIR/steam" "$@"
 fi
 
@@ -296,6 +344,17 @@ if [ -d "$STEAMROOT/linuxarm64" ]; then
     fi
 fi
 
+CEF_BIN_DIR="$HOME/.steam/cef-bin"
+mkdir -p "$CEF_BIN_DIR"
+if [ -L "$CEF_BIN_DIR/taskset" ] || [ ! -x "$CEF_BIN_DIR/taskset" ] || ! grep -q 'V4L2FlatStatefulVideoDecoder' "$CEF_BIN_DIR/taskset" 2>/dev/null; then
+    rm -f "$CEF_BIN_DIR/taskset"
+    cat <<'__CEF_TASKSET_EOF__' > "$CEF_BIN_DIR/taskset"
+"""
+    + CEF_TASKSET_WRAPPER_SCRIPT
+    + r"""__CEF_TASKSET_EOF__
+    chmod 0755 "$CEF_BIN_DIR/taskset"
+fi
+
 # Ensure persistent host FEXServer socket is active so x86_64/i386 binaries run inside pressure-vessel
 if command -v FEXServer >/dev/null 2>&1; then
     FEXServer -p >/dev/null 2>&1 || true
@@ -329,7 +388,7 @@ if [ "${SDL_VIDEODRIVER-}" = "wayland" ]; then
     export SDL_VIDEODRIVER="wayland,x11"
 fi
 
-exec "$ARM64_DIR/pv-run.sh" -- "$ARM64_DIR/steam" "$@"
+exec "$ARM64_DIR/pv-run.sh" -- "$STEAMROOT/steamrt64/steam" "$@"
 """
 )
 
@@ -800,6 +859,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     pv_run_sh = steam_root / "steamrtarm64/pv-run.sh"
     rt64_dir = steam_root / "steamrt64"
     rt64_bridge = rt64_dir / "steam"
+    rt64_bridge_text = rt64_bridge.read_text(encoding="utf-8", errors="ignore") if rt64_bridge.is_file() else ""
     rt64_ok = (
         rt64_dir.is_dir()
         and not rt64_dir.is_symlink()
@@ -809,7 +869,8 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and (rt64_dir / "pv-runtime").is_symlink()
         and (rt64_dir / "pv-run.sh").is_file()
         and not (rt64_dir / "pv-run.sh").is_symlink()
-        and "pv-run.sh" in rt64_bridge.read_text(encoding="utf-8", errors="ignore")
+        and "pv-run.sh" in rt64_bridge_text
+        and "cef-bin" in rt64_bridge_text
     )
     pv_dir = steam_root / "steamrtarm64/pv-runtime"
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
@@ -818,6 +879,9 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     dot_steam = home / ".steam"
     sdkarm64_dir = dot_steam / "sdkarm64"
     launch_wrapper = sdkarm64_dir / "steam-launch-wrapper"
+    launch_wrapper_text = launch_wrapper.read_text(encoding="utf-8", errors="ignore") if launch_wrapper.is_file() else ""
+    cef_taskset = dot_steam / "cef-bin/taskset"
+    cef_taskset_text = cef_taskset.read_text(encoding="utf-8", errors="ignore") if cef_taskset.is_file() else ""
     sdk_links_ok = (
         sdkarm64_dir.is_dir()
         and not sdkarm64_dir.is_symlink()
@@ -825,8 +889,12 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and launch_wrapper.is_file()
         and not launch_wrapper.is_symlink()
         and os.access(launch_wrapper, os.X_OK)
-        and "steam-runtime-launch-client" in launch_wrapper.read_text(encoding="utf-8", errors="ignore")
-        and "DEVKIT_STEAMRT_ESCAPE_ATTEMPTED" in launch_wrapper.read_text(encoding="utf-8", errors="ignore")
+        and "steam-runtime-launch-client" in launch_wrapper_text
+        and "DEVKIT_STEAMRT_ESCAPE_ATTEMPTED" in launch_wrapper_text
+        and cef_taskset.is_file()
+        and not cef_taskset.is_symlink()
+        and os.access(cef_taskset, os.X_OK)
+        and "V4L2FlatStatefulVideoDecoder" in cef_taskset_text
         and (dot_steam / "sdk64").is_symlink()
         and (dot_steam / "sdk64").resolve() == (steam_root / "linux64").resolve()
         and (dot_steam / "sdk32").is_symlink()
@@ -1381,6 +1449,13 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
         remove_existing_path(sdkarm64_wrapper)
         sdkarm64_wrapper.write_text(SDKARM64_LAUNCH_WRAPPER_SCRIPT, encoding="utf-8")
         os.chmod(sdkarm64_wrapper, 0o755)
+
+        cef_bin_dir = dot_steam / "cef-bin"
+        remove_existing_path(cef_bin_dir)
+        cef_bin_dir.mkdir(parents=True, exist_ok=True)
+        cef_taskset = cef_bin_dir / "taskset"
+        cef_taskset.write_text(CEF_TASKSET_WRAPPER_SCRIPT, encoding="utf-8")
+        os.chmod(cef_taskset, 0o755)
 
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
