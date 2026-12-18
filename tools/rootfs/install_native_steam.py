@@ -139,6 +139,16 @@ if [ -d "$PV_DIR/steam-runtime-steamrt" ]; then
     fi
 fi
 
+# Ensure ~/.steam multi-arch SDK & runtime symlinks stay aligned across client self-updates
+mkdir -p "$HOME/.steam"
+ln -sfn "$STEAMROOT" "$HOME/.steam/root"
+ln -sfn "$STEAMROOT" "$HOME/.steam/steam"
+[ -d "$ARM64_DIR" ] && ln -sfn "$ARM64_DIR" "$HOME/.steam/bin64"
+[ -d "$STEAMROOT/ubuntu12_32" ] && ln -sfn "$STEAMROOT/ubuntu12_32" "$HOME/.steam/bin32"
+[ -d "$STEAMROOT/linuxarm64" ] && ln -sfn "$STEAMROOT/linuxarm64" "$HOME/.steam/sdkarm64"
+[ -d "$STEAMROOT/linux64" ] && ln -sfn "$STEAMROOT/linux64" "$HOME/.steam/sdk64"
+[ -d "$STEAMROOT/linux32" ] && ln -sfn "$STEAMROOT/linux32" "$HOME/.steam/sdk32"
+
 # Ensure persistent host FEXServer socket is active so x86_64/i386 binaries run inside pressure-vessel
 if command -v FEXServer >/dev/null 2>&1; then
     FEXServer -p >/dev/null 2>&1 || true
@@ -653,6 +663,18 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
     pv_unpacked = (pv_dir / "steam-runtime-steamrt/_v2-entry-point").is_file()
     pv_arm64_link_ok = (pv_dir / "steam-runtime-steamrt-arm64").is_symlink()
+    dot_steam = home / ".steam"
+    launch_wrapper = dot_steam / "sdkarm64/steam-launch-wrapper"
+    sdk_links_ok = (
+        (dot_steam / "sdkarm64").is_symlink()
+        and launch_wrapper.is_file()
+        and os.access(launch_wrapper, os.X_OK)
+        and (dot_steam / "sdk64").is_symlink()
+        and (dot_steam / "sdk64").resolve() == (steam_root / "linux64").resolve()
+        and (dot_steam / "sdk32").is_symlink()
+        and (dot_steam / "sdk32").resolve() == (steam_root / "linux32").resolve()
+        and (dot_steam / "bin64").is_symlink()
+    )
     cli_link = home / ".local/bin/steam"
     cli_link_ok = cli_link.is_symlink() and cli_link.resolve() == steam_sh.resolve()
     desktop_file = home / ".local/share/applications/steam.desktop"
@@ -739,6 +761,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and steam_sh.is_file()
         and steam_bin.is_file()
         and rt64_ok
+        and sdk_links_ok
         and pv_unpacked
         and pv_arm64_link_ok
         and desktop_ok
@@ -767,7 +790,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         "guestos_symlink": guestos_ok,
         "fex_multilib": multilib_ok,
         "fex_x86_64_uname": x86_uname,
-        "steam_client_present": steam_bin.is_file() and rt64_ok,
+        "steam_client_present": steam_bin.is_file() and rt64_ok and sdk_links_ok,
         "pv_runtime_present": pv_unpacked and pv_arm64_link_ok,
         "pv_container_smoke": pv_fex_vulkan_ok,
         "pv_container_detail": pv_summary,
@@ -1141,6 +1164,10 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             "steamrtarm64/pv-run.sh",
             "steamrtarm64/steam-runtime-steamrt.sh",
             "steamrtarm64/pv-runtime/steam-runtime-steamrt.sh",
+            "linuxarm64/steam-launch-wrapper",
+            "linuxarm64/pw-audio-namespace",
+            "linuxarm64/steamerrorreporter",
+            "linux64/steamerrorreporter",
         ):
             ep = steam_root / rel_exec
             if ep.is_file() and not ep.is_symlink():
@@ -1168,15 +1195,20 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
 
         dot_steam = home / ".steam"
         dot_steam.mkdir(parents=True, exist_ok=True)
-        for lname, ltarget in (
-            ("root", str(steam_root)),
-            ("steam", str(steam_root)),
-            ("bin64", str(steam_root / "steamrtarm64")),
-            ("sdk64", str(steam_root / "linuxarm64")),
-        ):
+        dot_links = [
+            ("root", steam_root),
+            ("steam", steam_root),
+            ("bin64", steam_root / "steamrtarm64"),
+            ("sdkarm64", steam_root / "linuxarm64"),
+            ("sdk64", steam_root / "linux64"),
+            ("sdk32", steam_root / "linux32"),
+        ]
+        if (steam_root / "ubuntu12_32").is_dir():
+            dot_links.append(("bin32", steam_root / "ubuntu12_32"))
+        for lname, ltarget in dot_links:
             lp = dot_steam / lname
             remove_existing_path(lp)
-            os.symlink(ltarget, lp)
+            os.symlink(str(ltarget), lp)
 
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
