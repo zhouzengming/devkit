@@ -101,7 +101,107 @@ FEX_CONFIG_JSON = {
     }
 }
 
-STEAMRT64_BRIDGE_SCRIPT = r"""#!/usr/bin/env bash
+SDKARM64_LAUNCH_WRAPPER_SCRIPT = r"""#!/bin/sh
+set -eu
+
+# Escape SteamRT3c client container to the host alongside-steam launcher service
+# so compatibility tools (FEX fex-compat-tool, Proton, SteamLinuxRuntime 3.0) run
+# directly in the host namespace with system /usr/bin/python3, /usr/share/guestos/fex-mesa,
+# external Steam libraries, and unnested bubblewrap namespaces.
+if [ -d /run/pressure-vessel ] && [ -n "${SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM-}" ]; then
+    LAUNCH_CLIENT=""
+    if command -v steam-runtime-launch-client >/dev/null 2>&1; then
+        LAUNCH_CLIENT="$(command -v steam-runtime-launch-client)"
+    elif [ -x /usr/bin/steam-runtime-launch-client ]; then
+        LAUNCH_CLIENT="/usr/bin/steam-runtime-launch-client"
+    fi
+    if [ -n "$LAUNCH_CLIENT" ]; then
+        CLEAN_LDLP=""
+        if [ -n "${LD_LIBRARY_PATH-}" ]; then
+            OLD_IFS="$IFS"
+            IFS=":"
+            for p in $LD_LIBRARY_PATH; do
+                case "$p" in
+                    ""|/usr/lib/pressure-vessel*|/tmp/pressure-vessel-libs-*) ;;
+                    *) CLEAN_LDLP="${CLEAN_LDLP:+$CLEAN_LDLP:}$p" ;;
+                esac
+            done
+            IFS="$OLD_IFS"
+        fi
+        set -- \
+            --alongside-steam \
+            "--directory=$(pwd)" \
+            --pass-env-matching='*' \
+            --inherit-env=AT_SPI_BUS_ADDRESS \
+            --inherit-env=DBUS_SESSION_BUS_ADDRESS \
+            --inherit-env=EGL_EXTERNAL_PLATFORM_CONFIG_DIRS \
+            --inherit-env=GBM_BACKENDS_PATH \
+            --inherit-env=LD_LIBRARY_PATH \
+            --inherit-env=LIBGL_DRIVERS_PATH \
+            --inherit-env=LIBVA_DRIVERS_PATH \
+            --inherit-env=PATH \
+            --inherit-env=PRESSURE_VESSEL_ARCHITECTURES \
+            --inherit-env=PRESSURE_VESSEL_COPY_RUNTIME \
+            --inherit-env=PRESSURE_VESSEL_RUNTIME \
+            --inherit-env=PRESSURE_VESSEL_RUNTIME_BASE \
+            --inherit-env=PULSE_CLIENTCONFIG \
+            --inherit-env=PULSE_SERVER \
+            --inherit-env=STEAM_ZENITY \
+            --inherit-env=TERMINFO_DIRS \
+            --inherit-env=TZDIR \
+            --inherit-env=VDPAU_DRIVER_PATH \
+            --inherit-env=VK_DRIVER_FILES \
+            --inherit-env=VK_ICD_FILENAMES \
+            --inherit-env=VK_IMPLICIT_LAYER_PATH \
+            --inherit-env=VK_LAYER_PATH \
+            --inherit-env=XAUTHORITY \
+            --inherit-env=XCURSOR_PATH \
+            --inherit-env=XDG_DATA_DIRS \
+            --inherit-env=__EGL_VENDOR_LIBRARY_DIRS \
+            --inherit-env=__EGL_VENDOR_LIBRARY_FILENAMES \
+            --inherit-env=container \
+            ${CLEAN_LDLP:+"--env=LD_LIBRARY_PATH=$CLEAN_LDLP"} \
+            -- "$0" "$@"
+        exec "$LAUNCH_CLIENT" "$@"
+    fi
+fi
+
+STEAMROOT="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+if [ ! -d "$STEAMROOT" ] && [ -L "$HOME/.steam/root" ]; then
+    STEAMROOT="$(readlink -f "$HOME/.steam/root")"
+fi
+
+for vdf in "$STEAMROOT/steamapps/libraryfolders.vdf" "$STEAMROOT/config/libraryfolders.vdf"; do
+    if [ -f "$vdf" ]; then
+        while IFS= read -r libpath; do
+            [ -n "$libpath" ] && [ -d "$libpath" ] || continue
+            case "$libpath" in
+                "$HOME"/*|"$HOME") ;;
+                *)
+                    case ":${STEAM_COMPAT_MOUNTS-}:" in
+                        *":$libpath:"*) ;;
+                        *) STEAM_COMPAT_MOUNTS="${STEAM_COMPAT_MOUNTS:+$STEAM_COMPAT_MOUNTS:}$libpath" ;;
+                    esac
+                    ;;
+            esac
+        done <<EOF
+$(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$vdf")
+EOF
+    fi
+done
+if [ -n "${STEAM_COMPAT_MOUNTS-}" ]; then
+    export STEAM_COMPAT_MOUNTS
+fi
+
+if command -v FEXServer >/dev/null 2>&1; then
+    FEXServer -p >/dev/null 2>&1 || true
+fi
+
+exec "$STEAMROOT/linuxarm64/steam-launch-wrapper" "$@"
+"""
+
+STEAMRT64_BRIDGE_SCRIPT = (
+    r"""#!/usr/bin/env bash
 set -euo pipefail
 
 STEAMROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -139,15 +239,35 @@ if [ -d "$PV_DIR/steam-runtime-steamrt" ]; then
     fi
 fi
 
-# Ensure ~/.steam multi-arch SDK & runtime symlinks stay aligned across client self-updates
+# Ensure ~/.steam multi-arch SDK & runtime paths stay aligned across client self-updates
 mkdir -p "$HOME/.steam"
 ln -sfn "$STEAMROOT" "$HOME/.steam/root"
 ln -sfn "$STEAMROOT" "$HOME/.steam/steam"
 [ -d "$ARM64_DIR" ] && ln -sfn "$ARM64_DIR" "$HOME/.steam/bin64"
 [ -d "$STEAMROOT/ubuntu12_32" ] && ln -sfn "$STEAMROOT/ubuntu12_32" "$HOME/.steam/bin32"
-[ -d "$STEAMROOT/linuxarm64" ] && ln -sfn "$STEAMROOT/linuxarm64" "$HOME/.steam/sdkarm64"
 [ -d "$STEAMROOT/linux64" ] && ln -sfn "$STEAMROOT/linux64" "$HOME/.steam/sdk64"
 [ -d "$STEAMROOT/linux32" ] && ln -sfn "$STEAMROOT/linux32" "$HOME/.steam/sdk32"
+if [ -d "$STEAMROOT/linuxarm64" ]; then
+    SDKARM64_DIR="$HOME/.steam/sdkarm64"
+    if [ -L "$SDKARM64_DIR" ] || [ -f "$SDKARM64_DIR" ]; then
+        rm -f "$SDKARM64_DIR"
+    fi
+    mkdir -p "$SDKARM64_DIR"
+    for f in "$STEAMROOT/linuxarm64"/*; do
+        [ -e "$f" ] || continue
+        bn="$(basename "$f")"
+        [ "$bn" = "steam-launch-wrapper" ] && continue
+        ln -sfn "$f" "$SDKARM64_DIR/$bn"
+    done
+    if [ -L "$SDKARM64_DIR/steam-launch-wrapper" ] || [ ! -x "$SDKARM64_DIR/steam-launch-wrapper" ]; then
+        rm -f "$SDKARM64_DIR/steam-launch-wrapper"
+        cat <<'__SDKARM64_WRAPPER_EOF__' > "$SDKARM64_DIR/steam-launch-wrapper"
+"""
+    + SDKARM64_LAUNCH_WRAPPER_SCRIPT
+    + r"""__SDKARM64_WRAPPER_EOF__
+        chmod 0755 "$SDKARM64_DIR/steam-launch-wrapper"
+    fi
+fi
 
 # Ensure persistent host FEXServer socket is active so x86_64/i386 binaries run inside pressure-vessel
 if command -v FEXServer >/dev/null 2>&1; then
@@ -155,20 +275,24 @@ if command -v FEXServer >/dev/null 2>&1; then
 fi
 
 # Forward external Steam library mounts (outside $HOME) into pressure-vessel if configured
-EXTRA_MOUNTS=""
 for vdf in "$STEAMROOT/steamapps/libraryfolders.vdf" "$STEAMROOT/config/libraryfolders.vdf"; do
     if [ -f "$vdf" ]; then
         while IFS= read -r libpath; do
             [ -n "$libpath" ] && [ -d "$libpath" ] || continue
             case "$libpath" in
                 "$HOME"/*|"$HOME") ;;
-                *) EXTRA_MOUNTS="${EXTRA_MOUNTS:+$EXTRA_MOUNTS:}$libpath" ;;
+                *)
+                    case ":${STEAM_COMPAT_MOUNTS-}:" in
+                        *":$libpath:"*) ;;
+                        *) STEAM_COMPAT_MOUNTS="${STEAM_COMPAT_MOUNTS:+$STEAM_COMPAT_MOUNTS:}$libpath" ;;
+                    esac
+                    ;;
             esac
         done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$vdf")
     fi
 done
-if [ -n "$EXTRA_MOUNTS" ]; then
-    export STEAM_COMPAT_MOUNTS="${STEAM_COMPAT_MOUNTS:+$STEAM_COMPAT_MOUNTS:}$EXTRA_MOUNTS"
+if [ -n "${STEAM_COMPAT_MOUNTS-}" ]; then
+    export STEAM_COMPAT_MOUNTS
 fi
 
 if [ "${SDL_VIDEO_DRIVER-}" = "wayland" ]; then
@@ -180,6 +304,7 @@ fi
 
 exec "$ARM64_DIR/pv-run.sh" -- "$ARM64_DIR/steam" "$@"
 """
+)
 
 
 def log(msg: str) -> None:
@@ -664,11 +789,16 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
     pv_unpacked = (pv_dir / "steam-runtime-steamrt/_v2-entry-point").is_file()
     pv_arm64_link_ok = (pv_dir / "steam-runtime-steamrt-arm64").is_symlink()
     dot_steam = home / ".steam"
-    launch_wrapper = dot_steam / "sdkarm64/steam-launch-wrapper"
+    sdkarm64_dir = dot_steam / "sdkarm64"
+    launch_wrapper = sdkarm64_dir / "steam-launch-wrapper"
     sdk_links_ok = (
-        (dot_steam / "sdkarm64").is_symlink()
+        sdkarm64_dir.is_dir()
+        and not sdkarm64_dir.is_symlink()
+        and (sdkarm64_dir / "steamclient.so").is_symlink()
         and launch_wrapper.is_file()
+        and not launch_wrapper.is_symlink()
         and os.access(launch_wrapper, os.X_OK)
+        and "steam-runtime-launch-client" in launch_wrapper.read_text(encoding="utf-8", errors="ignore")
         and (dot_steam / "sdk64").is_symlink()
         and (dot_steam / "sdk64").resolve() == (steam_root / "linux64").resolve()
         and (dot_steam / "sdk32").is_symlink()
@@ -1199,7 +1329,6 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             ("root", steam_root),
             ("steam", steam_root),
             ("bin64", steam_root / "steamrtarm64"),
-            ("sdkarm64", steam_root / "linuxarm64"),
             ("sdk64", steam_root / "linux64"),
             ("sdk32", steam_root / "linux32"),
         ]
@@ -1209,6 +1338,21 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             lp = dot_steam / lname
             remove_existing_path(lp)
             os.symlink(str(ltarget), lp)
+
+        sdkarm64_dir = dot_steam / "sdkarm64"
+        if sdkarm64_dir.is_symlink() or sdkarm64_dir.is_file():
+            sdkarm64_dir.unlink()
+        sdkarm64_dir.mkdir(parents=True, exist_ok=True)
+        for item in sorted((steam_root / "linuxarm64").iterdir()):
+            if item.name == "steam-launch-wrapper":
+                continue
+            dst_item = sdkarm64_dir / item.name
+            remove_existing_path(dst_item)
+            os.symlink(str(item), dst_item)
+        sdkarm64_wrapper = sdkarm64_dir / "steam-launch-wrapper"
+        remove_existing_path(sdkarm64_wrapper)
+        sdkarm64_wrapper.write_text(SDKARM64_LAUNCH_WRAPPER_SCRIPT, encoding="utf-8")
+        os.chmod(sdkarm64_wrapper, 0o755)
 
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
