@@ -292,17 +292,22 @@ fi
 SKIP_HOST_BOOTSTRAP=0
 for arg in "$@"; do
     case "$arg" in
-        -version|--version|-h|--help|-shutdown|+quit)
+        -version|--version|-h|--help|-shutdown|+quit|-exitsteam)
             SKIP_HOST_BOOTSTRAP=1
             break
             ;;
     esac
 done
 STEAM_PID_FILE="$HOME/.steam/steam.pid"
-if [ "$SKIP_HOST_BOOTSTRAP" -eq 0 ] && { [ -n "${DISPLAY-}" ] || [ -n "${WAYLAND_DISPLAY-}" ]; }; then
-    if [ ! -f "$STEAM_PID_FILE" ] || ! kill -0 "$(cat "$STEAM_PID_FILE" 2>/dev/null)" 2>/dev/null; then
-        "$ARM64_DIR/steam" -exitsteam || true
+STEAM_ALREADY_RUNNING=0
+if [ -f "$STEAM_PID_FILE" ]; then
+    spid="$(cat "$STEAM_PID_FILE" 2>/dev/null || true)"
+    if [ -n "$spid" ] && [ -r "/proc/$spid/comm" ] && [ "$(cat "/proc/$spid/comm" 2>/dev/null || true)" = "steam" ]; then
+        STEAM_ALREADY_RUNNING=1
     fi
+fi
+if [ "$SKIP_HOST_BOOTSTRAP" -eq 0 ] && [ "$STEAM_ALREADY_RUNNING" -eq 0 ] && { [ -n "${DISPLAY-}" ] || [ -n "${WAYLAND_DISPLAY-}" ]; }; then
+    "$ARM64_DIR/steam" -exitsteam || true
 fi
 
 # Ensure -arm64 runtime compatibility symlinks exist
@@ -386,6 +391,23 @@ if [ "${SDL_VIDEO_DRIVER-}" = "wayland" ]; then
 fi
 if [ "${SDL_VIDEODRIVER-}" = "wayland" ]; then
     export SDL_VIDEODRIVER="wayland,x11"
+fi
+
+# Enable PipeWire desktop capture automatically on Wayland sessions so Remote Play / Steam Link
+# can capture FEX/Proton games (where fex-compat-tool strips mixed-arch LD_PRELOAD overlay hooks)
+if [ "$SKIP_HOST_BOOTSTRAP" -eq 0 ] && [ "$STEAM_ALREADY_RUNNING" -eq 0 ] && { [ "${XDG_SESSION_TYPE-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY-}" ]; }; then
+    has_pw_arg=0
+    for arg in "$@"; do
+        case "$arg" in
+            -pipewire|-nopipewire)
+                has_pw_arg=1
+                break
+                ;;
+        esac
+    done
+    if [ "$has_pw_arg" -eq 0 ]; then
+        set -- -pipewire "$@"
+    fi
 fi
 
 exec "$ARM64_DIR/pv-run.sh" -- "$STEAMROOT/steamrt64/steam" "$@"
@@ -871,6 +893,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and not (rt64_dir / "pv-run.sh").is_symlink()
         and "pv-run.sh" in rt64_bridge_text
         and "cef-bin" in rt64_bridge_text
+        and "-pipewire" in rt64_bridge_text
     )
     pv_dir = steam_root / "steamrtarm64/pv-runtime"
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
