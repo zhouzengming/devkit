@@ -31,7 +31,7 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shlex
@@ -271,6 +271,7 @@ exec "$TASKSET_BIN" "$@"
 STEAMRT64_BRIDGE_SCRIPT = (
     r"""#!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 STEAMROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARM64_DIR="$STEAMROOT/steamrtarm64"
@@ -391,23 +392,6 @@ if [ "${SDL_VIDEO_DRIVER-}" = "wayland" ]; then
 fi
 if [ "${SDL_VIDEODRIVER-}" = "wayland" ]; then
     export SDL_VIDEODRIVER="wayland,x11"
-fi
-
-# Enable PipeWire desktop capture automatically on Wayland sessions so Remote Play / Steam Link
-# can capture FEX/Proton games (where fex-compat-tool strips mixed-arch LD_PRELOAD overlay hooks)
-if [ "$SKIP_HOST_BOOTSTRAP" -eq 0 ] && [ "$STEAM_ALREADY_RUNNING" -eq 0 ] && { [ "${XDG_SESSION_TYPE-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY-}" ]; }; then
-    has_pw_arg=0
-    for arg in "$@"; do
-        case "$arg" in
-            -pipewire|-nopipewire)
-                has_pw_arg=1
-                break
-                ;;
-        esac
-    done
-    if [ "$has_pw_arg" -eq 0 ]; then
-        set -- -pipewire "$@"
-    fi
 fi
 
 exec "$ARM64_DIR/pv-run.sh" -- "$STEAMROOT/steamrt64/steam" "$@"
@@ -621,6 +605,10 @@ def parse_valve_manifest(text: str) -> list[dict[str, Any]]:
     for match in block_re.finditer(text):
         kvs = dict(kv_re.findall(match.group(2)))
         if "file" in kvs and "size" in kvs and "sha2" in kvs:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", kvs["file"]) or kvs["file"] in (".", ".."):
+                raise ValueError(f"Invalid Steam package filename: {kvs['file']!r}")
+            if not re.fullmatch(r"[a-fA-F0-9]{64}", kvs["sha2"]):
+                raise ValueError(f"Invalid Steam package SHA-256 for {kvs['file']}")
             entries.append(
                 {
                     "section": match.group(1),
@@ -771,6 +759,10 @@ def run_as_user(
     timeout_s: int = 300,
 ) -> subprocess.CompletedProcess[str]:
     if os.geteuid() != 0:
+        import pwd
+
+        if pwd.getpwuid(os.getuid()).pw_name != user:
+            raise RuntimeError(f"Run as {user} or use sudo to select that user")
         cmd = ["bash", "-lc", script]
     else:
         cmd = ["su", "-", user, "-c", script]
@@ -891,9 +883,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and (rt64_dir / "pv-runtime").is_symlink()
         and (rt64_dir / "pv-run.sh").is_file()
         and not (rt64_dir / "pv-run.sh").is_symlink()
-        and "pv-run.sh" in rt64_bridge_text
-        and "cef-bin" in rt64_bridge_text
-        and "-pipewire" in rt64_bridge_text
+        and rt64_bridge_text == STEAMRT64_BRIDGE_SCRIPT
     )
     pv_dir = steam_root / "steamrtarm64/pv-runtime"
     pv_runner = pv_dir / "steam-runtime-steamrt.sh"
@@ -912,12 +902,11 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and launch_wrapper.is_file()
         and not launch_wrapper.is_symlink()
         and os.access(launch_wrapper, os.X_OK)
-        and "steam-runtime-launch-client" in launch_wrapper_text
-        and "DEVKIT_STEAMRT_ESCAPE_ATTEMPTED" in launch_wrapper_text
+        and launch_wrapper_text == SDKARM64_LAUNCH_WRAPPER_SCRIPT
         and cef_taskset.is_file()
         and not cef_taskset.is_symlink()
         and os.access(cef_taskset, os.X_OK)
-        and "V4L2FlatStatefulVideoDecoder" in cef_taskset_text
+        and cef_taskset_text == CEF_TASKSET_WRAPPER_SCRIPT
         and (dot_steam / "sdk64").is_symlink()
         and (dot_steam / "sdk64").resolve() == (steam_root / "linux64").resolve()
         and (dot_steam / "sdk32").is_symlink()
@@ -944,8 +933,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         xdg_dir = Path(f"/run/user/{uid}")
         temp_xdg = False
         if not xdg_dir.is_dir():
-            xdg_dir = Path(f"/tmp/devkit-xdg-{uid}")
-            xdg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            xdg_dir = Path(tempfile.mkdtemp(prefix=f"devkit-xdg-{uid}-"))
             if os.geteuid() == 0:
                 os.chown(xdg_dir, uid, gid)
             temp_xdg = True
@@ -953,15 +941,21 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
             inner_sh = (
                 "set -e\n"
                 "export PATH=\"$PATH:/run/host/usr/bin\"\n"
-                "GUEST_UNAME=''\n"
-                "for cand in /usr/share/guestos/fex-mesa/usr/bin/uname /run/host/usr/share/guestos/fex-mesa/usr/bin/uname; do\n"
-                "  if [ -x \"$cand\" ]; then GUEST_UNAME=\"$($cand -m)\"; break; fi\n"
+                "GUEST=''\n"
+                "for root in /usr/share/guestos/fex-mesa /run/host/usr/share/guestos/fex-mesa; do\n"
+                "  if [ -x \"$root/usr/bin/uname\" ]; then GUEST=\"$root\"; break; fi\n"
                 "done\n"
+                "[ -n \"$GUEST\" ]\n"
+                "GUEST_UNAME=$(\"$GUEST/usr/bin/uname\" -m)\n"
                 "echo \"PV_X86=$GUEST_UNAME\"\n"
-                "if [ -x /run/host/usr/bin/vulkaninfo ]; then\n"
-                "  VK_OUT=$(LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu:/usr/lib/pressure-vessel/overrides/lib/aarch64-linux-gnu "
-                "/run/host/usr/bin/vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | head -n 2 | tr '\\n' ' ')\n"
-                "  echo \"PV_VK=$VK_OUT\"\n"
+                "if [ -x \"$GUEST/usr/bin/vulkaninfo\" ]; then\n"
+                "  for icd in \"$GUEST/usr/share/vulkan/icd.d/freedreno_icd.x86_64.json\" \"$GUEST/usr/share/vulkan/icd.d/freedreno_icd.json\"; do\n"
+                "    [ -r \"$icd\" ] || continue\n"
+                "    if VK_OUT=$(env -u LD_LIBRARY_PATH -u VK_ICD_FILENAMES LC_ALL=C VK_DRIVER_FILES=\"$icd\" \"$GUEST/usr/bin/vulkaninfo\" --summary 2>/dev/null); then\n"
+                "      printf '%s\\n' \"$VK_OUT\" | sed -n '/deviceName\\|driverName\\|driverInfo/s/^/PV_VK=/p'\n"
+                "    fi\n"
+                "    break\n"
+                "  done\n"
                 "fi\n"
                 f"SR={shlex.quote(str(steam_root / 'steamrtarm64'))}\n"
                 "LD_LIBRARY_PATH=\"$SR:$SR/libs\" ldd \"$SR/steam\" \"$SR/steamui.so\" \"$SR/steamwebhelper\" \"$SR/steamclient.so\" 2>/dev/null "
@@ -977,17 +971,20 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
             )
             pv_res = run_as_user(user, pv_cmd, timeout_s=45)
             pv_x86 = ""
-            pv_vk = ""
+            pv_vk: list[str] = []
             for raw_ln in pv_res.stdout.splitlines():
                 ln = raw_ln.strip()
                 if ln.startswith("PV_X86="):
                     pv_x86 = ln.split("=", 1)[1].strip()
                 elif ln.startswith("PV_VK="):
-                    pv_vk = " ".join(ln.split("=", 1)[1].split())
+                    pv_vk.append(" ".join(ln.split("=", 1)[1].split()))
                 elif ln.startswith("MISSING_LIB:"):
                     missing_libs.append(ln.split(":", 1)[1].strip())
-            pv_summary = f"guest={pv_x86 or 'N/A'}" + (f" | {pv_vk}" if pv_vk else "")
-            pv_fex_vulkan_ok = pv_res.returncode == 0 and pv_x86 == "x86_64"
+            pv_summary = " | ".join([f"guest={pv_x86 or 'N/A'}", *pv_vk])
+            pv_fex_vulkan_ok = (
+                pv_res.returncode == 0 and pv_x86 == "x86_64"
+                and any(line.lower().startswith("drivername = turnip") for line in pv_vk)
+            )
         finally:
             if temp_xdg:
                 shutil.rmtree(xdg_dir, ignore_errors=True)
@@ -1093,6 +1090,7 @@ def remove_existing_path(p: Path) -> None:
 
 
 def extract_zip_normalized(zpath: Path, dest_root: Path) -> tuple[int, int]:
+    dest_root = dest_root.resolve()
     file_cnt = 0
     bs_fixed = 0
     with zipfile.ZipFile(zpath, "r") as zf:
@@ -1101,16 +1099,19 @@ def extract_zip_normalized(zpath: Path, dest_root: Path) -> tuple[int, int]:
             norm_name = raw_name.replace("\\", "/")
             if "\\" in raw_name:
                 bs_fixed += 1
-            norm_name = norm_name.lstrip("/")
-            if not norm_name or norm_name.startswith("../") or "/../" in norm_name:
-                continue
-
-            target_path = dest_root / norm_name
+            relative_path = PurePosixPath(norm_name)
+            if not relative_path.parts or relative_path.is_absolute() or ".." in relative_path.parts:
+                raise ValueError(f"Unsafe Steam package member: {raw_name!r}")
+            target_path = dest_root / relative_path
+            if not target_path.parent.resolve().is_relative_to(dest_root):
+                raise ValueError(f"Steam package member crosses the installation directory: {raw_name!r}")
             unix_attr = info.external_attr >> 16
             is_dir = norm_name.endswith("/") or stat.S_ISDIR(unix_attr)
             is_lnk = stat.S_ISLNK(unix_attr)
 
             if is_dir:
+                if not target_path.resolve().is_relative_to(dest_root):
+                    raise ValueError(f"Steam package directory crosses the installation directory: {raw_name!r}")
                 target_path.mkdir(parents=True, exist_ok=True)
                 continue
 
@@ -1119,36 +1120,281 @@ def extract_zip_normalized(zpath: Path, dest_root: Path) -> tuple[int, int]:
 
             if is_lnk:
                 link_target = data.decode("utf-8").replace("\\", "/")
+                if not (target_path.parent / link_target).resolve().is_relative_to(dest_root):
+                    raise ValueError(f"Steam package symlink crosses the installation directory: {raw_name!r}")
                 remove_existing_path(target_path)
                 os.symlink(link_target, target_path)
                 file_cnt += 1
                 continue
 
-            if target_path.is_symlink() or target_path.is_dir():
+            if target_path.exists() or target_path.is_symlink():
                 remove_existing_path(target_path)
             target_path.write_bytes(data)
 
-            mode = unix_attr & 0o7777
             is_exec_payload = data.startswith(b"\x7fELF") or data.startswith(b"#!") or target_path.suffix == ".sh"
-            if mode == 0:
-                mode = 0o755 if is_exec_payload else 0o644
-            elif is_exec_payload:
-                mode |= 0o111
+            mode = 0o755 if is_exec_payload or unix_attr & 0o111 else 0o644
             os.chmod(target_path, mode)
             file_cnt += 1
     return file_cnt, bs_fixed
 
 
-def chown_tree(root: Path, uid: int, gid: int) -> None:
-    if os.geteuid() != 0 or not (root.exists() or root.is_symlink()):
+def write_managed_file(path: Path, content: str, mode: int) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        staged = Path(out.name)
+        try:
+            out.write(content.encode("utf-8"))
+            out.close()
+            staged.chmod(mode)
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def replace_managed_symlink(path: Path, target: str) -> None:
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        staged = Path(work) / path.name
+        staged.symlink_to(target)
+        staged.replace(path)
+
+
+def configure_guest_rootfs(home_path: str, archive_path: str) -> None:
+    home = Path(home_path)
+    rootfs = home / ".local/share/fex-emu/RootFS/fex-mesa"
+    config_path = home / ".config/fex-emu/Config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    user_settings = config.setdefault("Config", {})
+    for name, value in FEX_CONFIG_JSON["Config"].items():
+        user_settings.setdefault(name, value)
+    user_settings["RootFS"] = "fex-mesa"
+
+    if archive_path:
+        rootfs.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fex-mesa.unpack-", dir=rootfs.parent) as work:
+            payload = Path(work) / "rootfs"
+            result = subprocess.run(
+                ["unsquashfs", "-n", "-p", "2", "-d", str(payload), archive_path],
+                capture_output=True, text=True, timeout=600,
+            )
+            if result.returncode:
+                raise RuntimeError(f"unsquashfs failed:\n{result.stdout}{result.stderr}")
+            for arch in ("x86_64", "i386"):
+                if not (payload / f"usr/lib/{arch}-linux-gnu").is_dir():
+                    raise RuntimeError(f"Guest RootFS is missing {arch} libraries")
+            previous = None
+            if rootfs.exists() or rootfs.is_symlink():
+                backup_dir = Path(tempfile.mkdtemp(prefix="fex-mesa.previous-", dir=rootfs.parent))
+                previous = backup_dir / "rootfs"
+                rootfs.rename(previous)
+            try:
+                payload.rename(rootfs)
+            except OSError:
+                if previous is not None:
+                    previous.rename(rootfs)
+                    previous.parent.rmdir()
+                raise
+            if previous is not None:
+                log(f"Previous FEX Guest RootFS retained at {previous}")
+
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    write_managed_file(config_path, json.dumps(config, indent=2) + "\n", 0o644)
+
+
+def steam_package_matches(path: Path, entry: dict[str, Any]) -> bool:
+    return path.is_file() and path.stat().st_size == entry["size"] and sha256_file(path) == entry["sha2"]
+
+
+def install_steam_archives(home_path: str, cache_path: str, skip_extraction: str) -> None:
+    steam_root = Path(home_path) / ".local/share/Steam"
+    pkg_dir = steam_root / "package"
+    cache = Path(cache_path)
+    manifest = (cache / VALVE_MANIFEST_NAME).read_text(encoding="utf-8")
+    entries = parse_valve_manifest(manifest)
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+
+    for entry in entries:
+        name = entry["file"]
+        src = cache / name
+        if not steam_package_matches(src, entry):
+            raise RuntimeError(f"Steam package no longer matches the manifest: {name}")
+        dest = pkg_dir / name
+        if dest.is_symlink() or not steam_package_matches(dest, entry):
+            with tempfile.TemporaryDirectory(dir=pkg_dir) as work:
+                staged = Path(work) / name
+                shutil.copyfile(src, staged)
+                staged.chmod(0o644)
+                staged.replace(dest)
+
+    if skip_extraction == "1":
+        log("[5/6] Steam ARM64 archives match installed manifest; refreshing launchers...")
         return
-    os.lchown(root, uid, gid)
-    if root.is_dir() and not root.is_symlink():
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dp = Path(dirpath)
-            os.lchown(dp, uid, gid)
-            for name in dirnames + filenames:
-                os.lchown(dp / name, uid, gid)
+    total_files = total_normalized = 0
+    for entry in entries:
+        extracted, normalized = extract_zip_normalized(cache / entry["file"], steam_root)
+        total_files += extracted
+        total_normalized += normalized
+    write_managed_file(pkg_dir / VALVE_MANIFEST_NAME, manifest, 0o644)
+    write_managed_file(pkg_dir / "beta", "publicbeta\n", 0o644)
+    log(f"[5/6] Extracted {total_files} entries across {len(entries)} archives (normalized {total_normalized} backslash paths)")
+
+
+def install_launchers(home_path: str) -> None:
+    home = Path(home_path)
+    steam_root = home / ".local/share/Steam"
+    pv_run = steam_root / "steamrtarm64/pv-run.sh"
+    if not (steam_root / "steam.sh").is_file() or not pv_run.is_file():
+        raise RuntimeError("The ARM64 Steam client and its pv-run.sh must already be installed")
+    bridge = steam_root / "steamrt64/steam"
+    if not bridge.parent.is_symlink() and bridge.is_file():
+        with bridge.open("rb") as current:
+            if current.read(4) == b"\x7fELF":
+                raise RuntimeError("Steam ships a native steamrt64 client in this version. Review the compatibility bridge before replacing it.")
+
+    for rel_exec in (
+        "steam.sh",
+        "steam_msg.sh",
+        "steamrtarm64/steam",
+        "steamrtarm64/steamwebhelper",
+        "steamrtarm64/steamwebhelper.sh",
+        "steamrtarm64/reaper",
+        "steamrtarm64/pv-run.sh",
+        "steamrtarm64/steam-runtime-steamrt.sh",
+        "steamrtarm64/pv-runtime/steam-runtime-steamrt.sh",
+        "linuxarm64/steam-launch-wrapper",
+        "linuxarm64/pw-audio-namespace",
+        "linuxarm64/steamerrorreporter",
+        "linux64/steamerrorreporter",
+    ):
+        ep = steam_root / rel_exec
+        if ep.is_file() and not ep.is_symlink():
+            ep.chmod(0o755)
+
+    # Build steamrt64/ bridge directory so Valve's unmodified steam.sh seamlessly runs
+    # host-side self-updates (-exitsteam) and then enters SteamRT3c (steamrtarm64/pv-run.sh)
+    rt64_dir = steam_root / "steamrt64"
+    if rt64_dir.is_symlink() or rt64_dir.is_file():
+        rt64_dir.unlink()
+    rt64_dir.mkdir(parents=True, exist_ok=True)
+    replace_managed_symlink(rt64_dir / "pv-runtime", "../steamrtarm64/pv-runtime")
+    # BVerifyInstalledFiles expects steamrt64/pv-run.sh as a regular non-symlink file
+    rt64_pv_run = rt64_dir / "pv-run.sh"
+    write_managed_file(rt64_pv_run, pv_run.read_text(encoding="utf-8"), 0o755)
+    rt64_bridge = rt64_dir / "steam"
+    write_managed_file(rt64_bridge, STEAMRT64_BRIDGE_SCRIPT, 0o755)
+
+    dot_steam = home / ".steam"
+    dot_steam.mkdir(parents=True, exist_ok=True)
+    dot_links = [
+        ("root", steam_root),
+        ("steam", steam_root),
+        ("bin64", steam_root / "steamrtarm64"),
+        ("sdk64", steam_root / "linux64"),
+        ("sdk32", steam_root / "linux32"),
+    ]
+    if (steam_root / "ubuntu12_32").is_dir():
+        dot_links.append(("bin32", steam_root / "ubuntu12_32"))
+    for lname, ltarget in dot_links:
+        lp = dot_steam / lname
+        replace_managed_symlink(lp, str(ltarget))
+
+    sdkarm64_dir = dot_steam / "sdkarm64"
+    if sdkarm64_dir.is_symlink() or sdkarm64_dir.is_file():
+        sdkarm64_dir.unlink()
+    sdkarm64_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted((steam_root / "linuxarm64").iterdir()):
+        if item.name == "steam-launch-wrapper":
+            continue
+        dst_item = sdkarm64_dir / item.name
+        replace_managed_symlink(dst_item, str(item))
+    sdkarm64_wrapper = sdkarm64_dir / "steam-launch-wrapper"
+    write_managed_file(sdkarm64_wrapper, SDKARM64_LAUNCH_WRAPPER_SCRIPT, 0o755)
+
+    cef_bin_dir = dot_steam / "cef-bin"
+    cef_bin_dir.mkdir(parents=True, exist_ok=True)
+    cef_taskset = cef_bin_dir / "taskset"
+    write_managed_file(cef_taskset, CEF_TASKSET_WRAPPER_SCRIPT, 0o755)
+
+    local_bin = home / ".local/bin"
+    local_bin.mkdir(parents=True, exist_ok=True)
+    cli_link_path = local_bin / "steam"
+    replace_managed_symlink(cli_link_path, str(steam_root / "steam.sh"))
+    for directory in (steam_root, rt64_dir, dot_steam, sdkarm64_dir, cef_bin_dir):
+        if not directory.is_symlink():
+            directory.chmod(stat.S_IMODE(directory.stat().st_mode) & ~0o022)
+
+    icon_val = "steam"
+    tray_png = steam_root / "public/steam_tray_mono.png"
+    if tray_png.is_file():
+        icon_val = str(tray_png)
+    else:
+        for png in sorted((steam_root / "public").glob("*steam*.png")):
+            icon_val = str(png)
+            break
+
+    apps_dir = home / ".local/share/applications"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    (apps_dir / "steam-arm64.desktop").unlink(missing_ok=True)
+    desktop_path = apps_dir / "steam.desktop"
+    write_managed_file(
+        desktop_path,
+        f"""[Desktop Entry]
+Name=Steam
+Comment=Application for managing and playing games on Steam
+Exec={steam_root / 'steam.sh'} %U
+Icon={icon_val}
+Terminal=false
+Type=Application
+Categories=Network;FileTransfer;Game;
+MimeType=x-scheme-handler/steam;x-scheme-handler/steamlink;
+StartupWMClass=steam
+""",
+        0o644,
+    )
+    pv_dir = steam_root / "steamrtarm64/pv-runtime"
+    for source, link in (
+        ("steam-runtime-steamrt", "steam-runtime-steamrt-arm64"),
+        ("steam-runtime-steamrt.version.txt", "steam-runtime-steamrt-arm64.version.txt"),
+    ):
+        if (pv_dir / source).exists():
+            replace_managed_symlink(pv_dir / link, source)
+    if shutil.which("update-desktop-database"):
+        subprocess.run(
+            ["update-desktop-database", str(apps_dir)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+
+
+
+
+def run_user_payload(user: str, work_dir: Path, action: str, *args: str, timeout_s: int) -> None:
+    copied_script = work_dir / "install_native_steam.py"
+    if not copied_script.is_file():
+        shutil.copyfile(SCRIPT_PATH, copied_script)
+        copied_script.chmod(0o644)
+    code = "import runpy, sys; runpy.run_path(sys.argv[1])[sys.argv[2]](*sys.argv[3:])"
+    cmd = shlex.join([sys.executable, "-c", code, str(copied_script), action, *args])
+    result = run_as_user(user, cmd, timeout_s=timeout_s)
+    if result.returncode:
+        raise RuntimeError(f"Steam user payload {action} failed:\n{result.stdout}")
+    if result.stdout:
+        log(result.stdout.rstrip())
+
+
+def board_repair_launchers(args: argparse.Namespace) -> int:
+    user, uid, gid, home = resolve_target_user(args.user)
+    active_steam = subprocess.run(["pgrep", "-u", str(uid), "-x", "steam"],
+                                  capture_output=True, timeout=5)
+    if active_steam.returncode != 1:
+        raise RuntimeError("Exit Steam before refreshing its launchers")
+    with tempfile.TemporaryDirectory(prefix="devkit-steam-launchers-", dir="/var/tmp") as workspace:
+        work_dir = Path(workspace)
+        work_dir.chmod(0o755)
+        run_user_payload(user, work_dir, "install_launchers", str(home), timeout_s=40)
+    report = board_collect_check(user, uid, gid, home)
+    print_check_report(report)
+    return 0 if report["installed_ready"] else 1
 
 
 def board_install(args: argparse.Namespace) -> int:
@@ -1224,29 +1470,45 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
         if r_setup.returncode != 0:
             raise RuntimeError(f"Root setup failed:\n{r_setup.stdout}")
 
-        if staged_debs:
-            # Update only standard Ubuntu lists (skip slow Launchpad PPA hit when .debs are already staged)
-            deb_args = [str(p) for p in staged_debs]
-            apt_sh = (
-                "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\n"
-                "dpkg --configure -a\n"
-                "apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list "
-                "-o Dir::Etc::sourceparts=/dev/null -o APT::Get::List-Cleanup=0 || apt-get update\n"
-                f"apt-get install -y --no-install-recommends {' '.join(HOST_SUPPORT_PACKAGES)} "
-                f"{' '.join(shlex.quote(d) for d in deb_args)}\n"
+        required_pkgs = [*HOST_SUPPORT_PACKAGES, fex_pkg, "fex-emu-binfmt32", "fex-emu-binfmt64", "fex-emu-wine"]
+        all_pkgs_present = True
+        for pkg_name in required_pkgs:
+            q_res = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Status}", pkg_name],
+                capture_output=True,
+                text=True,
+                timeout=10,
             )
+            if q_res.stdout.strip() != "install ok installed":
+                all_pkgs_present = False
+                break
+
+        if all_pkgs_present and not args.force and not staged_debs:
+            log("  All host support & FEX-Emu APT packages are already installed; skipping apt-get update.")
         else:
-            apt_opts_str = " ".join(shlex.quote(x) for x in apt_proxy_opts)
-            fex_pkgs = f"{fex_pkg} fex-emu-binfmt32 fex-emu-binfmt64 fex-emu-wine"
-            apt_sh = (
-                "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\n"
-                "dpkg --configure -a\n"
-                f"apt-get {apt_opts_str} update\n"
-                f"apt-get {apt_opts_str} install -y --no-install-recommends {' '.join(HOST_SUPPORT_PACKAGES)} {fex_pkgs}\n"
-            )
-        r_apt = run_root_cmd(["bash", "-c", apt_sh], timeout_s=900)
-        if r_apt.returncode != 0:
-            raise RuntimeError(f"APT package installation failed:\n{r_apt.stdout}")
+            if staged_debs:
+                # Update only standard Ubuntu lists (skip slow Launchpad PPA hit when .debs are already staged)
+                deb_args = [str(p) for p in staged_debs]
+                apt_sh = (
+                    "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\n"
+                    "dpkg --configure -a\n"
+                    "apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list "
+                    "-o Dir::Etc::sourceparts=/dev/null -o APT::Get::List-Cleanup=0 || apt-get update\n"
+                    f"apt-get install -y --no-install-recommends {' '.join(HOST_SUPPORT_PACKAGES)} "
+                    f"{' '.join(shlex.quote(d) for d in deb_args)}\n"
+                )
+            else:
+                apt_opts_str = " ".join(shlex.quote(x) for x in apt_proxy_opts)
+                fex_pkgs = f"{fex_pkg} fex-emu-binfmt32 fex-emu-binfmt64 fex-emu-wine"
+                apt_sh = (
+                    "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\n"
+                    "dpkg --configure -a\n"
+                    f"apt-get {apt_opts_str} update\n"
+                    f"apt-get {apt_opts_str} install -y --no-install-recommends {' '.join(HOST_SUPPORT_PACKAGES)} {fex_pkgs}\n"
+                )
+            r_apt = run_root_cmd(["bash", "-c", apt_sh], timeout_s=900)
+            if r_apt.returncode != 0:
+                raise RuntimeError(f"APT package installation failed:\n{r_apt.stdout}")
 
         # Step 3: FEX x86_64/i386 Guest RootFS (fex-mesa) + /usr/share/guestos/fex-mesa
         fex_rootfs_dir = home / ".local/share/fex-emu/RootFS/fex-mesa"
@@ -1254,6 +1516,7 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             (fex_rootfs_dir / "usr/lib/x86_64-linux-gnu").is_dir()
             and (fex_rootfs_dir / "usr/lib/i386-linux-gnu").is_dir()
         )
+        sqsh_path = None
         if need_fex_unpack:
             staged_sqsh = stage_dir / "fex-rootfs.sqsh" if (stage_dir and (stage_dir / "fex-rootfs.sqsh").is_file()) else None
             if staged_sqsh:
@@ -1276,35 +1539,15 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
                     raise RuntimeError(f"{sqsh_path} is not a valid SquashFS image (missing 'hsqs' magic)")
 
             log("  Unpacking SquashFS to ~/.local/share/fex-emu/RootFS/fex-mesa...")
-            unpack_tmp = home / ".local/share/fex-emu/RootFS/fex-mesa.new"
-            remove_existing_path(unpack_tmp)
-            unpack_tmp.parent.mkdir(parents=True, exist_ok=True)
-            chown_tree(home / ".local", uid, gid)
-            r_unsq = subprocess.run(
-                ["unsquashfs", "-f", "-n", "-p", "2", "-d", str(unpack_tmp), str(sqsh_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=600,
-            )
-            if r_unsq.returncode != 0:
-                raise RuntimeError(f"unsquashfs failed:\n{r_unsq.stdout}")
-            chown_tree(unpack_tmp, uid, gid)
-            remove_existing_path(fex_rootfs_dir)
-            unpack_tmp.replace(fex_rootfs_dir)
         else:
-            log("[3/6] Reusing existing verified ~/.local/share/fex-emu/RootFS/fex-mesa...")
-
-        fex_cfg_dir = home / ".config/fex-emu"
-        fex_cfg_dir.mkdir(parents=True, exist_ok=True)
-        (fex_cfg_dir / "Config.json").write_text(json.dumps(FEX_CONFIG_JSON, indent=2) + "\n", encoding="utf-8")
-        chown_tree(home / ".config", uid, gid)
+            log("[3/6] Reusing ~/.local/share/fex-emu/RootFS/fex-mesa...")
+        run_user_payload(user, work_dir, "configure_guest_rootfs", str(home),
+                         str(sqsh_path) if sqsh_path is not None else "", timeout_s=620)
 
         guestos_sh = (
             f"set -euo pipefail\n"
             f"install -d -m 0755 {shlex.quote(str(GUESTOS_DIR))}\n"
-            f"rm -rf {shlex.quote(str(GUESTOS_LINK))}\n"
-            f"ln -s {shlex.quote(str(fex_rootfs_dir))} {shlex.quote(str(GUESTOS_LINK))}\n"
+            f"ln -sfnT {shlex.quote(str(fex_rootfs_dir))} {shlex.quote(str(GUESTOS_LINK))}\n"
         )
         r_guest = run_root_cmd(["bash", "-c", guestos_sh], timeout_s=30)
         if r_guest.returncode != 0:
@@ -1336,19 +1579,10 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             fname = entry["file"]
             installed_pkg = pkg_dir / fname
             cached_pkg = steam_cache / fname
-            if (
-                installed_pkg.is_file()
-                and installed_pkg.stat().st_size == entry["size"]
-                and sha256_file(installed_pkg) == entry["sha2"]
-            ):
-                if not cached_pkg.is_file():
-                    shutil.copy2(installed_pkg, cached_pkg)
+            if steam_package_matches(cached_pkg, entry):
                 continue
-            if (
-                cached_pkg.is_file()
-                and cached_pkg.stat().st_size == entry["size"]
-                and sha256_file(cached_pkg) == entry["sha2"]
-            ):
+            if steam_package_matches(installed_pkg, entry):
+                shutil.copyfile(installed_pkg, cached_pkg)
                 continue
             todo.append(entry)
 
@@ -1382,150 +1616,8 @@ install -m 0644 {shlex.quote(str(fex_list_tmp))} {shlex.quote(str(FEX_LIST_PATH)
             and (steam_root / "steamrtarm64/steam").is_file()
         )
 
-        steam_root.mkdir(parents=True, exist_ok=True)
-        pkg_dir.mkdir(parents=True, exist_ok=True)
-        if not same_manifest:
-            log("[5/6] Extracting Steam ARM64 archives & normalizing paths/permissions...")
-            total_files = 0
-            total_bs = 0
-            for entry in entries:
-                fname = entry["file"]
-                src_zip = steam_cache / fname
-                fc, bf = extract_zip_normalized(src_zip, steam_root)
-                total_files += fc
-                total_bs += bf
-                dst_zip = pkg_dir / fname
-                if src_zip.resolve() != dst_zip.resolve():
-                    shutil.copy2(src_zip, dst_zip)
-            shutil.copy2(manifest_file, installed_manifest)
-            (pkg_dir / "beta").write_text("publicbeta\n", encoding="utf-8")
-            log(f"  Extracted {total_files} entries across {len(entries)} archives (normalized {total_bs} backslash paths)")
-        else:
-            log("[5/6] Steam ARM64 archives match installed manifest; refreshing symlinks & runtime...")
-
-        for rel_exec in (
-            "steam.sh",
-            "steam_msg.sh",
-            "steamrtarm64/steam",
-            "steamrtarm64/steamwebhelper",
-            "steamrtarm64/steamwebhelper.sh",
-            "steamrtarm64/reaper",
-            "steamrtarm64/pv-run.sh",
-            "steamrtarm64/steam-runtime-steamrt.sh",
-            "steamrtarm64/pv-runtime/steam-runtime-steamrt.sh",
-            "linuxarm64/steam-launch-wrapper",
-            "linuxarm64/pw-audio-namespace",
-            "linuxarm64/steamerrorreporter",
-            "linux64/steamerrorreporter",
-        ):
-            ep = steam_root / rel_exec
-            if ep.is_file() and not ep.is_symlink():
-                os.chmod(ep, ep.stat().st_mode | 0o755)
-
-        # Build steamrt64/ bridge directory so Valve's unmodified steam.sh seamlessly runs
-        # host-side self-updates (-exitsteam) and then enters SteamRT3c (steamrtarm64/pv-run.sh)
-        rt64_dir = steam_root / "steamrt64"
-        if rt64_dir.is_symlink() or rt64_dir.is_file():
-            rt64_dir.unlink()
-        rt64_dir.mkdir(parents=True, exist_ok=True)
-        remove_existing_path(rt64_dir / "pv-runtime")
-        os.symlink("../steamrtarm64/pv-runtime", rt64_dir / "pv-runtime")
-        # BVerifyInstalledFiles expects steamrt64/pv-run.sh as a regular non-symlink file
-        rt64_pv_run = rt64_dir / "pv-run.sh"
-        if rt64_pv_run.is_symlink() or not rt64_pv_run.is_file():
-            remove_existing_path(rt64_pv_run)
-            shutil.copy2(steam_root / "steamrtarm64/pv-run.sh", rt64_pv_run)
-        os.chmod(rt64_pv_run, 0o755)
-        rt64_bridge = rt64_dir / "steam"
-        remove_existing_path(rt64_bridge)
-        rt64_bridge.write_text(STEAMRT64_BRIDGE_SCRIPT, encoding="utf-8")
-        os.chmod(rt64_bridge, 0o755)
-        chown_tree(rt64_dir, uid, gid)
-
-        dot_steam = home / ".steam"
-        dot_steam.mkdir(parents=True, exist_ok=True)
-        dot_links = [
-            ("root", steam_root),
-            ("steam", steam_root),
-            ("bin64", steam_root / "steamrtarm64"),
-            ("sdk64", steam_root / "linux64"),
-            ("sdk32", steam_root / "linux32"),
-        ]
-        if (steam_root / "ubuntu12_32").is_dir():
-            dot_links.append(("bin32", steam_root / "ubuntu12_32"))
-        for lname, ltarget in dot_links:
-            lp = dot_steam / lname
-            remove_existing_path(lp)
-            os.symlink(str(ltarget), lp)
-
-        sdkarm64_dir = dot_steam / "sdkarm64"
-        if sdkarm64_dir.is_symlink() or sdkarm64_dir.is_file():
-            sdkarm64_dir.unlink()
-        sdkarm64_dir.mkdir(parents=True, exist_ok=True)
-        for item in sorted((steam_root / "linuxarm64").iterdir()):
-            if item.name == "steam-launch-wrapper":
-                continue
-            dst_item = sdkarm64_dir / item.name
-            remove_existing_path(dst_item)
-            os.symlink(str(item), dst_item)
-        sdkarm64_wrapper = sdkarm64_dir / "steam-launch-wrapper"
-        remove_existing_path(sdkarm64_wrapper)
-        sdkarm64_wrapper.write_text(SDKARM64_LAUNCH_WRAPPER_SCRIPT, encoding="utf-8")
-        os.chmod(sdkarm64_wrapper, 0o755)
-
-        cef_bin_dir = dot_steam / "cef-bin"
-        remove_existing_path(cef_bin_dir)
-        cef_bin_dir.mkdir(parents=True, exist_ok=True)
-        cef_taskset = cef_bin_dir / "taskset"
-        cef_taskset.write_text(CEF_TASKSET_WRAPPER_SCRIPT, encoding="utf-8")
-        os.chmod(cef_taskset, 0o755)
-
-        local_bin = home / ".local/bin"
-        local_bin.mkdir(parents=True, exist_ok=True)
-        cli_link_path = local_bin / "steam"
-        remove_existing_path(cli_link_path)
-        os.symlink(str(steam_root / "steam.sh"), cli_link_path)
-
-        icon_val = "steam"
-        tray_png = steam_root / "public/steam_tray_mono.png"
-        if tray_png.is_file():
-            icon_val = str(tray_png)
-        else:
-            for png in sorted((steam_root / "public").glob("*steam*.png")):
-                icon_val = str(png)
-                break
-
-        apps_dir = home / ".local/share/applications"
-        apps_dir.mkdir(parents=True, exist_ok=True)
-        remove_existing_path(apps_dir / "steam-arm64.desktop")
-        desktop_path = apps_dir / "steam.desktop"
-        desktop_tmp = work_dir / "steam.desktop"
-        desktop_tmp.write_text(
-            f"""[Desktop Entry]
-Name=Steam
-Comment=Application for managing and playing games on Steam
-Exec={steam_root / 'steam.sh'} %U
-Icon={icon_val}
-Terminal=false
-Type=Application
-Categories=Network;FileTransfer;Game;
-MimeType=x-scheme-handler/steam;x-scheme-handler/steamlink;
-StartupWMClass=steam
-""",
-            encoding="utf-8",
-        )
-        os.chmod(desktop_tmp, 0o755)
-        shutil.move(str(desktop_tmp), str(desktop_path))
-        chown_tree(dot_steam, uid, gid)
-        chown_tree(home / ".local", uid, gid)
-        if shutil.which("update-desktop-database"):
-            subprocess.run(
-                ["update-desktop-database", str(apps_dir)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=15,
-                check=False,
-            )
+        run_user_payload(user, work_dir, "install_steam_archives", str(home), str(steam_cache),
+                         str(int(same_manifest)), timeout_s=300)
 
         # Unpack SteamRT3arm64 pressure-vessel runtime if needed and ensure -arm64 symlinks exist
         pv_dir = steam_root / "steamrtarm64/pv-runtime"
@@ -1556,15 +1648,7 @@ StartupWMClass=steam
             if r_pv.returncode != 0:
                 raise RuntimeError(f"pv-runtime/steam-runtime-steamrt.sh unpack failed:\n{r_pv.stdout}")
 
-        if (pv_dir / "steam-runtime-steamrt").is_dir():
-            for src_name, link_name in (
-                ("steam-runtime-steamrt", "steam-runtime-steamrt-arm64"),
-                ("steam-runtime-steamrt.version.txt", "steam-runtime-steamrt-arm64.version.txt"),
-            ):
-                if (pv_dir / src_name).exists():
-                    remove_existing_path(pv_dir / link_name)
-                    os.symlink(src_name, pv_dir / link_name)
-            chown_tree(pv_dir, uid, gid)
+        run_user_payload(user, work_dir, "install_launchers", str(home), timeout_s=40)
 
         log("[6/6] Running post-install smoke verification (FEX + SteamRT3 pressure-vessel + Turnip Vulkan)...")
         post = board_collect_check(user, uid, gid, home)
@@ -1726,17 +1810,23 @@ def host_remote_run(args: argparse.Namespace) -> int:
         serial = args.serial or read_board_default_serial(args.board)
         remote = RemoteTarget("adb", serial)
 
-    remote_script = "/var/tmp/devkit-install-native-steam.py"
-    remote_stage = "/var/tmp/devkit-steam-stage"
-
     # Write LF-normalized copy of this script to push cleanly even from Windows
     with tempfile.TemporaryDirectory(prefix="devkit-host-steam-") as tmp_str:
         tmp_dir = Path(tmp_str)
         lf_script = tmp_dir / "install_native_steam.py"
         lf_script.write_bytes(SCRIPT_PATH.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8"))
-        remote.push(lf_script, remote_script, timeout_s=30)
+        created = remote.run("mktemp -d /var/tmp/devkit-steam-XXXXXXXX", timeout_s=15)
+        remote_dir = created.stdout.strip()
+        if created.returncode or not re.fullmatch(r"/var/tmp/devkit-steam-[a-zA-Z0-9]{8}", remote_dir):
+            raise RuntimeError(f"Could not create a Steam staging directory: {created.stdout}")
+        remote_script = f"{remote_dir}/install_native_steam.py"
+        remote_stage = f"{remote_dir}/stage"
 
         try:
+            remote.push(lf_script, remote_script, timeout_s=30)
+            prepared = remote.run(f"chmod 0755 {remote_dir} && chmod 0644 {remote_script}", timeout_s=15)
+            if prepared.returncode:
+                raise RuntimeError(f"Could not set Steam staging permissions: {prepared.stdout}")
             user_flag = f"--user {shlex.quote(args.user)}" if args.user else ""
             if args.action == "check":
                 json_flag = "--json" if args.json else ""
@@ -1747,6 +1837,14 @@ def host_remote_run(args: argparse.Namespace) -> int:
                 )
                 if args.json:
                     sys.stdout.write(res.stdout)
+                return res.returncode
+
+            if args.action == "repair-launchers":
+                res = remote.run(
+                    f"python3 {remote_script} --on-board --repair-launchers {user_flag}",
+                    timeout_s=120,
+                    stream=True,
+                )
                 return res.returncode
 
             if args.action == "uninstall":
@@ -1784,7 +1882,7 @@ def host_remote_run(args: argparse.Namespace) -> int:
                 host_cache.mkdir(parents=True, exist_ok=True)
                 log(f"[Host Stage] Preparing verified packages on host ({host_cache})...")
 
-                remote.run(f"rm -rf {remote_stage} && mkdir -p {remote_stage}/steam-cache", timeout_s=30)
+                remote.run(f"mkdir -p {remote_stage}/steam-cache", timeout_s=30)
 
                 # 1. FEX GPG key + 4 PPA .deb packages
                 key_local = host_cache / "fex-emu.asc"
@@ -1882,7 +1980,7 @@ def host_remote_run(args: argparse.Namespace) -> int:
                 if stage_flag:
                     remote.run(f"rm -rf {remote_stage}", timeout_s=30)
         finally:
-            remote.run(f"rm -f {remote_script}", timeout_s=15)
+            remote.run(f"rm -rf -- {remote_dir}", timeout_s=30)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1892,6 +1990,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode_grp = ap.add_mutually_exclusive_group()
     mode_grp.add_argument("--install", dest="action", action="store_const", const="install", help="Install or repair Native ARM64 Steam + FEX-Emu (default)")
     mode_grp.add_argument("--check", dest="action", action="store_const", const="check", help="Read-only pre-flight & smoke verification check")
+    mode_grp.add_argument("--repair-launchers", dest="action", action="store_const", const="repair-launchers", help="Refresh an existing Steam installation's launchers without downloading or replacing the guest rootfs")
     mode_grp.add_argument("--uninstall", dest="action", action="store_const", const="uninstall", help="Cleanly remove Native ARM64 Steam, fex-mesa GuestOS, and FEX packages")
     ap.set_defaults(action="install")
 
@@ -1935,6 +2034,9 @@ def main() -> int:
 
     if args.action == "uninstall":
         return board_uninstall(args)
+
+    if args.action == "repair-launchers":
+        return board_repair_launchers(args)
 
     return board_install(args)
 

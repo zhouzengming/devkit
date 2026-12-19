@@ -138,8 +138,11 @@ sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /u
 
 出厂 9008 分发包默认保持纯净且通过 `nosnap.pref` 禁用 `snapd`。如需在运行主线 Ubuntu 26.04 的开发板（满足 `4K` 页大小、`48-bit VA`、`/dev/ntsync` 与 Mesa `Turnip` Vulkan 1.3+，运行大型 x86 游戏前建议为开发板配置 `>= 8 GiB` NVMe / 傲腾 Swap）上部署与 SteamOS ARM 同源的混合原生运行栈，可直接运行纯标准库脚本 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py)：
 - 自动配置官方 `FEX-Emu` APT 源并按 CPU 指令集安装 `fex-emu-armv8.2`、`fex-emu-binfmt{32,64}`、`fex-emu-wine` 及 `/etc/udev/rules.d/70-steam-uinput.rules`；
-- 拉取并校验 Ubuntu 24.04 多架构 SquashFS Guest RootFS 解包至 `~/.local/share/fex-emu/RootFS/fex-mesa`，写入 `~/.config/fex-emu/Config.json` 并建立容器安全的正向软链 `/usr/share/guestos/fex-mesa -> ~/.local/share/fex-emu/RootFS/fex-mesa`；
-- 优先经国内高速 Valve CDN 拉取并逐包校验 `steam_client_publicbeta_linuxarm64`，自动归一化归档内反斜杠路径、解包 `SteamRT3arm64` `pressure-vessel` 运行时，建立 `steamrt64/steam` 两阶段容器桥接目录（保持原版 `steam.sh` 与受校验客户端文件不动，先在宿主侧以 `-exitsteam` 完成无跨挂载点自更新，再拉起宿主常驻 `FEXServer -p`，在 Wayland 会话下自动附加 `-pipewire` 启用 Steam Link / Remote Play 桌面与游戏画面捕获，并经 `steamrtarm64/pv-run.sh` 进入 `SteamRT3c` 容器运行客户端）、`~/.steam/cef-bin/taskset` CEF 硬件解码参数垫片（为 `steamwebhelper` 追加 `V4L2FlatStatefulVideoDecoder`，保留 VPU 硬件视频解码的同时消除旧版 `V4L2VDA` 空队列 `EPOLLERR` CPU 空转）与 `~/.steam/sdkarm64/steam-launch-wrapper` 宿主机跳出封装（在 `SteamRT3c` 客户端容器内启动游戏时经 `steam-runtime-launch-client --alongside-steam` 跳回宿主机命名空间执行 `FEX` / `Proton` / `SteamLinuxRuntime 3.0`，并动态透传 `libraryfolders.vdf` 外部库挂载路径），同时配置 `~/.local/bin/steam` 与 GNOME 桌面图标 `steam.desktop`。
+- 下载 Ubuntu 24.04 多架构 SquashFS，检查镜像格式和 x86_64/i386 目录后，以桌面用户身份安装至 `~/.local/share/fex-emu/RootFS/fex-mesa`。重建时会在同级目录保留上一份 Guest RootFS。安装器合并现有 FEX 配置，并建立 `/usr/share/guestos/fex-mesa` 软链供容器访问。
+- 从 Valve CDN 获取 `steam_client_publicbeta_linuxarm64` 清单，逐包核对大小和 SHA-256 后以桌面用户身份解包。启动桥在宿主完成 Steam 自更新，再通过 Valve 的 `pv-run.sh` 启动 `SteamRT3c` 客户端。游戏封装通过宿主 launcher 运行 FEX 或 Proton，并转交外部 Steam 库的挂载路径。CEF 垫片为带 `V4L2VideoDecode` 参数的 `steamwebhelper` 添加 `V4L2FlatStatefulVideoDecoder`。
+- `--check` 在 Steam 容器里用 FEX Guest RootFS 的 x86_64 `vulkaninfo` 检查 Turnip。现有安装可用 `--repair-launchers` 刷新启动桥、SDK 链接和桌面入口，保留游戏、Guest RootFS 和用户设置。请在退出 Steam 后刷新启动器。
+
+需要用 Wayland 捕获桌面时，可在退出 Steam 后用 `~/.local/bin/steam -pipewire` 启动客户端。Steam Link 的捕获协商和编码器重配置由客户端负责。
 
 ```bash
 # 方式 A：在开发板本机终端直接一键安装、自检或干净卸载
