@@ -1,0 +1,19 @@
+Subject: [PATCH] freedreno: clamp the view-relative minimum LOD to zero
+
+A nonzero base mip can make the view-relative minimum LOD negative when
+the image view uses the default absolute minimum of zero. Clamp before
+packing this value into the unsigned A6xx/A7xx texture descriptor field.
+
+Source: https://github.com/zachspartofaday/mesa-turnip-min-lod-fix/blob/f41ad9fff1e06ce517e379ad148355b9dea826fa/patches/0001-freedreno-clamp-view-relative-min-lod.patch
+
+diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -305,5 +305,6 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
+                                   util_logbase2_ceil(args->filter_num_phases) / 2) |
+                                A6XX_TEX_MEMOBJ_6_DILATION(1);
+       } else {
+-         view->descriptor[6] = A6XX_TEX_MEMOBJ_6_MIN_LOD_CLAMP(args->min_lod_clamp - args->base_miplevel);
++         view->descriptor[6] = A6XX_TEX_MEMOBJ_6_MIN_LOD_CLAMP(
++            MAX2(0.0f, args->min_lod_clamp - (float)args->base_miplevel));
+       }

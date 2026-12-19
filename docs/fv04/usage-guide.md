@@ -298,3 +298,11 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净�
 ```
 
 安装完成后可直接在 GNOME 应用列表点击 **Steam**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏。
+
+#### CS2 地图表面大面积渲染成黑色
+
+FV04 的 Adreno 740 可通过 FEX 运行 x86_64 Turnip。部分 Mesa 版本会把非零 `baseMipLevel` 图像视图的默认最小 LOD 打包成错误的无符号值，导致着色器对对应 mip 的读取返回零。遇到这类黑块时，可将 [最低 LOD 补丁](../../rootfs/common/userspace-src/mesa-turnip-view-min-lod.patch) 应用到 Mesa 26.3.2 源码，构建适配 FEX Guest RootFS 的 x86_64 Turnip（`-Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm`）。
+
+退出游戏后，备份 `~/.local/share/fex-emu/RootFS/fex-mesa/usr/lib/x86_64-linux-gnu/libvulkan_freedreno.so`，再用编译得到的同名库替换。该路径属于 FEX 的 x86_64 用户态驱动。随后启动 Dust II 离线对局，检查背光墙面和地面是否正常。需要回退时，退出游戏并还原备份的库，再重新启动游戏。这项修复由手动更新 Guest RootFS 驱动生效。
+
+在 GNOME Wayland 会话下，如果地图已正常但第一人称枪械或手臂仍显示为黑色，在 Steam 的 CS2 属性中将启动选项设为 `SDL_VIDEO_DRIVER=wayland %command%`。这会让游戏直接使用 Wayland。该设置已在 FV04 的 Dust II 离线对局中验证。
