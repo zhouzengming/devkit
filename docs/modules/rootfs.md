@@ -144,6 +144,17 @@ sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /u
 
 需要用 Wayland 捕获桌面时，可在退出 Steam 后用 `~/.local/bin/steam -pipewire` 启动客户端。Steam Link 的捕获协商和编码器重配置由客户端负责。
 
+在 GNOME Wayland 上无实体显示器时，可按需启用 [`steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py) 的用户服务。它维持一个最高 60 帧的 1920×1080 虚拟显示器，检测到实体屏后会释放虚拟屏。默认保留现有桌面布局。确实需要将 RDP 的虚拟屏与它镜像时，在安装命令追加 `--mirror-rdp`。
+
+```bash
+sudo apt-get install python3-dbus python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base
+python3 tools/rootfs/steam_headless_display.py --install
+systemctl --user status devkit-steam-headless-display.service
+python3 tools/rootfs/steam_headless_display.py --uninstall
+```
+
+从旧实验部署迁移时，验证 `devkit-steam-headless-display.service` 启动后，可用 `systemctl --user disable --now steam-headless-display.service` 停止旧服务。
+
 ```bash
 # 方式 A：在开发板本机终端直接一键安装、自检或干净卸载
 sudo python3 tools/rootfs/install_native_steam.py --install
