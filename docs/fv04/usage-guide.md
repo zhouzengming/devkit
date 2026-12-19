@@ -301,8 +301,32 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净�
 
 #### CS2 地图表面大面积渲染成黑色
 
-FV04 的 Adreno 740 可通过 FEX 运行 x86_64 Turnip。部分 Mesa 版本会把非零 `baseMipLevel` 图像视图的默认最小 LOD 打包成错误的无符号值，导致着色器对对应 mip 的读取返回零。遇到这类黑块时，可将 [最低 LOD 补丁](../../rootfs/common/userspace-src/mesa-turnip-view-min-lod.patch) 应用到 Mesa 26.3.2 源码，构建适配 FEX Guest RootFS 的 x86_64 Turnip（`-Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm`）。
+FV04 的 Adreno 740 可通过 FEX 运行 x86_64 Turnip。部分 Mesa 版本会把非零 `baseMipLevel` 图像视图的默认最小 LOD 打包成错误的无符号值，导致着色器对对应 mip 的读取返回零。[最低 LOD 补丁](../../rootfs/common/userspace-src/mesa-turnip-view-min-lod.patch) 修正了 Mesa 26.3.2 中这一行为。
 
-退出游戏后，备份 `~/.local/share/fex-emu/RootFS/fex-mesa/usr/lib/x86_64-linux-gnu/libvulkan_freedreno.so`，再用编译得到的同名库替换。该路径属于 FEX 的 x86_64 用户态驱动。随后启动 Dust II 离线对局，检查背光墙面和地面是否正常。需要回退时，退出游戏并还原备份的库，再重新启动游戏。这项修复由手动更新 Guest RootFS 驱动生效。
+从工作区根目录在 ARM64 WSL2 中构建。容器通过 Ubuntu 24.04 的 amd64 工具链和库匹配 FEX Guest RootFS。构建脚本核对 Mesa 源码归档的 SHA-256 并生成驱动清单。
+
+```bash
+out=scratch/fv04/images/fex-turnip-26.3.2
+mkdir -p "$out"
+curl --fail --location --connect-timeout 10 --max-time 180 \
+  https://archive.mesa3d.org/mesa-26.3.2.tar.xz -o "$out/mesa-26.3.2.tar.xz"
+timeout 900s docker build --platform linux/arm64 -t devkit-fex-turnip:noble \
+  - < tools/rootfs/fex-turnip.Dockerfile
+timeout 1200s docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD:/src:ro" -v "$PWD/$out:/out" devkit-fex-turnip:noble \
+  bash /src/tools/rootfs/build_fex_turnip.sh /out/mesa-26.3.2.tar.xz /out \
+  /src/tools/rootfs/fex-turnip-x86_64.cross
+```
+
+将产物 `libvulkan_freedreno.so` 和 `SHA256SUMS.txt` 放在板端同一个目录，退出 Steam 游戏，再以桌面用户身份安装。工具只替换 FEX Guest RootFS 的 x86_64 Turnip 库，首次安装会保存原驱动。手工安装过相同补丁时，可在首次接管时用 `--original` 指定之前保存的原驱动。
+
+```bash
+python3 tools/rootfs/manage_fex_turnip.py --install /var/tmp/fex-turnip-26.3.2
+python3 tools/rootfs/manage_fex_turnip.py --check
+# 退出游戏后回退
+python3 tools/rootfs/manage_fex_turnip.py --rollback
+```
+
+启动 Dust II 离线对局验证背光墙面和地面。Steam 安装器的 `--force` 会重建 Guest RootFS 并保留旧目录，换根文件系统后需重新应用对应的驱动包。
 
 在 GNOME Wayland 会话下，如果地图已正常但第一人称枪械或手臂仍显示为黑色，在 Steam 的 CS2 属性中将启动选项设为 `SDL_VIDEO_DRIVER=wayland %command%`。这会让游戏直接使用 Wayland。该设置已在 FV04 的 Dust II 离线对局中验证。
