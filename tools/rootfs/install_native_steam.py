@@ -10,7 +10,7 @@ mainline Linux (4K pages + 48-bit VA + NTSYNC + Mesa Turnip Vulkan 1.3+) on Ubun
    3. Valve official steam_client_publicbeta_linuxarm64 native ARM64 client + SteamRT3arm64
       pressure-vessel runtime (with automatic domestic/global CDN selection, SHA-256 verification,
       backslash path normalization, and steamrt64/steam two-stage host-updater + SteamRT3c pv-run.sh bridge).
-  4. Steam Input /dev/uinput uaccess rule, ~/.local/bin/steam CLI symlink, and GNOME desktop entry.
+  4. Steam Input /dev/uinput uaccess rule, ~/.local/bin/steam CLI launcher, and GNOME desktop entry.
 
 Execution modes (pure Python 3 standard library):
   - On-board direct:
@@ -823,6 +823,11 @@ def probe_va_bits() -> int:
         return 0
 
 
+def steam_cli_script(steam_sh: Path) -> str:
+    # Valve's steam.sh resolves its runtime directory relative to $0.
+    return f'#!/bin/sh\nexec {shlex.quote(str(steam_sh))} "$@"\n'
+
+
 def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, Any]:
     page_size = os.sysconf("SC_PAGE_SIZE")
     va_bits = probe_va_bits()
@@ -913,8 +918,13 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and (dot_steam / "sdk32").resolve() == (steam_root / "linux32").resolve()
         and (dot_steam / "bin64").is_symlink()
     )
-    cli_link = home / ".local/bin/steam"
-    cli_link_ok = cli_link.is_symlink() and cli_link.resolve() == steam_sh.resolve()
+    cli_launcher = home / ".local/bin/steam"
+    cli_launcher_ok = (
+        not cli_launcher.is_symlink()
+        and cli_launcher.is_file()
+        and os.access(cli_launcher, os.X_OK)
+        and cli_launcher.read_bytes() == steam_cli_script(steam_sh).encode("utf-8")
+    )
     desktop_file = home / ".local/share/applications/steam.desktop"
     desktop_ok = desktop_file.is_file()
 
@@ -1011,7 +1021,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         and pv_unpacked
         and pv_arm64_link_ok
         and desktop_ok
-        and cli_link_ok
+        and cli_launcher_ok
         and pv_fex_vulkan_ok
         and not missing_libs
     )
@@ -1041,7 +1051,7 @@ def board_collect_check(user: str, uid: int, gid: int, home: Path) -> dict[str, 
         "pv_container_smoke": pv_fex_vulkan_ok,
         "pv_container_detail": pv_summary,
         "missing_shared_libs": missing_libs,
-        "desktop_launcher": desktop_ok and cli_link_ok,
+        "desktop_launcher": desktop_ok and cli_launcher_ok,
         "platform_ready": platform_ready,
         "installed_ready": installed_ready,
     }
@@ -1315,8 +1325,7 @@ def install_launchers(home_path: str) -> None:
 
     local_bin = home / ".local/bin"
     local_bin.mkdir(parents=True, exist_ok=True)
-    cli_link_path = local_bin / "steam"
-    replace_managed_symlink(cli_link_path, str(steam_root / "steam.sh"))
+    write_managed_file(local_bin / "steam", steam_cli_script(steam_root / "steam.sh"), 0o755)
     for directory in (steam_root, rt64_dir, dot_steam, sdkarm64_dir, cef_bin_dir):
         if not directory.is_symlink():
             directory.chmod(stat.S_IMODE(directory.stat().st_mode) & ~0o022)
