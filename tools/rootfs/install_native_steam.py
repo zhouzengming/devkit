@@ -285,6 +285,12 @@ if [ -d /run/pressure-vessel ] || grep -q '^ID=steamrt' /etc/os-release 2>/dev/n
             *) export PATH="$HOME/.steam/cef-bin${PATH:+:$PATH}" ;;
         esac
     fi
+    if [ "${1-}" = --devkit-steam-link-shm ]; then
+        CAPTURE_LIB="${2:?Steam Link capture library path is required}"
+        shift 2
+        export DEVKIT_STEAM_LINK_PREVIOUS_PRELOAD="${LD_PRELOAD-}"
+        export LD_PRELOAD="$CAPTURE_LIB${LD_PRELOAD:+:$LD_PRELOAD}"
+    fi
     exec "$ARM64_DIR/steam" "$@"
 fi
 

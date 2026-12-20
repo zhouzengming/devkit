@@ -144,6 +144,18 @@ sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /u
 
 需要用 Wayland 捕获桌面时，可在退出 Steam 后用 `~/.local/bin/steam -pipewire` 启动客户端。Steam Link 的捕获协商和编码器重配置由客户端负责。
 
+FV04 上，如果 HDMI 正常显示游戏而 Steam Link 卡在启动画面，可按需安装 **Steam（串流）** 入口。该入口让 Steam 的视频采集使用共享内存，并在客户端运行期间由 GNOME Shell 扩展关闭直接扫描输出。需要 GNOME Shell 50。使用普通 Steam 入口即可按原来的方式本机游玩。首次使用时，请在 GNOME 的提示中选择游戏所在的屏幕。需要平板操控时，在远程桌面提示中允许远程交互。
+
+```bash
+sudo apt-get install gcc pkg-config libpipewire-0.3-dev python3-gi
+python3 tools/rootfs/install_native_steam.py --repair-launchers
+python3 tools/rootfs/steam_link_wayland.py --install
+```
+
+请以桌面用户运行最后一条。首次安装扩展后，注销并重新登录一次，再从应用菜单打开 **Steam（串流）**。可以用 `python3 tools/rootfs/steam_link_wayland.py --uninstall` 恢复安装前的入口。卸载前先退出通过该入口打开的 Steam。
+
+平板端可先将串流设为 **HEVC、30 FPS、10 Mbit/s**，分辨率从 480p 开始验证。若 HDMI 和板端采集仍在更新而平板卡在旧画面，可只断开平板的 Steam Link 会话再重连，板上的游戏可以继续运行。
+
 在 GNOME Wayland 上无实体显示器时，可按需启用 [`steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py) 的用户服务。它维持一个最高 60 帧的 1920×1080 虚拟显示器，检测到实体屏后会释放虚拟屏。默认保留现有桌面布局。确实需要将 RDP 的虚拟屏与它镜像时，在安装命令追加 `--mirror-rdp`。
 
 ```bash
