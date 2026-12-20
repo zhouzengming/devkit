@@ -281,7 +281,7 @@ sudo fv01-wifi-regdom set-default HK        # 写入 /etc/default/fv01-wifi-regd
   ```
 - **静默运行与包锁定保护**：系统默认已关闭 `apt-daily`、`unattended-upgrades` 等全部后台自动更新定时器，并通过 `/etc/apt/preferences.d/nokernel.pref` 与 `apt-mark hold` 锁定主线内核与定制版 `resources` 软件包，防止 `apt upgrade` 覆盖板级组件。
 
-### 6.6 常见问题排查
+### 6.7 常见问题排查
 
 1. **执行 `fastboot` 时设备管理器出现 `05C6:9501` 而非 `18D1:D00D`**：
    - 说明原厂 Bootloader 的 DWC3 USB 端点 0 因非有序热复位停留在异常状态；切勿反复写入 `soft_connect=disconnect`，直接对开发板执行一次**完整断电重上电**即可恢复正常枚举。

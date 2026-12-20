@@ -282,7 +282,7 @@ gunyah-vmm \
 
 ### 5.8 按需一键部署零 Snap 原生 ARM64 Steam 与 FEX-Emu
 
-FV04 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简纯净；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前建议先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
+FV04 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简纯净；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前需先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
 
 ```bash
 # 方式一：在 FV04 板端终端直接运行（国内 Valve CDN 直连 + 官方 FEX PPA）
@@ -297,7 +297,7 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净�
 .\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --check
 ```
 
-安装完成后可直接在 GNOME 应用列表点击 **Steam**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏。
+安装完成后可直接在 GNOME 应用列表点击 **Steam**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏；如需在 GNOME Wayland 下启用平板/远程 Steam Link 串流（[`../../tools/rootfs/steam_link_wayland.py`](../../tools/rootfs/steam_link_wayland.py)）或无实体显示器虚拟屏服务（[`../../tools/rootfs/steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py)），详见 [`../modules/rootfs.md`](../modules/rootfs.md)。
 
 #### CS2 地图表面大面积渲染成黑色
 

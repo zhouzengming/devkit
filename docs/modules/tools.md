@@ -38,6 +38,8 @@ python tools/setup_env.py --prepare-board
   - `oem_prepare_rootfs.py`：离线根文件系统机器标识、无线凭据与缓存脱敏清理工具（`--root <dir> --board {auto,fv01,fv04}`）；
   - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
   - `install_native_steam.py`：零 Snap 原生 ARM64 Steam（`steam_client_publicbeta_linuxarm64`）+ `FEX-Emu` + `fex-mesa` 多架构 Guest RootFS 按需一键安装、容器冒烟自检与干净卸载工具（支持板端直跑与宿主机 `--adb` / `--host` + `--proxy` 预拉取推送）；
+  - `build_fex_turnip.sh` / `manage_fex_turnip.py`：面向 FEX Guest RootFS 的 `x86_64` Turnip 补丁驱动容器构建脚本（配套 `fex-turnip.Dockerfile`、`fex-turnip-x86_64.cross`）及板端安装、状态核验与回滚管理工具；
+  - `steam_headless_display.py` / `steam_link_wayland.py`：GNOME Wayland 无实体屏按需 `1920×1080@60` 虚拟显示器用户服务管理脚本及 FV04 Steam Link PipeWire SHM 采集串流入口安装工具；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
   - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失基础用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱；`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
@@ -180,12 +182,12 @@ python tools/setup_env.py --prepare-board
   --firmware-source resources/fv04/recovery/<device-backup-dir> `
   --out-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 
-# 2. 对任意已有 9008 刷机包单独运行离线安全、边界与 GPT 补丁仿真审计
+# 3. 对任意已有 9008 刷机包单独运行离线安全、边界与 GPT 补丁仿真审计
 .\.venv\Scripts\python.exe tools\release\assemble_9008_package.py `
   --board fv04 `
   --verify-only scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 
-# 3. 烧录前先执行 dry-run 核验，确认设备与备份无误后再执行 9008 烧录（支持 --auto-edl / --provision / --system-only）
+# 4. 烧录前先执行 dry-run 核验，确认设备与备份无误后再执行 9008 烧录（支持 --auto-edl / --provision / --system-only）
 .\.venv\Scripts\python.exe tools\release\flash_9008.py `
   --board fv04 `
   --pkg-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008 `

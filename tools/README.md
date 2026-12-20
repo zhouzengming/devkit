@@ -27,6 +27,10 @@ tools/
 │   ├── oem_prepare_rootfs.py        # 离线根分区 OEM 分发前置脱敏清理工具 (--root <dir> --board {auto,fv01,fv04})
 │   ├── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
 │   ├── install_native_steam.py      # 零 Snap 原生 ARM64 Steam + FEX-Emu + fex-mesa 一键按需安装、自检与卸载工具 (--install/--check/--uninstall)
+│   ├── build_fex_turnip.sh          # 构建 FEX Guest RootFS x86_64 Turnip 补丁驱动（配套 fex-turnip.Dockerfile / fex-turnip-x86_64.cross）
+│   ├── manage_fex_turnip.py         # 板端 FEX Guest RootFS x86_64 Turnip 驱动安装、校验与回滚工具 (--install/--check/--rollback)
+│   ├── steam_headless_display.py    # GNOME Wayland 无实体屏按需 1080p60 虚拟显示器用户服务安装与卸载工具
+│   ├── steam_link_wayland.py        # FV04 Steam Link Wayland PipeWire SHM 采集与串流桌面入口安装工具
 │   └── build_loop_trial_initramfs.sh # 双板通用零刷写 Loop 镜像试跑 initramfs 生成脚本 (--board {fv01,fv04})
 ├── release/
 │   ├── build_9008_bundle.py         # 双板通用一键全链路构建与 6-LUN 9008 刷机包生成脚本 (--board {fv01,fv04})

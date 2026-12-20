@@ -55,6 +55,7 @@
 | **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | 双板 `qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Venus / Iris VPU H.264 硬编（未装 VA-API 驱动时自动回退至 `Fast-Path SurfaceBits`） |
 | **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
 | **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-wifi-regdom` Wi-Fi 6E 国家码与 2.4G 12-13 信道 / 6G 切换工具；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
+| **原生 ARM64 Steam 与 x86 游戏（按需）** | 出厂镜像默认禁用 Snap 保持纯净，不预装游戏运行库 | • **FV04**：支持通过 `install_native_steam.py` 一键按需部署零 Snap 原生 ARM64 Steam + `FEX-Emu` + Turnip `x86_64` 补丁驱动与 Wayland Steam Link 串流（详见 [FV04 使用指南](docs/fv04/usage-guide.md)） |
 
 ### 2.4 板端常用控制命令速查
 
@@ -227,4 +228,4 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 ## 6. 开源许可与固件说明
 
 - 本仓库内的原创脚本、设备树源码、系统配置与内核/引导器补丁遵循各自文件头声明的开源协议（如 `GPL-2.0-only`、`BSD-3-Clause` 或 `MIT`）。
-- 本仓库**不包含也不分发任何高通或板卡厂商的闭源专有二进制固件**（如 `.mbn`、`.elf`、`.bin` 或完整刷机镜像）；运行所需的专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中自行提取。
+- 本仓库 **Git 源码树内不存储任何高通或板卡厂商的闭源专有二进制固件**，亦不分发完整商业刷机 ROM 镜像；目标系统运行所需的 `/lib/firmware/` 专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中只读提取生成。GitHub Releases 仅托管跨板开源编译沙箱镜像及一键构建 / 9008 烧录所需的最小引导辅助组件（离线环境亦可通过命令行参数显式指定本地文件）。
