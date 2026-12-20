@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /* Minimal dynamic quantized graph: no CPU backend is loaded or registered. */
 #include <dlfcn.h>
 #include <inttypes.h>

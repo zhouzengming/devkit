@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # fv01-eud — AidLux FV01 (QCS6490 EL2) Dynamic EUD & Optional CoreSight Controller
 set -euo pipefail
 

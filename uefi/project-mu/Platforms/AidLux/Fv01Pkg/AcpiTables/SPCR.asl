@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * AidLux FV01 SPCR - Serial Port Console Redirection Table
  * Points strictly to QUPv3_1 SE5 GENI UART (0x00994000, GSIV 0x27E, 115200 8N1).

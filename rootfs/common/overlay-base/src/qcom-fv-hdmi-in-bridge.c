@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * qcom-fv-hdmi-in-bridge.c
  *

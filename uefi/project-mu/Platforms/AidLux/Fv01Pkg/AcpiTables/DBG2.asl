@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * AidLux FV01 DBG2 - Debug Port Table Type 2
  * Clean single-entry Qualcomm GENI UART (0x00994000, \_SB.UARD) with valid checksum.

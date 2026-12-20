@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * AidLux FV01 / A6490PF1 (Qualcomm QCS6490) Cropped Boot-Safe IORT
  * - Retains APSS/System SMMUv2 (arm,mmu-500 @ 0x15000000, Span 0x100000)

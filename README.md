@@ -227,5 +227,5 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 
 ## 6. 开源许可与固件说明
 
-- 本仓库内的原创脚本、设备树源码、系统配置与内核/引导器补丁遵循各自文件头声明的开源协议（如 `GPL-2.0-only`、`BSD-3-Clause` 或 `MIT`）。
+- 本仓库默认采用 **`GPL-2.0-only`** 开源协议（详见根目录 [`LICENSE`](LICENSE)）；针对特定上游生态编写的子模块与补丁（如 `uefi/project-mu/` 的 `BSD-2-Clause-Patent`、`uefi/tfa-optee/` 与 `pack_mbn_v7.py` 的 `BSD-3-Clause` / `BSD-2-Clause`，以及 `rootfs/common/userspace-src/` 下与对应上游软件包同源的 `MIT` / `BSD` / `GPL` 补丁）遵循各自文件头声明的 `SPDX-License-Identifier`。
 - 本仓库 **Git 源码树内不存储任何高通或板卡厂商的闭源专有二进制固件**，亦不分发完整商业刷机 ROM 镜像；目标系统运行所需的 `/lib/firmware/` 专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中只读提取生成。GitHub Releases 仅托管跨板开源编译沙箱镜像及一键构建 / 9008 烧录所需的最小引导辅助组件（离线环境亦可通过命令行参数显式指定本地文件）。

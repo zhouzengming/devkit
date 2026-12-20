@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Query the selected Vulkan ICD, rejecting CPU devices; no rendering claim."""
 import ctypes as C
 import ctypes.util

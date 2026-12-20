@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * AidLux FV01 / A6490PF1 (Qualcomm QCS6490 / Kodiak) Cropped Boot-Safe DSDT
  * Verified against fv01-unified-v10.dtb and FV01_V02.07 hardware topology.

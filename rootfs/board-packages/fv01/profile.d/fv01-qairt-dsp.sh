@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # FV01 (QCS6490) Qualcomm QAIRT / QNN / FastRPC DSP environment
 export QNN_SDK_ROOT=/opt/qairt
 export QAIRT_SDK_ROOT=/opt/qairt

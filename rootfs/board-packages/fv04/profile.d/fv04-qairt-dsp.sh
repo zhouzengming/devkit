@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # FV04 (QCS8550) Qualcomm QAIRT / QNN / FastRPC DSP environment (Hexagon HTP v73)
 export QNN_SDK_ROOT=/opt/qairt
 export QAIRT_SDK_ROOT=/opt/qairt
