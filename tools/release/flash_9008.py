@@ -162,6 +162,45 @@ def compute_min_lun4_blocks(pkg_dir: Path, fallback_min: int) -> int:
     return req
 
 
+def find_ddr_partition_entry(pkg_dir: Path) -> dict[str, Any]:
+    """Locate the protected 'ddr' training partition in rawprogram*.xml without modifying package XMLs."""
+    candidates = [pkg_dir / "rawprogram3.xml"] + sorted(pkg_dir.glob("rawprogram*.xml"))
+    visited: set[Path] = set()
+    for xml_path in candidates:
+        if not xml_path.is_file() or xml_path in visited:
+            continue
+        visited.add(xml_path)
+        root = ET.parse(xml_path).getroot()
+        if root.tag != "data":
+            continue
+        for el in root.findall("program"):
+            if el.attrib.get("label", "").strip().lower() != "ddr":
+                continue
+            fn = el.attrib.get("filename", "").strip()
+            if fn:
+                sys.exit(
+                    f"ERROR: Safety violation in {xml_path.name}: calibration partition 'ddr' "
+                    f"must keep filename=\"\" by default (found {fn!r})."
+                )
+            lun = int(el.attrib["physical_partition_number"])
+            start_sec = int(el.attrib["start_sector"])
+            num_sec = int(el.attrib["num_partition_sectors"])
+            sec_sz = int(el.attrib.get("SECTOR_SIZE_IN_BYTES", "4096"))
+            if num_sec < 5:
+                sys.exit(f"ERROR: Partition 'ddr' in {xml_path.name} has < 5 sectors ({num_sec}).")
+            reset_secs = 5
+            return {
+                "source_xml": xml_path.name,
+                "lun": lun,
+                "start_sector": start_sec,
+                "partition_sectors": num_sec,
+                "sector_size": sec_sz,
+                "reset_sectors": reset_secs,
+                "reset_bytes": reset_secs * sec_sz,
+            }
+    sys.exit(f"ERROR: Could not find label=\"ddr\" partition entry in {pkg_dir}/rawprogram*.xml")
+
+
 def validate_package_files(pkg_dir: Path, prog_name: str, xml_names: tuple[str, ...], need_provision: bool) -> dict[str, Any]:
     if not pkg_dir.is_dir():
         sys.exit(f"ERROR: Package directory does not exist: {pkg_dir}")
@@ -427,6 +466,14 @@ def main() -> int:
     ap.add_argument("--provision", action="store_true", help="Run UFS 3.1 Provision first, then flash all LUNs")
     ap.add_argument("--provision-only", action="store_true", help="Only apply UFS 3.1 Provision (provision_ufs31.xml) and reset")
     ap.add_argument("--system-only", action="store_true", help="Only flash LUN 0 Ubuntu rootfs + Primary/Backup GPT")
+    ap.add_argument(
+        "--reset-ddr-training",
+        action="store_true",
+        help=(
+            "Opt-in recovery action: zero the first 5 sectors (20 KiB) of the 'ddr' partition "
+            "to force fresh XBL JEDEC LPDDR training on next boot (default: keep 'ddr' untouched)"
+        ),
+    )
     ap.add_argument("--no-reset", action="store_true", help="Do not reset board after download completes")
     ap.add_argument("--log-dir", type=Path, help="Optional directory to archive Firehose trace logs")
     ap.add_argument("--dry-run", action="store_true", help="Validate package XMLs, payloads, and QPST tools without touching hardware")
@@ -436,6 +483,8 @@ def main() -> int:
 
     if args.provision_only and args.system_only:
         sys.exit("ERROR: --provision-only and --system-only are mutually exclusive.")
+    if args.provision_only and args.reset_ddr_training:
+        sys.exit("ERROR: --provision-only and --reset-ddr-training are mutually exclusive.")
 
     script_dir = Path(__file__).resolve().parent
     pkg_dir = args.pkg_dir.resolve() if args.pkg_dir else script_dir
@@ -454,6 +503,7 @@ def main() -> int:
     need_prov = bool(args.provision or args.provision_only)
 
     summary = validate_package_files(pkg_dir, prog_name, xml_tuple, need_provision=need_prov)
+    ddr_plan = find_ddr_partition_entry(pkg_dir) if args.reset_ddr_training else None
 
     sahara = ""
     fh = ""
@@ -470,6 +520,8 @@ def main() -> int:
                 "soc": profile["soc"],
                 "expected_lun4_blocks": expected_lun4,
                 "min_lun4_blocks": min_lun4,
+                "reset_ddr_training": bool(args.reset_ddr_training),
+                "ddr_reset_plan": ddr_plan,
                 "sahara_tool": sahara or "(skipped)",
                 "fh_loader_tool": fh or "(skipped)",
                 "dry_run": True,
@@ -496,6 +548,11 @@ def main() -> int:
         if args.provision_only
         else ("UFS 3.1 Provision + Full 6-LUN Flash" if args.provision else ("LUN 0 System-Only Flash" if args.system_only else "Full 6-LUN Flash"))
     )
+    if ddr_plan is not None:
+        mode_desc += (
+            f" + Reset DDR Training Cache (LUN {ddr_plan['lun']} LBA {ddr_plan['start_sector']}, "
+            f"{ddr_plan['reset_sectors']} sectors)"
+        )
     confirm_flash(board=board, port=port, pkg_dir=pkg_dir, mode_desc=mode_desc, assume_yes=args.yes)
 
     if args.log_dir:
@@ -657,6 +714,46 @@ def main() -> int:
             else:
                 print(f"            Verified target UFS LUN 4 blocks: {lun4_blks}", flush=True)
         time.sleep(0.5)
+
+        if ddr_plan is not None:
+            ddr_zero_bin = work_tmp / "ddr_reset_5sectors.bin"
+            ddr_zero_bin.write_bytes(b"\x00" * int(ddr_plan["reset_bytes"]))
+            ddr_zero_xml = work_tmp / "rawprogram_reset_ddr.xml"
+            ddr_zero_xml.write_text(
+                '<?xml version="1.0" ?><data>'
+                f'<program SECTOR_SIZE_IN_BYTES="{ddr_plan["sector_size"]}" '
+                f'filename="{ddr_zero_bin.name}" label="ddr" '
+                f'num_partition_sectors="{ddr_plan["reset_sectors"]}" '
+                f'physical_partition_number="{ddr_plan["lun"]}" '
+                f'start_sector="{ddr_plan["start_sector"]}" />'
+                "</data>\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            ddr_trace = work_tmp / "ddr_reset_trace.txt"
+            print(
+                f"            Resetting DDR training header on LUN {ddr_plan['lun']} "
+                f"LBA {ddr_plan['start_sector']} ({ddr_plan['reset_sectors']} sectors / {ddr_plan['reset_bytes']} B)...",
+                flush=True,
+            )
+            subprocess.run(
+                [
+                    fh,
+                    f"--port={dev_path}",
+                    "--memoryname=ufs",
+                    f"--sectorsizeinbytes={ddr_plan['sector_size']}",
+                    f"--search_path={work_tmp}",
+                    f"--sendxml={ddr_zero_xml}",
+                    "--zlpawarehost=1",
+                    "--noprompt",
+                    f"--porttracename={ddr_trace}",
+                ],
+                cwd=str(work_tmp),
+                timeout=60,
+                check=True,
+            )
+            if args.log_dir and ddr_trace.is_file():
+                shutil.copyfile(ddr_trace, args.log_dir / "ddr_reset_trace.txt")
 
         xml_csv = ",".join(xml_tuple)
         flash_trace = work_tmp / "flash_trace.txt"

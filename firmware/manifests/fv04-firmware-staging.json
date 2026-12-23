@@ -2,11 +2,11 @@
   "board": "fv04",
   "soc": "QCS8550",
   "pil_squash_verified": true,
-  "ath12k_board2_added_fv04_entries": 112,
+  "ath12k_board2_added_fv04_entries": 336,
   "staging_dir": "firmware/staging/fv04",
   "extraction_mode": "adb",
-  "file_count": 96,
-  "total_bytes": 60629394,
+  "file_count": 97,
+  "total_bytes": 80624082,
   "files": [
     {
       "staged": "ath12k/WCN7850/hw2.0/amss.bin",
@@ -16,9 +16,15 @@
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/board-2.bin",
-      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 112 FV04 kiwi bdwlan/FEM entries",
-      "bytes": 12905164,
-      "sha256": "163d2fb4af686f81a3d0f05a5e57bb4b3b7ab30aca5f8fc6892300d3679e7db9"
+      "source": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin + 336 FV04 kiwi bdwlan multi-SKU entries",
+      "bytes": 32811088,
+      "sha256": "7bd145f8b482ef51af85f966a87545dc44cf1825f712a65efc84f5f37224e133"
+    },
+    {
+      "staged": "ath12k/WCN7850/hw2.0/board.bin",
+      "source": "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=3378,qmi-chip-id=2,qmi-board-id=262 (wildcard fallback)",
+      "bytes": 88764,
+      "sha256": "15626c9691699ce6f8c8ceed547e423d41c7e8e5fbca225b8be4b9fe2f052987"
     },
     {
       "staged": "ath12k/WCN7850/hw2.0/m3.bin",
@@ -436,13 +442,13 @@
     },
     {
       "staged": "qcom/a740_sqe.fw",
-      "source": "/lib/firmware/a740_sqe.fw",
+      "source": "/lib/firmware/qcom/a740_sqe.fw",
       "bytes": 76404,
       "sha256": "df50f0fd84c80b3dd450a32f0a33c9445e269ba587ec9044fc5bdac05448bf0f"
     },
     {
       "staged": "qcom/gmu_gen70200.bin",
-      "source": "/lib/firmware/gmu_gen70200.bin",
+      "source": "/lib/firmware/qcom/gmu_gen70200.bin",
       "bytes": 67240,
       "sha256": "69fd8d141604de723d08f245d8b4778cd5c1025ed2f75df0c24bc7cd535a4113"
     },
@@ -454,7 +460,7 @@
     },
     {
       "staged": "qcom/qcs8550/a740_zap.mbn",
-      "source": "/lib/firmware/a740_zap.mbn",
+      "source": "/lib/firmware/qcom/qcs8550/a740_zap.mbn",
       "bytes": 12088,
       "sha256": "16e0d3a485aff1541765f22cc916099c97f8ac5d1d46057315332e6861883105"
     },
@@ -526,7 +532,7 @@
     },
     {
       "staged": "qcom/qcs8550/vpu30_4v.mbn",
-      "source": "/lib/firmware/vpu30_4v.mbn",
+      "source": "/lib/firmware/qcom/qcs8550/vpu30_4v.mbn",
       "bytes": 2314856,
       "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
     },
@@ -574,7 +580,7 @@
     },
     {
       "staged": "qcom/vpu/vpu30_p4.mbn",
-      "source": "/lib/firmware/vpu30_4v.mbn",
+      "source": "/lib/firmware/qcom/qcs8550/vpu30_4v.mbn",
       "bytes": 2314856,
       "sha256": "81804e75b7f13c861c5b59e48ce5bd0f8f3a8039aab49dcd7d13baf0819d947d"
     },

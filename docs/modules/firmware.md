@@ -54,7 +54,7 @@
 | **视频编解码器 (VPU)** | `qcom/vpu-2.0/venus.mbn` | `qcom/qcs8550/vpu30_4v.mbn`<br>`qcom/vpu/vpu30_p4.mbn` | 匹配主线 `qcom-venus` 与 `qcom-iris` 固件路径 |
 | **ADSP / CDSP / IPA 与 PD 配置** | `qcom/qcs6490/{adsp,cdsp}.mbn`<br>`adsp.mdt` / `cdsp.mdt`（单文件兼容）<br>`qcom/qcs6490/{adspr,adsps,adspua,battmgr,cdspr}.jsn` | `qcom/qcs8550/{adsp,adsp_dtb,cdsp,cdsp_dtb,ipa_fws}.mbn`<br>`qcom/sm8550/ipa_fws.mbn`<br>`qcom/{qcs8550,sm8550}/{adspr,adsps,adspua,battmgr,cdspr}.jsn` | 将原厂拆分式 `.mdt + .bXX` 无损压制为单文件镜像，消除 `/lib/firmware` 下的数十个 `.bXX` 碎片 |
 | **QUPv3 串行引擎固件** | `qcom/qcs6490/qupv3fw.elf` | `qcom/qcs8550/qupv3fw.elf` | 从 `qupfw_a` 裁剪尾部全零填充后的标准 ELF |
-| **Wi-Fi 固件与板载射频校准** | `ath11k/WCN6855/hw2.1/{amss.bin,m3.bin,board-2.bin,regdb.bin}` | `ath12k/WCN7850/hw2.0/{amss.bin,m3.bin,board-2.bin,regdb.bin}` | 将板载 `bdwlan.e*`（及 FV04 5 GHz 外部 FEM 映射）注入上游 `board-2.bin` |
+| **Wi-Fi 固件与板载射频校准** | `ath11k/WCN6855/hw2.1/{amss.bin,m3.bin,board-2.bin,board.bin,regdb.bin}` | `ath12k/WCN7850/hw2.0/{amss.bin,m3.bin,board-2.bin,board.bin,regdb.bin}` | 将原厂 `NON-HLOS.bin` 全量 `bdwlan*.e*` 多批次校准表按完整 PCI + `qmi-board-id` 键注入 `board-2.bin`，并同步产出 `board.bin` 通配回退镜像 |
 | **蓝牙固件与校准表** | `qca/hpbtfw21.tlv`、`qca/hpnv21.*` | `qca/hmtbtfw*.tlv`、`qca/hmtnv*` | 只读解析 `bluetooth_a` 分区提取 |
 | **音频拓扑（AudioReach）** | *无需拓扑文件（`snd-soc-sc7280` 硬件直控）* | `qcom/{qcs8550,sm8550}/QCS8550-FV04-tplg.bin` | 在上游 `SM8550-HDK-tplg.bin` 基础上扩展注入 `SECONDARY_MI2S_RX`（DAI 18，`LT9611` HDMI 音频）子图 |
 | **PCIe USB 3.0 控制器** | `renesas_usb_fw.mem` | `renesas_usb_fw.mem` | 载板同源 Renesas `uPD720201` 固件 |

@@ -519,16 +519,22 @@ def load_fv01_sources_from_backup(backup_dir: Path, prev_stage: Path) -> tuple[d
                     mem_fs["/" + m.name.lstrip("./")] = fobj.read()
 
     modem_img = backup_dir / "modem_a.bin"
+    if not modem_img.is_file():
+        modem_img = backup_dir / "NON-HLOS.bin"
     if modem_img.is_file():
         for rel, data in read_fat16_image(modem_img).items():
             mem_fs.setdefault(f"/firmware/{rel}", data)
 
     bt_img = backup_dir / "bluetooth_a.bin"
+    if not bt_img.is_file():
+        bt_img = backup_dir / "BTFM.bin"
     if bt_img.is_file():
         for rel, data in read_fat16_image(bt_img).items():
             mem_fs[f"/bt_firmware/{rel}"] = data
 
     qup_img = backup_dir / "qupfw_a.bin"
+    if not qup_img.is_file():
+        qup_img = backup_dir / "qupv3fw.elf"
     if qup_img.is_file():
         mem_fs["/tmp/qupfw_a.bin"] = qup_img.read_bytes()
 
@@ -546,11 +552,13 @@ def load_fv01_sources_from_backup(backup_dir: Path, prev_stage: Path) -> tuple[d
 
 def load_fv04_sources_from_backup(backup_dir: Path, prev_stage: Path, rootfs_fw_dir: Path | None) -> dict[str, bytes]:
     mem_fs: dict[str, bytes] = {}
-    modem_img = backup_dir / "modem_a.bin"
-    bt_img = backup_dir / "bluetooth_a.bin"
-    qup_img = backup_dir / "qupfw_a.bin"
+    modem_img = backup_dir / "modem_a.bin" if (backup_dir / "modem_a.bin").is_file() else (backup_dir / "NON-HLOS.bin")
+    bt_img = backup_dir / "bluetooth_a.bin" if (backup_dir / "bluetooth_a.bin").is_file() else (backup_dir / "BTFM.bin")
+    qup_img = backup_dir / "qupfw_a.bin" if (backup_dir / "qupfw_a.bin").is_file() else (backup_dir / "qupv3fw.elf")
     if not modem_img.is_file() or not bt_img.is_file():
-        raise FileNotFoundError(f"FV04 backup images (modem_a.bin / bluetooth_a.bin) missing in {backup_dir}")
+        raise FileNotFoundError(
+            f"FV04 backup images (modem_a.bin/NON-HLOS.bin and bluetooth_a.bin/BTFM.bin) missing in {backup_dir}"
+        )
 
     for rel, data in read_fat16_image(modem_img).items():
         mem_fs[f"/firmware/{rel}"] = data
@@ -709,14 +717,15 @@ def stage_fv01(
 
     # Inject OEM-calibrated board-id=255 ELF BDFs for both GF (chip-id=18, bdwlang.elf)
     # and non-GF (chip-id=2, bdwlan.elf) WCN6855 hw2.1 silicon, matching DT variant
-    # `FAIOT_FV01` as well as non-variant board-specific fallback.
+    # `FAIOT_FV01` as well as non-variant PCI and bus-only fallbacks.
     for bdf_path, chip_id in (("/firmware/image/bdwlang.elf", 18), ("/firmware/image/bdwlan.elf", 2)):
         if bdf_path in mem_fs:
             bdf_blob = mem_fs[bdf_path]
             verify_single_file_elf(bdf_blob)
             b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255,variant=FAIOT_FV01"] = bdf_blob
             b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255"] = bdf_blob
-            added_wcn6855 += 2
+            b2_entries_11k[f"bus=pci,qmi-chip-id={chip_id},qmi-board-id=255"] = bdf_blob
+            added_wcn6855 += 3
 
     for k, v in sorted(mem_fs.items()):
         if k.startswith("/firmware/image/bdwlang.e") and not k.endswith(".elf"):
@@ -732,17 +741,20 @@ def stage_fv01(
         except ValueError:
             continue
         b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id={bid},variant=FAIOT_FV01"] = v
+        b2_entries_11k[f"{fv01_pci_prefix},qmi-chip-id={chip_id},qmi-board-id={bid}"] = v
         b2_entries_11k[f"bus=pci,qmi-chip-id={chip_id},qmi-board-id={bid}"] = v
-        added_wcn6855 += 2
+        added_wcn6855 += 3
 
     if "/firmware/image/bdwlang.elf" not in mem_fs:
         raise RuntimeError("Missing OEM GF WCN6855 BDF /firmware/image/bdwlang.elf in FV01 firmware source")
 
     wcn6855_b2 = build_ath_board2(b2_entries_11k, b2_other_11k, ATH_BOARD_MAGIC_11K)
     wcn6855_b2_src = (
-        f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + {added_wcn6855} FV01 bdwlang/bdwlan OEM entries"
+        f"{LINUX_FIRMWARE_PLAIN}/ath11k/WCN6855/hw2.0/board-2.bin + {added_wcn6855} FV01 bdwlang/bdwlan multi-SKU entries"
     )
     put("ath11k/WCN6855/hw2.1/board-2.bin", wcn6855_b2, wcn6855_b2_src)
+    # Wildcard bd_api=1 fallback for WCN6855 batches with unknown PCI subsystem or OTP board-id
+    put("ath11k/WCN6855/hw2.1/board.bin", mem_fs["/firmware/image/bdwlang.elf"], "/firmware/image/bdwlang.elf (wildcard fallback)")
 
     sorted_list = [records[k] for k in sorted(records)]
     meta = {
@@ -753,7 +765,13 @@ def stage_fv01(
     return sorted_list, meta
 
 
-def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def stage_fv04(
+    mem_fs: dict[str, bytes],
+    stage_root: Path,
+    *,
+    prev_stage: Path | None = None,
+    proxy: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from build_audioreach_tplg import UPSTREAM_HDK_TPLG_SHA256, build_audioreach_secondary_mi2s_tplg
 
     records: dict[str, dict[str, Any]] = {}
@@ -814,11 +832,21 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
         qup_elf = trim_partition_elf(mem_fs["/tmp/qupfw_a.bin"])
         put("qcom/qcs8550/qupv3fw.elf", qup_elf, "qupfw_a[:elf_end]")
 
-    base_tplg, _ = fetch_upstream_or_cached("qcom/sm8550/SM8550-HDK-tplg.bin", [], proxy=proxy)
-    if sha256_bytes(base_tplg) != UPSTREAM_HDK_TPLG_SHA256:
-        raise RuntimeError("Upstream SM8550-HDK-tplg.bin SHA-256 mismatch")
-    tplg_bytes = build_audioreach_secondary_mi2s_tplg(base_tplg)
     tplg_src = f"{LINUX_FIRMWARE_PLAIN}/qcom/sm8550/SM8550-HDK-tplg.bin + tools/firmware/build_audioreach_tplg.py (+SECONDARY_MI2S_RX DAI 18)"
+    cached_tplg = (
+        prev_stage / "qcom/sm8550/QCS8550-FV04-tplg.bin"
+        if prev_stage is not None and (prev_stage / "qcom/sm8550/QCS8550-FV04-tplg.bin").is_file()
+        else None
+    )
+    try:
+        base_tplg, _ = fetch_upstream_or_cached("qcom/sm8550/SM8550-HDK-tplg.bin", [], proxy=proxy)
+        if sha256_bytes(base_tplg) != UPSTREAM_HDK_TPLG_SHA256:
+            raise RuntimeError("Upstream SM8550-HDK-tplg.bin SHA-256 mismatch")
+        tplg_bytes = build_audioreach_secondary_mi2s_tplg(base_tplg)
+    except Exception:
+        if cached_tplg is None:
+            raise
+        tplg_bytes = cached_tplg.read_bytes()
     put("qcom/sm8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_src)
     put("qcom/qcs8550/QCS8550-FV04-tplg.bin", tplg_bytes, tplg_src)
 
@@ -828,15 +856,19 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
             fn = k.rsplit("/", 1)[1]
             put(f"qca/{fn}", v, k)
 
+    amss_cands = [prev_stage / "ath12k/WCN7850/hw2.0/amss.bin"] if prev_stage is not None else []
+    m3_cands = [prev_stage / "ath12k/WCN7850/hw2.0/m3.bin"] if prev_stage is not None else []
+    b2_cands = [prev_stage / "ath12k/WCN7850/hw2.0/board-2.bin"] if prev_stage is not None else []
+
     if "/cached/wcn7850-amss.bin" in mem_fs:
         amss_bin = mem_fs["/cached/wcn7850-amss.bin"]
     else:
-        amss_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/amss.bin", [], proxy=proxy)
+        amss_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/amss.bin", amss_cands, proxy=proxy)
     if "/cached/wcn7850-m3.bin" in mem_fs:
         m3_bin = mem_fs["/cached/wcn7850-m3.bin"]
     else:
-        m3_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/m3.bin", [], proxy=proxy)
-    up_b2, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/board-2.bin", [], proxy=proxy)
+        m3_bin, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/m3.bin", m3_cands, proxy=proxy)
+    up_b2, _ = fetch_upstream_or_cached("ath12k/WCN7850/hw2.0/board-2.bin", b2_cands, proxy=proxy)
 
     b2_entries, b2_other_ies = parse_ath_board2(up_b2, ATH_BOARD_MAGIC_12K)
     pci_prefix = "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107"
@@ -845,9 +877,29 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
     )
     if fv04_fem_ref_key not in b2_entries:
         raise RuntimeError(f"Missing expected reference entry {fv04_fem_ref_key} in upstream WCN7850 board-2.bin")
-    b2_entries[f"{pci_prefix},qmi-chip-id=2,qmi-board-id=255"] = b2_entries[fv04_fem_ref_key]
-    b2_entries[f"{pci_prefix},qmi-chip-id=2,qmi-board-id=255,variant=FAIOT_FV04"] = b2_entries[fv04_fem_ref_key]
-    added_kiwi = 2
+    default_bdf = b2_entries[fv04_fem_ref_key]
+    upstream_1107_ids = {(2, 44), (2, 82), (2, 513), (2, 514)}
+    added_kiwi = 0
+
+    # Register board-id=255 (unprogrammed OTP) for both chip-id=2 and chip-id=0 across
+    # ATH12K_BDF_SEARCH_BUS_AND_BOARD (with and without DT variant) and bus-only modes.
+    for chip_id in (2, 0):
+        for key in (
+            f"{pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255",
+            f"{pci_prefix},qmi-chip-id={chip_id},qmi-board-id=255,variant=FAIOT_FV04",
+            f"bus=pci,qmi-chip-id={chip_id},qmi-board-id=255",
+        ):
+            b2_entries[key] = default_bdf
+            added_kiwi += 1
+
+    if "/firmware/image/kiwi/bdwlan.elf" in mem_fs:
+        oem_elf_bdf = mem_fs["/firmware/image/kiwi/bdwlan.elf"]
+        verify_single_file_elf(oem_elf_bdf)
+        b2_entries[f"{pci_prefix},qmi-chip-id=2,qmi-board-id=255,variant=RHINOPI_X1"] = oem_elf_bdf
+        added_kiwi += 1
+
+    # Register all 50+ OEM /firmware/image/kiwi/bdwlan.eXX board-ID calibration files
+    # under full PCI 17cb:1107 ATH12K_BDF_SEARCH_BUS_AND_BOARD keys + bus-only keys.
     for k, v in sorted(mem_fs.items()):
         if k.startswith("/firmware/image/kiwi/bdwlan.e") and not k.endswith(".elf"):
             ext = k.rsplit(".e", 1)[1]
@@ -856,10 +908,18 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
             except ValueError:
                 continue
             for chip_id in (2, 0):
-                key = f"bus=pci,qmi-chip-id={chip_id},qmi-board-id={bid}"
-                if key not in b2_entries:
-                    b2_entries[key] = v
+                var_key = f"{pci_prefix},qmi-chip-id={chip_id},qmi-board-id={bid},variant=FAIOT_FV04"
+                b2_entries[var_key] = v
+                added_kiwi += 1
+
+                pci_key = f"{pci_prefix},qmi-chip-id={chip_id},qmi-board-id={bid}"
+                if (chip_id, bid) not in upstream_1107_ids:
+                    b2_entries[pci_key] = v
                     added_kiwi += 1
+
+                bus_key = f"bus=pci,qmi-chip-id={chip_id},qmi-board-id={bid}"
+                b2_entries[bus_key] = v
+                added_kiwi += 1
 
     merged_b2 = build_ath_board2(b2_entries, b2_other_ies, ATH_BOARD_MAGIC_12K)
     put("ath12k/WCN7850/hw2.0/amss.bin", amss_bin, f"{LINUX_FIRMWARE_PLAIN}/ath12k/WCN7850/hw2.0/amss.bin")
@@ -867,7 +927,13 @@ def stage_fv04(mem_fs: dict[str, bytes], stage_root: Path, *, proxy: str = "") -
     put(
         "ath12k/WCN7850/hw2.0/board-2.bin",
         merged_b2,
-        f"{LINUX_FIRMWARE_PLAIN}/ath12k/WCN7850/hw2.0/board-2.bin + {added_kiwi} FV04 kiwi bdwlan/FEM entries",
+        f"{LINUX_FIRMWARE_PLAIN}/ath12k/WCN7850/hw2.0/board-2.bin + {added_kiwi} FV04 kiwi bdwlan multi-SKU entries",
+    )
+    # Wildcard bd_api=1 fallback for WCN7850 batches with unknown PCI subsystem or OTP board-id
+    put(
+        "ath12k/WCN7850/hw2.0/board.bin",
+        default_bdf,
+        f"{fv04_fem_ref_key} (wildcard fallback)",
     )
     put("ath12k/WCN7850/hw2.0/regdb.bin", mem_fs["/firmware/image/kiwi/regdb.bin"], "/firmware/image/kiwi/regdb.bin")
 
@@ -954,7 +1020,7 @@ def main() -> int:
         if args.board == "fv01":
             files_list, extra_meta = stage_fv01(mem_fs, tmp_stage, prev_stage=stage_root, proxy=host_proxy)
         else:
-            files_list, extra_meta = stage_fv04(mem_fs, tmp_stage, proxy=host_proxy)
+            files_list, extra_meta = stage_fv04(mem_fs, tmp_stage, prev_stage=stage_root, proxy=host_proxy)
     except Exception:
         shutil.rmtree(tmp_stage, ignore_errors=True)
         raise
