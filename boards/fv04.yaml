@@ -38,8 +38,8 @@ boot:
   max_uncompressed_image_mib: 0                # 0 = unrestricted within 96 MiB boot_a slot
   max_primary_cmdline_bytes: 1535              # Boot v2 cmdline (512 B) + extra_cmdline (1024 B)
   debug_uart_addr: 0x00A9C000                  # qupv3_1 SE7 (gpio26 TX / gpio27 RX)
-  rootfs_dev: /dev/sda4
-  default_cmdline: 'printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 scsi_mod.scan=sync nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off mem_sleep_default=s2idle net.ifnames=0 zswap.enabled=0 panic=5 root=/dev/sda4 androidboot.bootdevice=1d84000.ufshc androidboot.fstab_suffix=default androidboot.baseband=apq systemd.setenv="SLOT_SUFFIX=_a" skip_initramfs rootwait rw init=/sbin/init'
+  rootfs_dev: PARTLABEL=system
+  default_cmdline: 'printk.devkmsg=on console=tty0 console=ttyMSM0,115200n8 earlycon=qcom_geni,0x00a9c000 scsi_mod.scan=sync nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off mem_sleep_default=s2idle net.ifnames=0 zswap.enabled=0 panic=5 root=PARTLABEL=system androidboot.bootdevice=1d84000.ufshc androidboot.fstab_suffix=default androidboot.baseband=apq skip_initramfs rootwait rw init=/sbin/init'
   canonical_dtb: qcom/qcs8550-fv04.dtb
 kernel:
   repo: https://github.com/zhouzengming/linux

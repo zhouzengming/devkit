@@ -38,8 +38,8 @@ boot:
   max_uncompressed_image_mib: 45.5
   max_primary_cmdline_bytes: 511
   debug_uart_addr: 0x00994000                  # qupv3_1 SE5 (gpio22 TX / gpio23 RX)
-  rootfs_dev: /dev/sda9
-  default_cmdline: "earlycon=qcom_geni,0x00994000 console=ttyMSM0,115200n8 root=/dev/sda9 rootwait rw"
+  rootfs_dev: PARTLABEL=system
+  default_cmdline: "earlycon=qcom_geni,0x00994000 console=ttyMSM0,115200n8 scsi_mod.scan=sync root=PARTLABEL=system skip_initramfs rootwait rw"
   canonical_dtb: qcom/qcs6490-fv01.dtb
 kernel:
   repo: https://github.com/zhouzengming/linux
