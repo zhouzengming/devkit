@@ -15,10 +15,11 @@ PBL (Boot ROM)
  └─► XBL SBL1 (xbl_a) + AOP / SHRM / CPUCP
       └─► QSEE TrustZone (tz_a) + TME-L 硬件信任根验签
            └─► Gunyah EL2 Hypervisor (hyp_a，保持原厂签名镜像不动)
-                └─► LUN4 uefi_a：开源 U-Boot 2026.10 (@ 0xa7000000，EL1 Host)
-                     ├─ 通过 TrustZone PAS_ID = 19 预载 qupfw_a（初始化全片 QUPv3 固件）
-                     ├─ 读取 PMK8550 SDAM2 重启标志，支持单线进入 USB Fastboot / 9008 EDL
-                     └─ 从 UFS /dev/sda4 读取 /boot/extlinux/extlinux.conf
+                └─► LUN4 uefi_a/uefi_b：开源 U-Boot 2026.10 (@ 0xa7000000，EL1 Host)
+                     ├─ 从 SMEM 动态读取可用 RAM 表、8 位十六进制芯片序列号、SMBIOS 属性与芯片体质掩码
+                     ├─ 自动识别 A/B 激活槽位，通过 TrustZone PAS_ID = 19 预载对应槽位 qupfw
+                     ├─ 读取 PMK8550 SDAM2 重启标志，支持单线进入 USB Fastboot（跨 LUN 解析 + 校准分区写保护）/ 9008 EDL
+                     └─ 按 GPT 分区名动态定位根分区（system -> /dev/sda4）读取 /boot/extlinux/extlinux.conf
                           └─► 主线 Linux 7.3.1-kalama + Ubuntu 26.04 LTS 根文件系统
 ```
 
@@ -87,7 +88,7 @@ PBL (Boot ROM)
    ```powershell
    fastboot boot scratch/fv04/images/u-boot-fv04-chainload.img
    ```
-4. 验证无误后，可将 `u-boot-fv04-uefi.mbn`（零填充对齐至 `5 MiB` 分区大小）写入 `LUN 4` `uefi_a`（`/dev/sde1`），并用 `dd iflag=direct` 回读校验 SHA-256（同时保持 `uefi_b` 原厂镜像不动作为双槽备份）。
+4. 验证无误后，可将 `u-boot-fv04-uefi.mbn` 刷入 `LUN 4` `uefi_a`（及备用槽 `uefi_b`）并回读校验 SHA-256。持久化后 U-Boot Fastboot 枚举序列号与 ADB 保持一致（均为芯片 QFPROM 8 位小写十六进制 `serial_num`），支持直接按分区名跨 `scsi 0..5` 查询/刷写常规分区，并默认写保护 `persist`、`cdt`、`ddr`、`modemst*`、`fsg`、`secdata` 等单板校准分区。
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 

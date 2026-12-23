@@ -62,6 +62,31 @@ if [[ ! -L "${UBOOT_SRC}/include/ctype.h" ]]; then
     echo "[prep] Materializing POSIX symlinks in isolated temporary tree..."
     git -c core.symlinks=true clone -q --shared "${UBOOT_SRC}" "${BUILD_TMP}/src"
     git -C "${BUILD_TMP}/src" checkout -q "$(git -C "${UBOOT_SRC}" rev-parse HEAD)"
+    HOST_GIT="git"
+    if [[ "${UBOOT_SRC}" == /mnt/[a-z]/* ]] && command -v git.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+        WIN_UBOOT_SRC="$(wslpath -w "${UBOOT_SRC}")"
+        if git.exe -C "${WIN_UBOOT_SRC}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            HOST_GIT="win_git"
+        fi
+    fi
+    if [[ "${HOST_GIT}" == "win_git" ]]; then
+        git.exe -C "${WIN_UBOOT_SRC}" diff --binary HEAD > "${BUILD_TMP}/worktree.patch"
+        git.exe -C "${WIN_UBOOT_SRC}" ls-files --others --exclude-standard | tr -d '\r' > "${BUILD_TMP}/untracked.list"
+    else
+        git -C "${UBOOT_SRC}" diff --binary HEAD > "${BUILD_TMP}/worktree.patch"
+        git -C "${UBOOT_SRC}" ls-files --others --exclude-standard > "${BUILD_TMP}/untracked.list"
+    fi
+    if [[ -s "${BUILD_TMP}/worktree.patch" ]]; then
+        echo "[prep] Applying uncommitted working-tree changes from ${UBOOT_SRC}..."
+        git -C "${BUILD_TMP}/src" apply "${BUILD_TMP}/worktree.patch"
+    fi
+    if [[ -s "${BUILD_TMP}/untracked.list" ]]; then
+        while IFS= read -r relpath; do
+            [[ -n "${relpath}" && -f "${UBOOT_SRC}/${relpath}" ]] || continue
+            mkdir -p "${BUILD_TMP}/src/$(dirname "${relpath}")"
+            cp -f "${UBOOT_SRC}/${relpath}" "${BUILD_TMP}/src/${relpath}"
+        done < "${BUILD_TMP}/untracked.list"
+    fi
     WORK_SRC="${BUILD_TMP}/src"
 fi
 
@@ -94,7 +119,7 @@ if [[ "${BOARD}" == "fv01" ]]; then
         done
     fi
 
-    if [[ -n "${TFA_SRC:-}" && -n "${OPTEE_SRC:-}" ]]; then
+    if [[ -n "${TFA_SRC:-}" && -d "${TFA_SRC}" && -n "${OPTEE_SRC:-}" && -d "${OPTEE_SRC}" ]]; then
         if [[ -z "${QTISECLIB_PATH:-}" || ! -f "${QTISECLIB_PATH}" ]]; then
             echo "ERROR: QTISECLIB_PATH (sc7280/kodiak libqtisec.a) is required to build bootable FV01 TF-A BL31." >&2
             exit 1

@@ -10,7 +10,7 @@
   - 公共基础配置：`configs/qcom_fv_defconfig`（基于 `qcom_defconfig`，统一开启 `18d1:d00d` USB Fastboot、`sysboot`、PSCI 复位与 Android Boot 镜像支持）；
   - 板级配置片段：`board/qualcomm/fv01.config`、`board/qualcomm/fv04.config`、`board/qualcomm/uefi-mbn.config`；
   - 板级环境与设备树：`board/qualcomm/{fv01,fv04}.env`、`dts/upstream/src/arm64/qcom/{qcs6490-fv01,qcs8550-fv04}.dts`、`arch/arm/dts/qcs6490-fv01-u-boot.dtsi`；
-  - 子系统驱动与修复：EL2 SMMU 旁路（`qcom-hyp-smmu.c`）、64 位保留内存映射保护（`dram.c`/`mem_map.c`/`board.c`）、EL1 TrustZone `PAS_ID = 19` QUPv3 固件预载（`qcom_geni.c`）、PM8550B eUSB2 中继驱动（`phy-qcom-eusb2-repeater.c`）与 SM8550 UFS HS-G4 时钟/复位适配。
+  - 子系统驱动与修复：EL2 SMMU 旁路（`qcom-hyp-smmu.c`）、SMEM `402` 可用 RAM 分区表动态解析与 64 位保留内存映射保护（`dram.c`/`mem_map.c`/`board.c`）、SMEM `137` (`socinfo`) 8 位小写十六进制单板唯一 `serial#` 与动态 SMBIOS 硬件信息（`sysinfo.c`，含确定性 UUIDv5、SoC/底板版本与 SKU）及部分屏蔽核心（Partial Goods）FDT 动态禁用（`of_fixup.c`）、高通 GPT A/B 激活槽位识别与根分区按名自动定位（联动 `qupfw` 与 `dtb` 槽位加载）、跨 UFS 多 LUN（`scsi 0..5`）Fastboot 分区解析与单板校准分区写保护（`fb_block.c`/`fb_getvar.c`）、EL1 TrustZone `PAS_ID = 19` QUPv3 固件预载（`qcom_geni.c`）、PM8550B eUSB2 中继驱动（`phy-qcom-eusb2-repeater.c`）与 SM8550 UFS HS-G4 时钟/复位适配。
 - `uefi/extlinux/{fv01,fv04}.conf`：部署于目标根分区 `/boot/extlinux/extlinux.conf` 的启动菜单模板。
 - `uefi/tfa-optee/`：FV01 原生 EL2（`/dev/kvm`）路线配套的上游 Trusted Firmware-A 与 OP-TEE OS 补丁。
 - `tools/bootimg/build_uboot.sh`：双板统一构建与镜像封装脚本（`--board {fv01,fv04}`）。
