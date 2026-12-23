@@ -13,6 +13,20 @@ esac
 KREL="$(uname -r)"
 MODDIR="/lib/modules/$KREL"
 
+find_tc956x_fn() {
+    want_fn="$1"
+    for d in /sys/bus/pci/devices/*."$want_fn"; do
+        [ -f "$d/vendor" ] && [ -f "$d/device" ] || continue
+        ven=$(cat "$d/vendor" 2>/dev/null || true)
+        dev=$(cat "$d/device" 2>/dev/null || true)
+        if [ "$ven" = "0x1179" ] && [ "$dev" = "0x0220" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Apply mainline DSA conduit/USB Gadget NetworkManager policy transiently in /run
 # so dual-kernel factory 5.15.* (where eth0 is WAN rather than DSA conduit) stays managed.
 if [ ! -f /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf ]; then
@@ -38,6 +52,11 @@ if [ -f "$MODDIR/modules.dep" ]; then
         modprobe "$mod" 2>/dev/null || true
     done
 fi
+if [ -x /usr/local/sbin/qcom-fv-factory-id ]; then
+    for wif in /sys/class/net/wlan*; do
+        [ -d "$wif" ] && /usr/local/sbin/qcom-fv-factory-id apply-net "$(basename "$wif")" || true
+    done
+fi
 # Reload signed regulatory.db after UFS rootfs mount (built-in cfg80211 runs before rootfs mount under skip_initramfs)
 if [ -f /lib/firmware/regulatory.db ] && [ -x /usr/sbin/iw ]; then
     /usr/sbin/iw reg reload 2>/dev/null || true
@@ -50,21 +69,26 @@ if [ -f /bt_firmware/image/hmtbtfw20.tlv ] && [ -e /sys/bus/serial/devices/seria
     fi
 fi
 
-# Wait up to 15s for fv01-m2-pwr / PCIe1 to enumerate TC956x MAC0 (0001:05:00.0)
+# Wait up to 15s for PCIe1 to enumerate Toshiba TC956x MAC0 (0x1179:0x0220 fn 0) on any bus
+TC_PF0=""
 for attempt in $(seq 1 60); do
-    [ -d /sys/bus/pci/devices/0001:05:00.0 ] && break
+    if TC_PF0=$(find_tc956x_fn 0); then
+        break
+    fi
     sleep 0.25
 done
 
-# Unbind unused TC956x MAC1 (0001:05:00.1) so only MAC0 binds as DSA conduit
-if [ -w /sys/bus/pci/devices/0001:05:00.1/driver_override ] && [ ! -L /sys/bus/pci/devices/0001:05:00.1/driver ]; then
-    printf 'fv04-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override || true
+# Unbind unused TC956x MAC1 (fn 1) dynamically so only MAC0 binds as DSA conduit
+if TC_PF1=$(find_tc956x_fn 1); then
+    if [ -w "$TC_PF1/driver_override" ] && [ ! -L "$TC_PF1/driver" ]; then
+        printf 'fv04-unbound\n' > "$TC_PF1/driver_override" || true
+    fi
 fi
 
 if [ -f "$MODDIR/modules.dep" ]; then
     modprobe xhci_pci_renesas 2>/dev/null || true
     modprobe xhci_pci 2>/dev/null || true
-    if [ -d /sys/bus/pci/devices/0001:05:00.0 ]; then
+    if [ -n "$TC_PF0" ] && [ -d "$TC_PF0" ]; then
         modprobe ledtrig_netdev 2>/dev/null || true
         modprobe qca83xx 2>/dev/null || true
         modprobe tag_qca 2>/dev/null || true
@@ -77,6 +101,12 @@ for attempt in $(seq 1 30); do
     [ -d /sys/class/net/swp4 ] && break
     sleep 0.2
 done
+
+if [ -x /usr/local/sbin/qcom-fv-factory-id ]; then
+    for port in eth0 swp1 swp2 swp3 swp4; do
+        [ -d "/sys/class/net/$port" ] && /usr/local/sbin/qcom-fv-factory-id apply-net "$port" || true
+    done
+fi
 
 for port in eth0 swp1 swp2 swp3 swp4; do
     [ ! -d "/sys/class/net/$port" ] || ip link set dev "$port" up || true

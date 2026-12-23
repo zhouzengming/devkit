@@ -1,11 +1,13 @@
 [Unit]
-Description=Ensure WCN6855 Bluetooth hci0 recovery after concurrent MHI init
-After=bluetooth.service
+Description=Ensure WCN6855 Bluetooth hci0 BD_ADDR configured, unblocked, and powered on
+ConditionKernelVersion=!5.4.*
+After=bluetooth.service fv01-network-loader.service
 Wants=bluetooth.service
 
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'rfkill unblock bluetooth >/dev/null 2>&1 || true; for i in 1 2 3 4 5 6 7 8 9 10; do if busctl --system tree org.bluez 2>/dev/null | grep -q "/org/bluez/hci0"; then busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>/dev/null | grep -q "b true" && exit 0; busctl set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b true >/dev/null 2>&1 && exit 0; fi; sleep 2; done; if [ -d /sys/class/bluetooth/hci0 ] && ! busctl --system tree org.bluez 2>/dev/null | grep -q "/org/bluez/hci0"; then DEV=$(basename "$(readlink -f /sys/class/bluetooth/hci0/device)"); DRV=$(readlink -f "/sys/class/bluetooth/hci0/device/driver"); if [ -n "$DEV" ] && [ -d "$DRV" ]; then echo "$DEV" > "$DRV/unbind" 2>/dev/null || true; sleep 1; echo "$DEV" > "$DRV/bind" 2>/dev/null || true; for j in 1 2 3 4 5; do if busctl --system tree org.bluez 2>/dev/null | grep -q "/org/bluez/hci0"; then rfkill unblock bluetooth >/dev/null 2>&1 || true; busctl set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b true >/dev/null 2>&1 && exit 0; fi; sleep 2; done; fi; fi'
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '/usr/local/sbin/qcom-fv-bt-ready.sh; if [ -d /sys/class/bluetooth/hci0 ] && ! busctl --system tree org.bluez 2>/dev/null | grep -q "/org/bluez/hci0"; then DEV=$(basename "$(readlink -f /sys/class/bluetooth/hci0/device)"); DRV=$(readlink -f "/sys/class/bluetooth/hci0/device/driver"); if [ -n "$DEV" ] && [ -d "$DRV" ]; then echo "$DEV" > "$DRV/unbind" 2>/dev/null || true; sleep 1; echo "$DEV" > "$DRV/bind" 2>/dev/null || true; sleep 2; /usr/local/sbin/qcom-fv-bt-ready.sh || true; fi; fi'
 
 [Install]
 WantedBy=multi-user.target

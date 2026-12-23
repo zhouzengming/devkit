@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Dynamically generate read-only /dsp, /firmware, and /bt_firmware systemd mount
+# units matching the active Qualcomm A/B boot slot (_a or _b) reported by the
+# bootloader on /proc/cmdline, unless explicit entries already exist in /etc/fstab.
+set -eu
+
+NORMAL_DIR="${1:-}"
+[ -n "$NORMAL_DIR" ] || exit 0
+
+case "$(uname -r)" in
+    5.15.*|5.4.*)
+        exit 0
+        ;;
+esac
+
+SLOT="_a"
+if [ -r /proc/cmdline ]; then
+    for tok in $(cat /proc/cmdline); do
+        case "$tok" in
+            androidboot.slot_suffix=_a|androidboot.slot_suffix=a)
+                SLOT="_a"
+                ;;
+            androidboot.slot_suffix=_b|androidboot.slot_suffix=b)
+                SLOT="_b"
+                ;;
+            systemd.setenv=SLOT_SUFFIX=_b|systemd.setenv=\"SLOT_SUFFIX=_b\")
+                SLOT="_b"
+                ;;
+            systemd.setenv=SLOT_SUFFIX=_a|systemd.setenv=\"SLOT_SUFFIX=_a\")
+                SLOT="_a"
+                ;;
+        esac
+    done
+fi
+
+fstab_has_mountpoint() {
+    mp="$1"
+    [ -r /etc/fstab ] || return 1
+    awk -v target="$mp" '!/^[[:space:]]*(#|$)/ && $2 == target { found=1 } END { exit(found ? 0 : 1) }' /etc/fstab
+}
+
+emit_slot_mount() {
+    unit_name="$1"
+    part_base="$2"
+    where_dir="$3"
+    fstype="$4"
+    timeout_sec="$5"
+
+    [ -d "$where_dir" ] || return 0
+    if fstab_has_mountpoint "$where_dir"; then
+        return 0
+    fi
+
+    dev_path="/dev/disk/by-partlabel/${part_base}${SLOT}"
+    cat > "$NORMAL_DIR/$unit_name" << EOF
+[Unit]
+Description=Mount active slot (${SLOT}) ${part_base}${SLOT} partition on ${where_dir}
+DefaultDependencies=no
+After=systemd-udevd.service
+Before=local-fs.target cdsprpcd.service adsprpcd.service bluetooth.service fv04-network-loader.service fv01-network-loader.service
+ConditionPathExists=${dev_path}
+
+[Mount]
+What=${dev_path}
+Where=${where_dir}
+Type=${fstype}
+Options=ro,nofail,x-systemd.device-timeout=${timeout_sec}s
+EOF
+    mkdir -p "$NORMAL_DIR/local-fs.target.wants"
+    ln -sf "../$unit_name" "$NORMAL_DIR/local-fs.target.wants/$unit_name"
+}
+
+emit_slot_mount "dsp.mount" "dsp" "/dsp" "ext4" "30"
+emit_slot_mount "firmware.mount" "modem" "/firmware" "vfat" "30"
+emit_slot_mount "bt_firmware.mount" "bluetooth" "/bt_firmware" "vfat" "30"

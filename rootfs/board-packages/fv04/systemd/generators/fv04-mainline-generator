@@ -68,8 +68,8 @@ if [ -x /opt/fv04-mainline/fastrpc/sbin/cdsprpcd ]; then
     cat > "$EARLY_DIR/cdsprpcd.service" << 'EOF'
 [Unit]
 Description=Mainline Qualcomm cDSP FastRPC Daemon (Hexagon HTP v73)
-After=dsp-mount.service dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
-Wants=dsp-mount.service
+After=dsp.mount dsp-mount.service dev-fastrpc\x2dcdsp.device dev-fastrpc\x2dcdsp\x2dsecure.device
+Wants=dsp.mount
 ConditionPathExists=|/dev/fastrpc-cdsp
 ConditionPathExists=|/dev/fastrpc-cdsp-secure
 
@@ -89,8 +89,8 @@ EOF
     cat > "$EARLY_DIR/adsprpcd.service" << 'EOF'
 [Unit]
 Description=Mainline Qualcomm aDSP FastRPC Daemon
-After=dsp-mount.service dev-fastrpc\x2dadsp.device dev-fastrpc\x2dadsp\x2dsecure.device
-Wants=dsp-mount.service
+After=dsp.mount dsp-mount.service dev-fastrpc\x2dadsp.device dev-fastrpc\x2dadsp\x2dsecure.device
+Wants=dsp.mount
 ConditionPathExists=|/dev/fastrpc-adsp
 ConditionPathExists=|/dev/fastrpc-adsp-secure
 

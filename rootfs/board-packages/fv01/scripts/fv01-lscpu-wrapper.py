@@ -31,12 +31,20 @@ lines = out.splitlines()
 cores_matches = [int(m) for m in re.findall(r"^\s*Core\(s\) per socket:\s*(\d+)\s*$", out, re.M)]
 total_cores_per_socket = sum(cores_matches) if len(cores_matches) > 1 else (cores_matches[0] if cores_matches else None)
 
-# Collect unique heterogeneous core model names (Prime/Gold first)
+# Collect unique heterogeneous core model names (Prime/Gold first) and dynamic SoC machine name
+soc_machine = "QCS6490"
+try:
+    mtxt = open("/sys/devices/soc0/machine").read().strip()
+    if mtxt:
+        soc_machine = mtxt
+except OSError:
+    pass
+
 models = []
 for m in re.findall(r"^\s*Model name:\s*(.+?)\s*$", out, re.M):
     if m not in models:
         models.append(m)
-combined_model = "Qualcomm QCS6490 (" + " + ".join(reversed(models)) + ")" if len(models) > 1 else None
+combined_model = f"Qualcomm {soc_machine} (" + " + ".join(reversed(models)) + ")" if len(models) > 1 else None
 
 # Read true peak frequency across all online CPUs from cpufreq sysfs
 max_khz = 0

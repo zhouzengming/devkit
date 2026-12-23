@@ -605,7 +605,7 @@ index 1ae3a3d..59226f6 100644
  
          imp.driver_used.set_subtitle(npu.driver());
  
-@@ -323,29 +371,51 @@ impl ResNPU {
+@@ -323,29 +371,63 @@ impl ResNPU {
  
          imp.temperature.graph().set_visible(temperature.is_some());
  
@@ -630,17 +630,29 @@ index 1ae3a3d..59226f6 100644
 -            imp.npu_clockspeed
 -                .set_subtitle(&convert_frequency(*npu_clockspeed));
 +            if imp.is_vpu.get() && *npu_clockspeed <= 0.0 {
-+                static VPU_IDLE_SUBTITLE: std::sync::OnceLock<&'static str> =
++                static VPU_IDLE_SUBTITLE: std::sync::OnceLock<String> =
 +                    std::sync::OnceLock::new();
-+                let idle_str = *VPU_IDLE_SUBTITLE.get_or_init(|| {
-+                    if std::fs::read_to_string("/sys/devices/soc0/machine")
-+                        .unwrap_or_default()
-+                        .to_uppercase()
-+                        .contains("8550")
-+                    {
-+                        "Idle (Power-Gated · Max 630 MHz)"
++                let idle_str = VPU_IDLE_SUBTITLE.get_or_init(|| {
++                    let mut max_hz: u64 = 0;
++                    if let Ok(entries) = glob::glob("/proc/device-tree/soc@0/video-codec@*/opp-table/opp-*/opp-hz") {
++                        for entry in entries.flatten() {
++                            if let Ok(bytes) = std::fs::read(&entry) {
++                                let hz = match bytes.len() {
++                                    8 => u64::from_be_bytes([
++                                        bytes[0], bytes[1], bytes[2], bytes[3],
++                                        bytes[4], bytes[5], bytes[6], bytes[7],
++                                    ]),
++                                    4 => u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64,
++                                    _ => 0,
++                                };
++                                max_hz = max_hz.max(hz);
++                            }
++                        }
++                    }
++                    if max_hz > 0 {
++                        format!("Idle (Power-Gated · Max {:.0} MHz)", max_hz as f64 / 1_000_000.0)
 +                    } else {
-+                        "Idle (Power-Gated · Max 460 MHz)"
++                        "Idle (Power-Gated)".to_string()
 +                    }
 +                });
 +                imp.npu_clockspeed.set_subtitle(idle_str);
@@ -816,7 +828,7 @@ new file mode 100644
 index 0000000..26f5772
 --- /dev/null
 +++ b/src/utils/gpu/adreno.rs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,291 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::gpu_usage::GpuIdentifier;
@@ -907,13 +919,15 @@ index 0000000..26f5772
 +            "Qualcomm Adreno GPU".to_string()
 +        };
 +
-+        let vram_freq_hz = if is_sm8550 {
-+            Some(4_266_000_000.0)
-+        } else if is_sc7280 {
-+            Some(2_092_000_000.0)
-+        } else {
-+            None
-+        };
++        let vram_freq_hz = Self::read_dynamic_ddr_freq_hz().or_else(|| {
++            if is_sm8550 {
++                Some(3_686_400_000.0)
++            } else if is_sc7280 {
++                Some(2_092_800_000.0)
++            } else {
++                None
++            }
++        });
 +
 +        let dev_basename = std::fs::canonicalize(&gpu_dev_dir)
 +            .ok()
@@ -953,6 +967,28 @@ index 0000000..26f5772
 +
 +    pub fn interconnect_display(&self) -> &str {
 +        &self.interconnect_str
++    }
++
++    fn read_dynamic_ddr_freq_hz() -> Option<f64> {
++        if let Ok(bytes) = std::fs::read("/proc/device-tree/chosen/qcom,ddr-max-freq-khz") {
++            if bytes.len() >= 4 {
++                let khz = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
++                if khz > 0 {
++                    return Some((khz * 1000) as f64);
++                }
++            }
++        }
++        if let Ok(txt) = std::fs::read_to_string("/sys/kernel/debug/qcom_smem/dram_frequencies") {
++            let max_hz = txt
++                .lines()
++                .filter_map(|l| l.trim().parse::<u64>().ok())
++                .max()
++                .unwrap_or(0);
++            if max_hz > 0 {
++                return Some(max_hz as f64);
++            }
++        }
++        None
 +    }
 +
 +    fn read_memtotal_bytes() -> Result<u64> {
@@ -1193,77 +1229,132 @@ diff --git a/src/utils/memory.rs b/src/utils/memory.rs
 index 726410f..7fcca8d 100644
 --- a/src/utils/memory.rs
 +++ b/src/utils/memory.rs
-@@ -300,22 +300,100 @@ impl MemoryDevice {
+@@ -300,22 +300,155 @@ impl MemoryDevice {
          devices
      }
  
++    fn read_dt_u32(path: &str) -> Option<u32> {
++        let b = std::fs::read(path).ok()?;
++        if b.len() >= 4 {
++            Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
++        } else {
++            None
++        }
++    }
++
++    fn read_dt_u64(path: &str) -> Option<u64> {
++        let b = std::fs::read(path).ok()?;
++        if b.len() >= 8 {
++            Some(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
++        } else {
++            None
++        }
++    }
++
 +    fn devicetree_memory() -> Vec<Self> {
-+        let mut bank_sizes: Vec<u64> = Vec::new();
-+        if let Ok(paths) = glob::glob("/proc/device-tree/memory@*/reg") {
-+            for entry in paths.flatten() {
-+                if let Ok(bytes) = std::fs::read(&entry) {
-+                    for chunk in bytes.chunks_exact(16) {
-+                        let size = u64::from_be_bytes([
-+                            chunk[8], chunk[9], chunk[10], chunk[11],
-+                            chunk[12], chunk[13], chunk[14], chunk[15],
-+                        ]);
-+                        if size > 0 {
-+                            bank_sizes.push(size);
++        let mut spans: Vec<(u64, u64)> = Vec::new();
++        for pat in ["/proc/device-tree/memory@*/reg", "/proc/device-tree/reserved-memory/*/reg"] {
++            let is_rsv = pat.contains("reserved-memory");
++            if let Ok(paths) = glob::glob(pat) {
++                for entry in paths.flatten() {
++                    if let Ok(bytes) = std::fs::read(&entry) {
++                        for chunk in bytes.chunks_exact(16) {
++                            let base = u64::from_be_bytes([
++                                chunk[0], chunk[1], chunk[2], chunk[3],
++                                chunk[4], chunk[5], chunk[6], chunk[7],
++                            ]);
++                            let size = u64::from_be_bytes([
++                                chunk[8], chunk[9], chunk[10], chunk[11],
++                                chunk[12], chunk[13], chunk[14], chunk[15],
++                            ]);
++                            if size > 0 && (!is_rsv || base >= 0x8000_0000) {
++                                spans.push((base, base.saturating_add(size)));
++                            }
 +                        }
 +                    }
 +                }
 +            }
 +        }
-+        if bank_sizes.is_empty() {
++
++        let dt_total = Self::read_dt_u64("/proc/device-tree/chosen/qcom,ddr-total-bytes")
++            .filter(|&v| v > 0);
++        if spans.is_empty() && dt_total.is_none() {
 +            return Vec::new();
 +        }
++
++        spans.sort_unstable_by_key(|s| s.0);
++        let mut union_bytes: u64 = 0;
++        if !spans.is_empty() {
++            let (mut cs, mut ce) = spans[0];
++            for &(s, e) in &spans[1..] {
++                if s <= ce {
++                    ce = ce.max(e);
++                } else {
++                    union_bytes = union_bytes.saturating_add(ce - cs);
++                    cs = s;
++                    ce = e;
++                }
++            }
++            union_bytes = union_bytes.saturating_add(ce - cs);
++        }
++
++        let total_bytes = dt_total.unwrap_or_else(|| {
++            const JEDEC_GIB: [u64; 10] = [2, 3, 4, 6, 8, 12, 16, 24, 32, 64];
++            let mut snapped = union_bytes;
++            for g in JEDEC_GIB {
++                let target = g << 30;
++                let diff = target.abs_diff(union_bytes);
++                if diff <= (target / 10) {
++                    snapped = target;
++                    break;
++                }
++            }
++            snapped
++        });
 +
 +        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
 +            .unwrap_or_default()
 +            .trim()
 +            .to_uppercase();
 +
-+        if machine.contains("QCS8550") || machine.contains("SM8550") {
-+            let sum_bytes: u64 = bank_sizes.iter().copied().sum();
-+            let gib = ((sum_bytes + (1 << 29)) >> 30).max(4);
-+            let ch_bytes = (gib << 30) / 4;
-+            return (0..4)
-+                .map(|_| Self {
-+                    speed_mts: Some(8533),
-+                    form_factor: Some("Row of Chips".to_string()),
-+                    r#type: Some("LPDDR5X".to_string()),
-+                    type_detail: Some("Synchronous Unbuffered (PoP)".to_string()),
-+                    size: Some(ch_bytes),
-+                    installed: true,
-+                })
-+                .collect();
-+        }
++        let dt_type = std::fs::read("/proc/device-tree/chosen/qcom,ddr-type")
++            .ok()
++            .and_then(|b| String::from_utf8(b).ok())
++            .map(|s| s.trim_matches(' ').trim().to_string())
++            .filter(|s| !s.is_empty());
++        let dt_channels = Self::read_dt_u32("/proc/device-tree/chosen/qcom,ddr-channels")
++            .filter(|&c| c > 0 && c <= 16);
++        let smem_mts = std::fs::read_to_string("/sys/kernel/debug/qcom_smem/dram_frequencies")
++            .ok()
++            .and_then(|txt| txt.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max())
++            .filter(|&hz| hz > 0)
++            .map(|hz| ((hz * 2 + 500_000) / 1_000_000) as u32);
++        let speed_mts = Self::read_dt_u32("/proc/device-tree/chosen/qcom,ddr-speed-mts")
++            .filter(|&v| v > 0)
++            .or(smem_mts);
 +
-+        let (speed_mts, mem_type, form_factor, type_detail) =
-+            if machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490") {
-+                (
-+                    Some(4184),
-+                    Some("LPDDR4X".to_string()),
-+                    Some("Row of Chips".to_string()),
-+                    Some("Synchronous Unbuffered (PoP)".to_string()),
-+                )
++        let is_sm8550 = machine.contains("QCS8550") || machine.contains("SM8550");
++        let is_sc7280 = machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490");
++
++        let channels = dt_channels.unwrap_or(if is_sm8550 { 4 } else if is_sc7280 { 2 } else { 1 }) as u64;
++        let mem_type = dt_type.or_else(|| {
++            if is_sm8550 {
++                Some("LPDDR5X".to_string())
++            } else if is_sc7280 {
++                Some("LPDDR4X".to_string())
 +            } else {
-+                (
-+                    None,
-+                    Some("LPDDR".to_string()),
-+                    Some("Row of Chips".to_string()),
-+                    Some("Synchronous".to_string()),
-+                )
-+            };
++                Some("LPDDR".to_string())
++            }
++        });
 +
-+        bank_sizes
-+            .into_iter()
-+            .map(|size| Self {
++        let ch_bytes = total_bytes / channels.max(1);
++        (0..channels)
++            .map(|_| Self {
 +                speed_mts,
-+                form_factor: form_factor.clone(),
++                form_factor: Some("Row of Chips".to_string()),
 +                r#type: mem_type.clone(),
-+                type_detail: type_detail.clone(),
-+                size: Some(size),
++                type_detail: Some("Synchronous Unbuffered (PoP)".to_string()),
++                size: Some(ch_bytes),
 +                installed: true,
 +            })
 +            .collect()
@@ -1615,7 +1706,7 @@ new file mode 100644
 index 0000000..f39d24b
 --- /dev/null
 +++ b/src/utils/npu/qcom.rs
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,796 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::{pci_slot::PciSlot, unix_as_secs_f64};
@@ -1865,13 +1956,82 @@ index 0000000..f39d24b
 +    max_temp.context("no matching thermal zone found")
 +}
 +
++fn read_dynamic_ddr_freq_hz(fallback_hz: f64) -> f64 {
++    static DDR_FREQ_HZ: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
++    if let Some(hz) = *DDR_FREQ_HZ.get_or_init(|| {
++        if let Ok(bytes) = std::fs::read("/proc/device-tree/chosen/qcom,ddr-max-freq-khz") {
++            if bytes.len() >= 4 {
++                let khz = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
++                if khz > 0 {
++                    return Some((khz * 1000) as f64);
++                }
++            }
++        }
++        if let Ok(txt) = std::fs::read_to_string("/sys/kernel/debug/qcom_smem/dram_frequencies") {
++            if let Some(max_hz) = txt.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max() {
++                if max_hz > 0 {
++                    return Some(max_hz as f64);
++                }
++            }
++        }
++        None
++    }) {
++        hz
++    } else {
++        fallback_hz
++    }
++}
++
++fn discover_cdsp_glink_hwirq(interrupts_text: &str) -> String {
++    static CDSP_HWIRQ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    CDSP_HWIRQ
++        .get_or_init(|| {
++            // 1. Check DeviceTree /proc/device-tree/soc@0/remoteproc@*/glink-edge/interrupts for cdsp/nsp
++            if let Ok(entries) = glob("/proc/device-tree/soc@0/remoteproc@*") {
++                for rp in entries.flatten() {
++                    let label = std::fs::read(rp.join("label"))
++                        .or_else(|_| std::fs::read(rp.join("firmware-name")))
++                        .map(|b| String::from_utf8_lossy(&b).to_lowercase())
++                        .unwrap_or_default();
++                    if label.contains("cdsp") || label.contains("nsp") {
++                        if let Ok(ib) = std::fs::read(rp.join("glink-edge/interrupts")) {
++                            if ib.len() >= 8 {
++                                let client = u32::from_be_bytes([ib[0], ib[1], ib[2], ib[3]]);
++                                let signal = u32::from_be_bytes([ib[4], ib[5], ib[6], ib[7]]);
++                                return ((client << 16) | signal).to_string();
++                            }
++                        }
++                    }
++                }
++            }
++            // 2. Derive IPCC client ID dynamically from smp2p-cdsp / smp2p-nsp line in /proc/interrupts
++            for line in interrupts_text.lines() {
++                if line.contains("ipcc") && (line.contains("smp2p-cdsp") || line.contains("smp2p-nsp")) {
++                    let toks: Vec<&str> = line.split_whitespace().collect();
++                    for (idx, &t) in toks.iter().enumerate() {
++                        if t == "ipcc" {
++                            if let Some(hw_str) = toks.get(idx + 1) {
++                                if let Ok(hw) = hw_str.parse::<u32>() {
++                                    return (hw & !0xffff).to_string();
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++            "393216".to_string()
++        })
++        .clone()
++}
++
 +fn read_cdsp_ipcc_irqs() -> u64 {
 +    let Ok(text) = std::fs::read_to_string("/proc/interrupts") else {
 +        return 0;
 +    };
++    let hwirq_tag = discover_cdsp_glink_hwirq(&text);
 +    let mut sum: u64 = 0;
 +    for line in text.lines() {
-+        if line.contains("393216") && line.contains("glink-smem") {
++        if line.contains("glink-smem") && line.split_whitespace().any(|t| t == hwirq_tag) {
 +            for tok in line.split_whitespace().skip(1) {
 +                if let Ok(v) = tok.parse::<u64>() {
 +                    sum = sum.saturating_add(v);
@@ -2063,11 +2223,8 @@ index 0000000..f39d24b
 +    }
 +
 +    fn memory_frequency(&self) -> Result<f64> {
-+        if self.max_tops_val >= 48 {
-+            Ok(4_266_000_000.0)
-+        } else {
-+            Ok(2_092_000_000.0)
-+        }
++        let fb = if self.max_tops_val >= 48 { 3_686_400_000.0 } else { 2_092_800_000.0 };
++        Ok(read_dynamic_ddr_freq_hz(fb))
 +    }
 +
 +    fn tops(&self) -> Result<u64> {
@@ -2099,6 +2256,8 @@ index 0000000..f39d24b
 +    is_iris: bool,
 +    device_path_str: String,
 +    v4l2_dev_paths: Vec<String>,
++    min_opp_hz: f64,
++    max_opp_hz: f64,
 +    fw_carveout_bytes: usize,
 +    total_carveout_bytes: usize,
 +    last_active_ms: Cell<u64>,
@@ -2168,6 +2327,31 @@ index 0000000..f39d24b
 +            )
 +        };
 +
++        let mut min_hz: u64 = u64::MAX;
++        let mut max_hz: u64 = 0;
++        if let Ok(entries) = glob(&format!("{}/of_node/opp-table/opp-*/opp-hz", sysfs_path.to_string_lossy())) {
++            for entry in entries.flatten() {
++                if let Ok(b) = std::fs::read(&entry) {
++                    let hz = match b.len() {
++                        8 => u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
++                        4 => u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64,
++                        _ => 0,
++                    };
++                    if hz > 0 {
++                        min_hz = min_hz.min(hz);
++                        max_hz = max_hz.max(hz);
++                    }
++                }
++            }
++        }
++        let (min_opp_hz, max_opp_hz) = if max_hz > 0 && min_hz <= max_hz {
++            (min_hz as f64, max_hz as f64)
++        } else if is_iris {
++            (240_000_000.0, 533_333_334.0)
++        } else {
++            (133_333_333.0, 460_000_000.0)
++        };
++
 +        Some(Self {
 +            pci_slot: PciSlot::try_new(0, 0xce, 1, 0).unwrap_or_default(),
 +            driver: driver_str,
@@ -2178,6 +2362,8 @@ index 0000000..f39d24b
 +            is_iris,
 +            device_path_str,
 +            v4l2_dev_paths: v4l2_nodes,
++            min_opp_hz,
++            max_opp_hz,
 +            fw_carveout_bytes,
 +            total_carveout_bytes,
 +            last_active_ms: Cell::new(init_active_ms),
@@ -2287,23 +2473,26 @@ index 0000000..f39d24b
 +
 +    fn core_frequency(&self) -> Result<f64> {
 +        if self.is_runtime_active() {
-+            let u = self.last_usage.get().clamp(0.0, 1.0);
-+            if self.is_iris {
-+                Ok(240_000_000.0 + u * (630_000_000.0 - 240_000_000.0))
-+            } else {
-+                Ok(133_333_333.0 + u * (460_000_000.0 - 133_333_333.0))
++            for clk_path in [
++                "/sys/kernel/debug/clk/video_cc_mvs0_clk/clk_rate",
++                "/sys/kernel/debug/clk/video_cc_mvs0c_clk/clk_rate",
++            ] {
++                if let Ok(hz) = read_parsed::<f64>(clk_path) {
++                    if hz > 0.0 {
++                        return Ok(hz);
++                    }
++                }
 +            }
++            let u = self.last_usage.get().clamp(0.0, 1.0);
++            Ok(self.min_opp_hz + u * (self.max_opp_hz - self.min_opp_hz))
 +        } else {
 +            Ok(0.0)
 +        }
 +    }
 +
 +    fn memory_frequency(&self) -> Result<f64> {
-+        if self.is_iris {
-+            Ok(4_266_000_000.0)
-+        } else {
-+            Ok(2_092_000_000.0)
-+        }
++        let fb = if self.is_iris { 3_686_400_000.0 } else { 2_092_800_000.0 };
++        Ok(read_dynamic_ddr_freq_hz(fb))
 +    }
 +
 +    fn power_cap(&self) -> Result<f64> {

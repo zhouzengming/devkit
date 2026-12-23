@@ -147,12 +147,14 @@ case "$MODE" in
         install -m 0644 "$OVERLAY/chrome/extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css" \
             /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css
         mkdir -p /usr/local/bin /etc/xdg/autostart
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-factory-id.py" /usr/local/bin/qcom-fv-factory-id
         install -m 0755 "$OVERLAY/scripts/qcom-fv-colord-srgb-sync" /usr/local/bin/qcom-fv-colord-srgb-sync
         install -m 0644 "$OVERLAY/autostart/qcom-fv-colord-srgb.desktop" /etc/xdg/autostart/qcom-fv-colord-srgb.desktop
         install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
         install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/qcom-fv-usb-gadget-setup.sh
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/qcom-fv-usb-gadget-watch.sh
         install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
+        ln -snf fv04-bt-ready.sh /usr/local/sbin/qcom-fv-bt-ready.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "$OVERLAY/src/fan-control.c"
@@ -177,6 +179,7 @@ case "$MODE" in
         install -m 0644 "$BP/udev/60-fastrpc.rules" /etc/udev/rules.d/60-fastrpc.rules
         install -m 0644 "$OVERLAY/udev/61-qcom-vpu-dec.rules" /etc/udev/rules.d/61-qcom-vpu-dec.rules
         install -m 0644 "$OVERLAY/udev/62-qcom-fv-rfkill.rules" /etc/udev/rules.d/62-qcom-fv-rfkill.rules
+        install -m 0644 "$OVERLAY/udev/70-qcom-fv-factory-mac.rules" /etc/udev/rules.d/70-qcom-fv-factory-mac.rules
         install -m 0644 "$BP/udev/71-fv04-wlan-powersave.rules" /etc/udev/rules.d/71-fv04-wlan-powersave.rules
         install -m 0644 "$OVERLAY/udev/90-qcom-fv-display-ondemand.rules" /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules
         install -m 0644 "$BP/udev/90-fv04-ufs-boot-luns.rules" /etc/udev/rules.d/90-fv04-ufs-boot-luns.rules
@@ -239,6 +242,7 @@ case "$MODE" in
             install -m 0644 "$BP/systemd/$unit" "/etc/systemd/system/$unit"
         done
         mkdir -p /etc/systemd/system-generators
+        install -m 0755 "$OVERLAY/systemd/generators/qcom-fv-slot-mounts-generator" /etc/systemd/system-generators/qcom-fv-slot-mounts-generator
         install -m 0755 "$BP/systemd/generators/fv04-mainline-generator" /etc/systemd/system-generators/fv04-mainline-generator
 
         # Guard factory 5.15-only services so they do not conflict with mainline USB/DSA/QRTR/PD-mapper
@@ -445,11 +449,13 @@ case "$MODE" in
               /etc/systemd/system/qcom-fv-*.service \
               /etc/systemd/system/qcom-fv-*.socket \
               /etc/systemd/system/fan-control.service \
+              /etc/systemd/system-generators/qcom-fv-slot-mounts-generator \
               /etc/systemd/system-generators/fv04-mainline-generator \
               /usr/local/sbin/fv04-*.sh \
               /usr/local/sbin/qcom-fv-*.sh \
               /usr/local/sbin/qcom-fv-chrome-flags-sync \
               /usr/local/sbin/qcom-fv-osk-ext-sync \
+              /usr/local/bin/qcom-fv-factory-id \
               /usr/local/bin/qcom-fv-colord-srgb-sync \
               /etc/xdg/autostart/qcom-fv-colord-srgb.desktop \
               /usr/local/sbin/qcom-fv-hdmi-in-bridge \
@@ -468,6 +474,7 @@ case "$MODE" in
               /etc/modprobe.d/fv04-msm.conf \
               /etc/udev/rules.d/61-qcom-vpu-dec.rules \
               /etc/udev/rules.d/62-qcom-fv-rfkill.rules \
+              /etc/udev/rules.d/70-qcom-fv-factory-mac.rules \
               /etc/udev/rules.d/71-fv04-wlan-powersave.rules \
               /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules \
               /etc/udev/rules.d/90-fv04-display-ondemand.rules \

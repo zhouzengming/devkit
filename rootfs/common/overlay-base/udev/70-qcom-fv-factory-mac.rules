@@ -1,0 +1,3 @@
+# Apply per-board factory / SoC-derived Wi-Fi and Ethernet MACs on mainline kernels
+# before NetworkManager claims the interface, preventing multi-board BDF placeholder collisions.
+SUBSYSTEM=="net", ACTION=="add", KERNEL=="wlan*|wl*|eth0", TEST=="/usr/local/sbin/qcom-fv-factory-id", RUN+="/usr/local/sbin/qcom-fv-factory-id apply-net %k"

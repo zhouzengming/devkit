@@ -1,7 +1,8 @@
-# Hide Qualcomm UFS hardware boot/calibration/firmware LUNs (LUN1..LUN5: sdb..sdf)
-# and internal non-rootfs calibration/system partitions on LUN0 (sda) from desktop udisks2.
-SUBSYSTEM=="block", KERNEL=="sd[b-f]|sd[b-f][0-9]*", ENV{UDISKS_IGNORE}="1"
-SUBSYSTEM=="block", KERNEL=="sda[0-9]*", ENV{ID_PART_ENTRY_NAME}=="ssd|persist|factory|misc|keystore|frp|rawdump|vm-keystore|catefv|secdata|recovery|cache|metadata", ENV{UDISKS_IGNORE}="1"
+# Hide Qualcomm on-SoC UFS hardware boot/calibration/firmware/unused LUNs (LUN1+)
+# and internal non-rootfs calibration/system partitions on UFS LUN0 from desktop udisks2,
+# matched via UFS controller DEVPATH (*.ufshc) so external USB drives (sdX) are never hidden.
+SUBSYSTEM=="block", DEVPATH=="*/*.ufshc/host*/target*/*:*:*:[1-9]*/block/*", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", DEVPATH=="*/*.ufshc/host*/target*/*:*:*:0/block/*/*", ENV{ID_PART_ENTRY_NAME}=="ssd|persist|factory|misc|keystore|frp|rawdump|vm-keystore|catefv|secdata|recovery|cache|metadata", ENV{UDISKS_IGNORE}="1"
 
 # Enable USB remote-wakeup on root/external hubs and USB HID keyboards/mice/dongles
 # so mouse/keyboard activity reliably wakes blanked displays without autosuspend drops.

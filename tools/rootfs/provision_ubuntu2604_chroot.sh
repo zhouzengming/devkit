@@ -266,28 +266,20 @@ echo "Asia/Shanghai" > "${TARGET_ROOT}/etc/timezone"
 if [[ "${BOARD}" == "fv01" ]]; then
     mkdir -p "${TARGET_ROOT}/dsp"
     cat > "${TARGET_ROOT}/etc/fstab" << 'EOF'
-# FV01 Ubuntu 26.04 LTS
+# FV01 Ubuntu 26.04 LTS (A/B slot firmware /dsp mounted dynamically by qcom-fv-slot-mounts-generator)
 EOF
     if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
         printf 'UUID=%s  /     ext4  defaults,noatime,errors=remount-ro,x-systemd.growfs  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
     fi
-    cat >> "${TARGET_ROOT}/etc/fstab" << 'EOF'
-/dev/disk/by-partlabel/dsp_a  /dsp  ext4  ro,nofail,x-systemd.device-timeout=5s  0  2
-EOF
 else
     mkdir -p "${TARGET_ROOT}/dsp" "${TARGET_ROOT}/firmware" "${TARGET_ROOT}/bt_firmware" "${TARGET_ROOT}/vendor"
     ln -snf /dsp "${TARGET_ROOT}/vendor/dsp"
     cat > "${TARGET_ROOT}/etc/fstab" << 'EOF'
-# FV04 Ubuntu 26.04 LTS (Optane NVMe swap disabled by default)
+# FV04 Ubuntu 26.04 LTS (A/B slot firmware /dsp, /firmware, /bt_firmware mounted dynamically by qcom-fv-slot-mounts-generator)
 EOF
     if [[ -n "${ROOT_UUID}" && "${ROOT_UUID}" != "loop" ]]; then
         printf 'UUID=%s  /  ext4  defaults,noatime,errors=remount-ro,x-systemd.growfs  0  1\n' "${ROOT_UUID}" >> "${TARGET_ROOT}/etc/fstab"
     fi
-    cat >> "${TARGET_ROOT}/etc/fstab" << 'EOF'
-/dev/disk/by-partlabel/dsp_a        /dsp          ext4  ro,nofail,x-systemd.device-timeout=30s  0  2
-/dev/disk/by-partlabel/modem_a      /firmware     vfat  ro,nofail,x-systemd.device-timeout=30s  0  2
-/dev/disk/by-partlabel/bluetooth_a  /bt_firmware  vfat  ro,nofail,x-systemd.device-timeout=30s  0  2
-EOF
 fi
 if [[ -n "${SWAP_SPEC}" && "${SWAP_SPEC}" != "none" ]]; then
     printf '%s  none  swap  sw,pri=100,discard=once,nofail,x-systemd.device-timeout=5s  0  0\n' "${SWAP_SPEC}" >> "${TARGET_ROOT}/etc/fstab"
@@ -377,12 +369,12 @@ if [[ -f "${STAGE_DIR}/extlinux/extlinux.conf" ]]; then
 elif [[ -f "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" ]]; then
     install -d "${TARGET_ROOT}/boot/extlinux"
     install -m 0644 "${REPO_ROOT}/uefi/extlinux/${BOARD}.conf" "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
-    # Note: without an initramfs, the Linux kernel mounts root= via /dev/sdX or PARTUUID= (never filesystem UUID=).
+    # Note: without an initramfs, the Linux kernel mounts root= via PARTLABEL=, PARTUUID=, or /dev/sdX (never filesystem UUID=).
     if [[ -n "${ROOT_PARTUUID:-}" ]]; then
-        sed -i -E "s#root=(/dev/[^ ]+|PARTUUID=[^ ]+)#root=PARTUUID=${ROOT_PARTUUID}#g" \
+        sed -i -E "s#root=(PARTLABEL=[^ ]+|/dev/[^ ]+|PARTUUID=[^ ]+)#root=PARTUUID=${ROOT_PARTUUID}#g" \
             "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
     elif [[ -n "${ROOT_DEV:-}" ]]; then
-        sed -i -E "s#root=(/dev/[^ ]+|PARTUUID=[^ ]+)#root=${ROOT_DEV}#g" \
+        sed -i -E "s#root=(PARTLABEL=[^ ]+|/dev/[^ ]+|PARTUUID=[^ ]+)#root=${ROOT_DEV}#g" \
             "${TARGET_ROOT}/boot/extlinux/extlinux.conf"
     fi
 fi
@@ -601,6 +593,16 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-eject-wrapper.sh" \
     "${TARGET_ROOT}/usr/local/bin/eject"
 install -m 0755 "${OVERLAY_DIR}/scripts/reboot_to_bootloader_clean" \
     "${TARGET_ROOT}/usr/local/sbin/reboot_to_bootloader_clean"
+install -d "${TARGET_ROOT}/usr/lib/systemd/system-generators"
+install -m 0755 "${OVERLAY_DIR}/systemd/generators/qcom-fv-slot-mounts-generator" \
+    "${TARGET_ROOT}/usr/lib/systemd/system-generators/qcom-fv-slot-mounts-generator"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-factory-id.py" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-factory-id"
+install -m 0755 "${REPO_ROOT}/rootfs/board-packages/fv04/scripts/fv04-bt-ready.sh" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-bt-ready.sh"
+install -d "${TARGET_ROOT}/etc/udev/rules.d"
+install -m 0644 "${OVERLAY_DIR}/udev/70-qcom-fv-factory-mac.rules" \
+    "${TARGET_ROOT}/etc/udev/rules.d/70-qcom-fv-factory-mac.rules"
 for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
                    qcom-fv-hdmi-in-bridge.service \
                    qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
@@ -683,9 +685,6 @@ install -m 0644 "${OVERLAY_DIR}/profile.d/qcom-fv-gpu-opencl.sh" "${TARGET_ROOT}
 install -m 0644 "${OVERLAY_DIR}/drirc.d/10-qcom-fv-adreno.conf" "${TARGET_ROOT}/usr/share/drirc.d/10-qcom-fv-adreno.conf"
 install -m 0644 "${OVERLAY_DIR}/environment.d/60-qcom-fv-gpu.conf" "${TARGET_ROOT}/etc/environment.d/60-qcom-fv-gpu.conf"
 install -m 0644 "${OVERLAY_DIR}/tmpfiles.d/90-qcom-fv-mm-tune.conf" "${TARGET_ROOT}/etc/tmpfiles.d/90-qcom-fv-mm-tune.conf"
-cat > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf" << 'EOF'
-/opt/qairt/lib/aarch64-oe-linux-gcc11.2
-EOF
 if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
     mkdir -p "${TARGET_ROOT}/opt"
     if [[ -d "${QAIRT_SRC}" ]]; then
@@ -704,6 +703,19 @@ if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
         done
     fi
 fi
+{
+    found_qairt_lib=0
+    for qlib in "${TARGET_ROOT}/opt/qairt/lib"/aarch64-*; do
+        if [[ -d "${qlib}" ]]; then
+            printf '/opt/qairt/lib/%s\n' "$(basename "${qlib}")"
+            found_qairt_lib=1
+        fi
+    done
+    if [[ "${found_qairt_lib}" == "0" ]]; then
+        echo "/opt/qairt/lib/aarch64-oe-linux-gcc11.2"
+        echo "/opt/qairt/lib/aarch64-ubuntu-gcc9.4"
+    fi
+} > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf"
 for qd in "${TARGET_ROOT}/opt"/qairt*; do
     [[ -d "${qd}" ]] || continue
     chmod -R a+rX "${qd}"
@@ -806,7 +818,7 @@ else
         install -m 0644 "${BOARD_DIR}/chrome/chrome-flags.conf" "${TARGET_ROOT}/etc/opt/chrome/chrome-flags.conf"
     fi
 
-    install -m 0755 "${BOARD_DIR}/scripts/fv04-bt-ready.sh" "${TARGET_ROOT}/usr/local/sbin/fv04-bt-ready.sh"
+    ln -snf qcom-fv-bt-ready.sh "${TARGET_ROOT}/usr/local/sbin/fv04-bt-ready.sh"
     install -m 0755 "${BOARD_DIR}/scripts/fv04-wifi-regdom" "${TARGET_ROOT}/usr/local/sbin/fv04-wifi-regdom"
 
     for unit in fv04-network-loader.service fv04-wifi-regdom.service fv04-bt-ready.service \

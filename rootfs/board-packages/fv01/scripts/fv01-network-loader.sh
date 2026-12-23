@@ -1,63 +1,68 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # FV01 PCIe1 TC956x + QCA8337 DSA Network & Renesas USB3 Bring-Up Loader
-# Supports standard in-tree /lib/modules/$(uname -r) modules (7.3.1-kodiak+)
-# while preserving fallback compatibility for legacy 7.3.1-fv01-wip builds.
 set -eu
+
+case "$(uname -r)" in
+    5.4.*)
+        exit 0
+        ;;
+esac
 
 KREL="$(uname -r)"
 MODDIR="/lib/modules/$KREL"
+
+find_tc956x_fn() {
+    want_fn="$1"
+    for d in /sys/bus/pci/devices/*."$want_fn"; do
+        [ -f "$d/vendor" ] && [ -f "$d/device" ] || continue
+        ven=$(cat "$d/vendor" 2>/dev/null || true)
+        dev=$(cat "$d/device" 2>/dev/null || true)
+        if [ "$ven" = "0x1179" ] && [ "$dev" = "0x0220" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
 
 # Ensure M.2 NVMe slot GPIO2 (wwan_disable / PWRDIS) is LOW so NVMe SSDs remain enabled.
 if [ -w /sys/devices/platform/m2-power-ctrl/wwan_disable ]; then
     echo 0 > /sys/devices/platform/m2-power-ctrl/wwan_disable || true
 fi
 
-if [ -f "$MODDIR/modules.dep" ] && grep -q "tc956x_pcie_eth" "$MODDIR/modules.dep"; then
+if [ -f "$MODDIR/modules.dep" ]; then
     if [ ! -d /sys/bus/platform/drivers/fv01-pcie-power ] && [ ! -d /sys/module/fv01_pcie_power ]; then
-        modprobe fv01_pcie_power 2>/dev/null || insmod /data/fv01-build/network-dsa-v23-20261108/fv01_pcie_power.ko
+        modprobe fv01_pcie_power 2>/dev/null || true
     fi
 
+    TC_PF0=""
     for attempt in $(seq 1 60); do
-        [ -d /sys/bus/pci/devices/0001:05:00.0 ] && break
+        if TC_PF0=$(find_tc956x_fn 0); then
+            break
+        fi
         sleep 0.25
     done
-    [ -d /sys/bus/pci/devices/0001:05:00.0 ]
 
-    if [ -w /sys/bus/pci/devices/0001:05:00.1/driver_override ] && [ ! -L /sys/bus/pci/devices/0001:05:00.1/driver ]; then
-        printf 'fv01-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override || true
+    if TC_PF1=$(find_tc956x_fn 1); then
+        if [ -w "$TC_PF1/driver_override" ] && [ ! -L "$TC_PF1/driver" ]; then
+            printf 'fv01-unbound\n' > "$TC_PF1/driver_override" || true
+        fi
     fi
 
-    modprobe ledtrig_netdev 2>/dev/null || true
-    modprobe qca83xx
-    modprobe tag_qca
-    modprobe tc956x_pcie_eth
-    modprobe qca8k
-else
-    ROOT=/data/fv01-build
-    BASE="$ROOT/network-dsa-v23-20261108"
-    RUN="$ROOT/network-dsa-v25-20261108"
-
-    if [ ! -d /sys/module/fv01_pcie_power ]; then
-        insmod "$BASE/fv01_pcie_power.ko"
+    if [ -n "$TC_PF0" ] && [ -d "$TC_PF0" ]; then
+        modprobe ledtrig_netdev 2>/dev/null || true
+        modprobe qca83xx 2>/dev/null || true
+        modprobe tag_qca 2>/dev/null || true
+        modprobe tc956x_pcie_eth 2>/dev/null || true
+        modprobe qca8k 2>/dev/null || true
     fi
-    for attempt in $(seq 1 60); do
-        [ -d /sys/bus/pci/devices/0001:05:00.0 ] && break
-        sleep 0.25
+fi
+
+if [ -x /usr/local/sbin/qcom-fv-factory-id ]; then
+    for wif in /sys/class/net/wlan*; do
+        [ -d "$wif" ] && /usr/local/sbin/qcom-fv-factory-id apply-net "$(basename "$wif")" || true
     done
-    [ -d /sys/bus/pci/devices/0001:05:00.0 ]
-    sleep 0.5
-
-    printf 'fv01-unbound\n' > /sys/bus/pci/devices/0001:05:00.1/driver_override
-    modprobe ledtrig_netdev 2>/dev/null || true
-    modprobe -d "$BASE/modules" qca83xx
-    modprobe -d "$BASE/modules" tag_qca
-    if [ ! -d /sys/module/tc956x_pcie_eth ]; then
-        insmod "$RUN/tc956x_pcie_eth.ko" tc956x_eth_ports_bdf=0x500 \
-            macX_interface=4 portX_c45_state=0 portX_mdc=8 portX_phyaddr=0 \
-            macX_link_down_macrst=0
-    fi
-    modprobe -d "$BASE/modules" qca8k
 fi
 
 # Wait for all qca8k DSA user ports swp1..swp4 to finish registering before configuring LEDs
@@ -66,6 +71,12 @@ for attempt in $(seq 1 30); do
     sleep 0.2
 done
 
+if [ -x /usr/local/sbin/qcom-fv-factory-id ]; then
+    for port in eth0 swp1 swp2 swp3 swp4; do
+        [ -d "/sys/class/net/$port" ] && /usr/local/sbin/qcom-fv-factory-id apply-net "$port" || true
+    done
+fi
+
 for port in eth0 swp1 swp2 swp3 swp4; do
     [ ! -d "/sys/class/net/$port" ] || ip link set dev "$port" up || true
 done
@@ -73,8 +84,6 @@ done
 # Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
 #   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link
 #   - Left amber LED  (led@0): blink on TX/RX activity
-# Cycle none -> netdev after swp1..swp4 are registered so hw_control_get_device()
-# deterministically binds each LED to its registered netdev with offloaded=1.
 modprobe ledtrig_netdev 2>/dev/null || true
 for led in /sys/class/leds/qca8k-*:green:*; do
     [ -d "$led" ] || continue

@@ -98,12 +98,19 @@ echo 500 > "$G/configs/c.1/MaxPower"
 
 mkdir -p "$G/functions/ncm.usb0"
 if [ ! -L "$G/configs/c.1/f1" ]; then
-    HEX4=$(printf '%s' "$SERIAL" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | cut -c1-4)
-    while [ "${#HEX4}" -lt 4 ]; do HEX4="0${HEX4}"; done
-    B3=$(printf '%s' "$HEX4" | cut -c1-2)
-    B4=$(printf '%s' "$HEX4" | cut -c3-4)
-    echo "02:85:50:${B3}:${B4}:01" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
-    echo "02:85:50:${B3}:${B4}:02" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
+    if [ -n "$SOC_SN" ]; then
+        HEX8=$(printf '%08x' "$SOC_SN" 2>/dev/null || true)
+    else
+        HEX8=$(printf '%s' "$SERIAL" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | cut -c1-8)
+    fi
+    while [ "${#HEX8}" -lt 8 ]; do HEX8="0${HEX8}"; done
+    HEX8=$(printf '%s' "$HEX8" | cut -c1-8)
+    B1=$(printf '%s' "$HEX8" | cut -c1-2)
+    B2=$(printf '%s' "$HEX8" | cut -c3-4)
+    B3=$(printf '%s' "$HEX8" | cut -c5-6)
+    B4=$(printf '%s' "$HEX8" | cut -c7-8)
+    echo "02:85:${B1}:${B2}:${B3}:${B4}" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+    echo "06:85:${B1}:${B2}:${B3}:${B4}" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
 fi
 
 mkdir -p "$G/functions/ffs.adb"
