@@ -243,6 +243,20 @@ def read_ext4_root_files_ro(dev_path: pathlib.Path, want: dict[str, str]) -> dic
     return res
 
 
+def sanitize_line(raw: str, min_len: int = 2) -> str:
+    s = ""
+    for line in raw.replace("\r", "\n").split("\n"):
+        cand = " ".join(line.replace("\x00", "").split())
+        if cand:
+            s = cand
+            break
+    if len(s) < min_len or not all(0x20 <= ord(c) <= 0x7E for c in s):
+        return ""
+    if all(c in "0 " for c in s):
+        return ""
+    return s
+
+
 def read_factory_partition_ro() -> tuple[bool, dict[str, str]]:
     part = find_factory_block_dev()
     if part is None:
@@ -251,8 +265,12 @@ def read_factory_partition_ro() -> tuple[bool, dict[str, str]]:
         "board_sn": "sn.txt",
         "phone_sn": "phoneSN.txt",
         "lan_mac": "lanmac.txt",
+        "lan1_mac": "lan1mac.txt",
         "wifi_mac": "wifimac.txt",
         "bt_mac": "btmac.txt",
+        "board_txt": "board.txt",
+        "model_txt": "model.txt",
+        "vendor_txt": "vendor.txt",
     }
     try:
         return True, read_ext4_root_files_ro(part, want)
@@ -260,31 +278,101 @@ def read_factory_partition_ro() -> tuple[bool, dict[str, str]]:
         return False, {}
 
 
+def _dt_node_compat_tokens(node_dir: pathlib.Path) -> list[str]:
+    cp = node_dir / "compatible"
+    if not cp.is_file():
+        return []
+    try:
+        raw = cp.read_bytes()
+    except OSError:
+        return []
+    return [t.decode("ascii", errors="ignore").lower() for t in raw.split(b"\x00") if t]
+
+
 def read_dt_fallbacks() -> dict[str, bytes | str]:
     out: dict[str, bytes | str] = {}
-    chosen = pathlib.Path("/proc/device-tree/chosen")
-    for key, prop in (("board_sn", "qcom,board-serial"), ("phone_sn", "qcom,device-serial")):
+    dt_root = pathlib.Path("/proc/device-tree")
+    chosen = dt_root / "chosen"
+
+    if (dt_root / "model").is_file():
+        try:
+            out["dt_model"] = sanitize_line((dt_root / "model").read_bytes().decode("ascii", errors="ignore"))
+        except OSError:
+            pass
+
+    for key, prop, line_mode in (
+        ("board_sn", "qcom,board-serial", False),
+        ("phone_sn", "qcom,device-serial", False),
+        ("board_variant", "qcom,board-variant", True),
+    ):
         p = chosen / prop
         if p.is_file():
             try:
-                out[key] = sanitize_token(p.read_bytes().decode("ascii", errors="ignore"))
+                txt = p.read_bytes().decode("ascii", errors="ignore")
+                out[key] = sanitize_line(txt) if line_mode else sanitize_token(txt)
             except OSError:
                 pass
-    for pat, key, rev in (
-        ("/proc/device-tree/soc@0/pcie@*/pcie@0/pcie@0,0/pcie@3,0/ethernet@0,0/local-mac-address", "lan_mac", False),
-        ("/proc/device-tree/soc@0/pcie@*/pcie@0/wifi@0/local-mac-address", "wifi_mac", False),
-        ("/proc/device-tree/soc@0/*/*/bluetooth/local-bd-address", "bt_mac", True),
+
+    for key, prop, fmt_hex in (
+        ("soc_id", "qcom,msm-id", False),
+        ("board_id", "qcom,board-id", True),
     ):
-        for hit in glob.glob(pat):
+        p = chosen / prop
+        if p.is_file():
             try:
-                raw = pathlib.Path(hit).read_bytes()
-                if len(raw) == 6:
-                    b = raw[::-1] if rev else raw
-                    if parse_mac_bytes(b):
-                        out[key] = b
-                        break
+                raw = p.read_bytes()
+                if len(raw) >= 4:
+                    val = struct.unpack(">I", raw[:4])[0]
+                    out[key] = f"0x{val:06x}" if fmt_hex else str(val)
             except OSError:
                 pass
+
+    if dt_root.is_dir():
+        for dirpath, _dirnames, filenames in os.walk(dt_root):
+            has_mac = "local-mac-address" in filenames
+            has_bd = "local-bd-address" in filenames
+            if not has_mac and not has_bd:
+                continue
+            nd = pathlib.Path(dirpath)
+            nname = nd.name.lower()
+            compats = _dt_node_compat_tokens(nd)
+
+            if has_mac:
+                try:
+                    raw = (nd / "local-mac-address").read_bytes()
+                except OSError:
+                    raw = b""
+                mb = parse_mac_bytes(raw) if len(raw) == 6 else None
+                if mb:
+                    is_wifi = nname.startswith("wifi") or any(
+                        "17cb,1107" in c or "17cb,1103" in c or "ath11k" in c or "ath12k" in c
+                        for c in compats
+                    )
+                    is_eth = nname.startswith("ethernet") or any(
+                        "1179,0220" in c or "ethernet" in c for c in compats
+                    )
+                    if is_wifi and "wifi_mac" not in out:
+                        out["wifi_mac"] = mb
+                    elif is_eth:
+                        if nname.endswith("@0,1") or nname.endswith(",1"):
+                            out.setdefault("lan1_mac", mb)
+                        else:
+                            out.setdefault("lan_mac", mb)
+
+            if has_bd and "bt_mac" not in out:
+                is_bt = nname.startswith("bluetooth") or any(
+                    "wcn7850-bt" in c or "wcn6855-bt" in c or "-bt" in c for c in compats
+                )
+                if is_bt:
+                    try:
+                        raw = (nd / "local-bd-address").read_bytes()
+                        if len(raw) == 6:
+                            mb = parse_mac_bytes(raw[::-1])
+                            if mb:
+                                out["bt_mac"] = mb
+                    except OSError:
+                        pass
+
     return out
 
 
@@ -313,6 +401,17 @@ def load_identity() -> dict[str, str]:
 
         board_sn = sanitize_token(fraw.get("board_sn", "")) or str(dtfb.get("board_sn", ""))
         phone_sn = sanitize_token(fraw.get("phone_sn", "")) or str(dtfb.get("phone_sn", ""))
+        board_variant = (
+            sanitize_line(fraw.get("board_txt", ""))
+            or sanitize_line(fraw.get("model_txt", ""))
+            or str(dtfb.get("board_variant", ""))
+        )
+        board_model = (
+            sanitize_line(fraw.get("model_txt", ""))
+            or str(dtfb.get("dt_model", ""))
+            or board_variant
+        )
+        board_vendor = sanitize_line(fraw.get("vendor_txt", ""))
 
         lan_b = parse_mac_bytes(fraw.get("lan_mac", ""))
         lan_src = "factory" if lan_b else ""
@@ -323,7 +422,14 @@ def load_identity() -> dict[str, str]:
             lan_b = derive_chip_mac("lan0")
             lan_src = "soc-efuse"
 
-        lan1_b = derive_chip_mac("lan1")
+        lan1_b = parse_mac_bytes(fraw.get("lan1_mac", ""))
+        lan1_src = "factory" if lan1_b else ""
+        if not lan1_b and isinstance(dtfb.get("lan1_mac"), bytes):
+            lan1_b = parse_mac_bytes(dtfb["lan1_mac"])
+            lan1_src = "dt" if lan1_b else ""
+        if not lan1_b:
+            lan1_b = derive_chip_mac("lan1")
+            lan1_src = "soc-efuse"
 
         wifi_b = parse_mac_bytes(fraw.get("wifi_mac", ""))
         wifi_src = "factory" if wifi_b else ""
@@ -347,11 +453,17 @@ def load_identity() -> dict[str, str]:
             "FACTORY_CHECKED": "1" if factory_checked else "0",
             "BOARD_SN": board_sn,
             "PHONE_SN": phone_sn,
+            "BOARD_MODEL": board_model,
+            "BOARD_VENDOR": board_vendor,
+            "BOARD_VARIANT": board_variant,
+            "BOARD_ID": str(dtfb.get("board_id", "")),
+            "SOC_ID": str(dtfb.get("soc_id", "")),
             "LAN_MAC": fmt_mac(lan_b),
             "LAN1_MAC": fmt_mac(lan1_b),
             "WIFI_MAC": fmt_mac(wifi_b),
             "BT_MAC": fmt_mac(bt_b, upper=True),
             "LAN_SOURCE": lan_src,
+            "LAN1_SOURCE": lan1_src,
             "WIFI_SOURCE": wifi_src,
             "BT_SOURCE": bt_src,
         }
@@ -362,20 +474,49 @@ def load_identity() -> dict[str, str]:
         return data
 
 
+def _is_secondary_lan_iface(ifname: str, net_dir: pathlib.Path) -> bool:
+    dev_link = net_dir / "device"
+    if dev_link.exists():
+        try:
+            dev_name = dev_link.resolve().name.lower()
+            if dev_name.endswith(".1"):
+                return True
+            if dev_name.endswith(".0"):
+                return False
+        except OSError:
+            pass
+    return ifname in ("eth1", "eno1", "enp1s0") or ifname.endswith("f1")
+
+
 def apply_net_mac(ifname: str) -> int:
     if is_legacy_vendor_kernel():
+        return 0
+    if ifname.startswith("usb"):
         return 0
     net_dir = pathlib.Path("/sys/class/net") / ifname
     if not net_dir.is_dir():
         return 0
+    try:
+        dev_real = str((net_dir / "device").resolve())
+        if "/usb" in dev_real:
+            return 0
+    except OSError:
+        pass
 
     ident = load_identity()
     if ifname.startswith(("wlan", "wl")):
         target_mac = ident["WIFI_MAC"]
         target_src = ident["WIFI_SOURCE"]
-    elif ifname == "eth0" or ifname.startswith("swp"):
+    elif ifname.startswith("swp"):
         target_mac = ident["LAN_MAC"]
         target_src = ident["LAN_SOURCE"]
+    elif ifname.startswith(("eth", "en")):
+        if _is_secondary_lan_iface(ifname, net_dir):
+            target_mac = ident.get("LAN1_MAC", ident["LAN_MAC"])
+            target_src = ident.get("LAN1_SOURCE", ident["LAN_SOURCE"])
+        else:
+            target_mac = ident["LAN_MAC"]
+            target_src = ident["LAN_SOURCE"]
     else:
         return 0
 
@@ -415,7 +556,19 @@ def main() -> int:
     ident = load_identity()
     if cmd == "json":
         sys.stdout.write(json.dumps(ident, indent=2) + "\n")
-    elif cmd in ("LAN_MAC", "WIFI_MAC", "BT_MAC", "BOARD_SN", "PHONE_SN"):
+    elif cmd in (
+        "LAN_MAC",
+        "LAN1_MAC",
+        "WIFI_MAC",
+        "BT_MAC",
+        "BOARD_SN",
+        "PHONE_SN",
+        "BOARD_MODEL",
+        "BOARD_VENDOR",
+        "BOARD_VARIANT",
+        "BOARD_ID",
+        "SOC_ID",
+    ):
         sys.stdout.write(ident.get(cmd, "") + "\n")
     else:
         for k, v in ident.items():

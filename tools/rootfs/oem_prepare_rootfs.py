@@ -137,7 +137,7 @@ def main() -> int:
             clear_children(ubuntu_home / xdg_sub)
         ubuntu_cfg = ubuntu_home / ".config"
         ubuntu_cfg.mkdir(mode=0o700, exist_ok=True)
-        clear_children(ubuntu_cfg, keep_names={"monitors.xml", "gnome-initial-setup-done", "gnome-initial-setup"})
+        clear_children(ubuntu_cfg, keep_names={"gnome-initial-setup-done", "gnome-initial-setup"})
         os_ver = "26.04"
         for line in (root / "etc" / "os-release").read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.startswith("VERSION_ID="):
@@ -170,6 +170,8 @@ def main() -> int:
 
     clear_children(root / "var" / "lib" / "gdm3" / ".cache")
     clear_children(root / "var" / "lib" / "gdm3" / ".local")
+    (root / "var" / "lib" / "gdm3" / ".config" / "monitors.xml").unlink(missing_ok=True)
+    (root / "var" / "lib" / "gdm3" / "seat0" / "config" / "monitors.xml").unlink(missing_ok=True)
     clear_children(root / "var" / "lib" / "gdm3" / "seat0" / "config" / "dconf")
     clear_children(root / "var" / "lib" / "gdm3" / "seat0" / "state")
 

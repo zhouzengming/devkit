@@ -15,7 +15,8 @@ esac
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 
 # Prevent USB controller runtime autosuspend from dropping ADB/NCM/ACM sessions
-for pwr in /sys/bus/platform/devices/a600000.usb/power/control \
+for pwr in /sys/class/udc/*/device/power/control \
+           /sys/bus/platform/devices/a600000.usb/power/control \
            /sys/bus/platform/devices/a6f8800.usb/power/control; do
     [ -w "$pwr" ] && printf 'on\n' > "$pwr" 2>/dev/null || true
 done
@@ -88,8 +89,21 @@ if [ -r /proc/cmdline ]; then
         esac
     done
 fi
-echo "AidLux / FAIOT" > "$G/strings/0x409/manufacturer"
-echo "FV04 QCS8550 Ubuntu (NCM+ADB+ACM)" > "$G/strings/0x409/product"
+USB_MFG=""
+USB_PROD=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    USB_MFG=$(tr -d '\0\r\n' < /sys/class/dmi/id/sys_vendor 2>/dev/null || true)
+fi
+if [ -r /proc/device-tree/model ]; then
+    USB_PROD=$(tr -d '\0\r\n' < /proc/device-tree/model 2>/dev/null || true)
+fi
+if [ -z "$USB_PROD" ] && [ -r /sys/devices/soc0/machine ]; then
+    USB_PROD="Qualcomm $(tr -d '\0\r\n' < /sys/devices/soc0/machine 2>/dev/null || true)"
+fi
+[ -n "$USB_MFG" ] || USB_MFG="Qualcomm"
+[ -n "$USB_PROD" ] || USB_PROD="QCS8550"
+echo "$USB_MFG" > "$G/strings/0x409/manufacturer"
+echo "${USB_PROD} Ubuntu (NCM+ADB+ACM)" > "$G/strings/0x409/product"
 echo "$SERIAL" > "$G/strings/0x409/serialnumber"
 
 mkdir -p "$G/configs/c.1/strings/0x409"

@@ -209,16 +209,12 @@ case "$MODE" in
         install -m 0644 "$OVERLAY/profile.d/qcom-fv-gpu-opencl.sh" /etc/profile.d/qcom-fv-gpu-opencl.sh
         [ -f "$BP/profile.d/fv04-gpu-flicker.sh" ] && install -m 0644 "$BP/profile.d/fv04-gpu-flicker.sh" /etc/profile.d/fv04-gpu-flicker.sh
         [ -f "$BP/profile.d/fv04-vaapi.sh" ] && install -m 0644 "$BP/profile.d/fv04-vaapi.sh" /etc/profile.d/fv04-vaapi.sh
+        [ -f "$OVERLAY/profile.d/qcom-fv-qairt-dsp.sh" ] && install -m 0644 "$OVERLAY/profile.d/qcom-fv-qairt-dsp.sh" /etc/profile.d/qcom-fv-qairt-dsp.sh
+        rm -f /etc/profile.d/fv04-qairt-dsp.sh
         install -m 0644 "$OVERLAY/sysctl.d/60-qcom-fv-console-loglevel.conf" /etc/sysctl.d/60-qcom-fv-console-loglevel.conf
         install -m 0644 "$OVERLAY/sysctl.d/90-qcom-fv.conf" /etc/sysctl.d/90-qcom-fv.conf
         install -m 0644 "$OVERLAY/tmpfiles.d/90-qcom-fv-mm-tune.conf" /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf
-        if [ -f "$OVERLAY/gnome/monitors.xml" ]; then
-            if id gdm >/dev/null 2>&1 && [ ! -f /var/lib/gdm3/.config/monitors.xml ]; then
-                install -d -m 0755 -o gdm -g gdm /var/lib/gdm3/.config
-                install -m 0644 -o gdm -g gdm "$OVERLAY/gnome/monitors.xml" /var/lib/gdm3/.config/monitors.xml
-            fi
-            [ -f /etc/xdg/monitors.xml ] || install -m 0644 "$OVERLAY/gnome/monitors.xml" /etc/xdg/monitors.xml
-        fi
+        rm -f /etc/xdg/monitors.xml /var/lib/gdm3/.config/monitors.xml
         getent group fastrpc >/dev/null 2>&1 || groupadd -r fastrpc
         if id ubuntu >/dev/null 2>&1; then
             usermod -aG fastrpc,render,video ubuntu 2>/dev/null || usermod -aG fastrpc ubuntu || true
@@ -285,6 +281,8 @@ case "$MODE" in
                 /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf
             ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
                 /usr/share/alsa/ucm2/conf.d/sm8550/QCS8550-FV04.conf
+            ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
+                /usr/share/alsa/ucm2/conf.d/sm8550/sm8550.conf
             ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
                 /usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf
         fi
@@ -398,6 +396,7 @@ case "$MODE" in
               /etc/wireplumber/wireplumber.conf.d/50-qcom-fv-alsa-popfree.conf \
               /usr/share/wireplumber/scripts/qcom-fv-rdp-audio.lua \
               /usr/share/alsa/ucm2/conf.d/sm8550/QCS8550-FV04.conf \
+              /usr/share/alsa/ucm2/conf.d/sm8550/sm8550.conf \
               /usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf \
               /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf \
               /usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf \

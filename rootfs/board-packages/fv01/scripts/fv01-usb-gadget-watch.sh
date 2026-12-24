@@ -20,8 +20,6 @@ import time
 GADGET_DIR = "/sys/kernel/config/usb_gadget/g1"
 GADGET_UDC = f"{GADGET_DIR}/UDC"
 GADGET_MAX_SPEED = f"{GADGET_DIR}/max_speed"
-ROLE_SW = "/sys/class/usb_role/a600000.usb-role-switch/role"
-DWC3_LINK_STATE = "/sys/kernel/debug/usb/a600000.usb/link_state"
 COMPLIANCE_LATCH_FILE = "/var/lib/misc/fv01-usb-compliance-latch"
 USB0_IP = "172.16.42.1"
 USB0_CIDR = f"{USB0_IP}/24"
@@ -99,6 +97,30 @@ def discover_udc():
         if os.path.exists(state_path):
             return os.path.basename(path), state_path
     return "", ""
+
+
+def read_active_usb_role(udc_name: str = "") -> str:
+    if udc_name:
+        cand = f"/sys/class/usb_role/{udc_name}-role-switch/role"
+        if os.path.exists(cand):
+            return read_text(cand)
+    for path in sorted(glob.glob("/sys/class/usb_role/*/role")):
+        role = read_text(path)
+        if role:
+            return role
+    return ""
+
+
+def read_dwc3_link_state(udc_name: str) -> str:
+    if udc_name:
+        cand = f"/sys/kernel/debug/usb/{udc_name}/link_state"
+        if os.path.exists(cand):
+            return read_text(cand)
+    for path in sorted(glob.glob("/sys/kernel/debug/usb/*/link_state")):
+        st = read_text(path)
+        if st:
+            return st
+    return ""
 
 
 def run_quiet(cmd) -> bool:
@@ -208,7 +230,7 @@ class UsbGadgetWatcher:
         now = time.monotonic()
         self.ensure_usb0_ip(force=net_usb0_event)
 
-        cur_role = read_text(ROLE_SW)
+        cur_role = read_active_usb_role(self.udc_name)
         udc = read_text(GADGET_UDC)
 
         if cur_role == "host":
@@ -267,11 +289,11 @@ class UsbGadgetWatcher:
                     and not self.ever_configured_this_boot
                     and not self.saw_host_this_boot
                     and get_uptime_sec() <= COMPLIANCE_BOOT_WINDOW_SEC
-                    and self.udc_name == "a600000.usb"
+                    and self.udc_name
                     and cur_role == "device"
                     and os.path.exists("/sys/class/typec/port0-partner")
                     and os.path.exists("/etc/ssh/ssh_host_ed25519_key")
-                    and read_text(DWC3_LINK_STATE) == "Compliance"
+                    and read_dwc3_link_state(self.udc_name) == "Compliance"
                 ):
                     if self.compliance_since is None:
                         self.compliance_since = now
@@ -395,7 +417,7 @@ def drain_relevant_uevents(sock):
         elif subsys == "net" and kv.get(b"INTERFACE") == b"usb0":
             any_relevant = True
             usb0_net = True
-        elif subsys == "platform" and b"a600000.usb" in raw:
+        elif subsys == "platform" and b".usb" in raw:
             any_relevant = True
     return any_relevant, usb0_net
 

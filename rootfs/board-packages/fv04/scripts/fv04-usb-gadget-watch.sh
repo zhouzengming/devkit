@@ -24,7 +24,6 @@ if os.uname().release.startswith("5.15."):
 GADGET_DIR = "/sys/kernel/config/usb_gadget/g1"
 GADGET_UDC = f"{GADGET_DIR}/UDC"
 GADGET_MAX_SPEED = f"{GADGET_DIR}/max_speed"
-ROLE_SW = "/sys/class/usb_role/a600000.usb-role-switch/role"
 USB0_IP = "172.16.42.1"
 USB0_CIDR = f"{USB0_IP}/24"
 
@@ -89,6 +88,18 @@ def discover_udc():
         if os.path.exists(state_path):
             return os.path.basename(path), state_path
     return "", ""
+
+
+def read_active_usb_role(udc_name: str = "") -> str:
+    if udc_name:
+        cand = f"/sys/class/usb_role/{udc_name}-role-switch/role"
+        if os.path.exists(cand):
+            return read_text(cand)
+    for path in sorted(glob.glob("/sys/class/usb_role/*/role")):
+        role = read_text(path)
+        if role:
+            return role
+    return ""
 
 
 def run_quiet(cmd) -> bool:
@@ -176,7 +187,7 @@ class UsbGadgetWatcher:
         now = time.monotonic()
         self.ensure_usb0_ip(force=net_usb0_event)
 
-        cur_role = read_text(ROLE_SW)
+        cur_role = read_active_usb_role(self.udc_name)
         udc = read_text(GADGET_UDC)
 
         if cur_role == "host":
@@ -229,7 +240,7 @@ class UsbGadgetWatcher:
                 self.recovery_exhausted = False
                 if (
                     not self.boot_phy_reinit_done
-                    and self.udc_name == "a600000.usb"
+                    and self.udc_name
                     and not os.path.isdir("/sys/class/typec/port0")
                 ):
                     if self.not_attached_since is None:
@@ -237,18 +248,19 @@ class UsbGadgetWatcher:
                         return ACTIVE_POLL_SEC
                     if now - self.not_attached_since >= BOOT_PHY_WAIT_SEC:
                         self.boot_phy_reinit_done = True
+                        target_udc = self.udc_name
                         unbind_path = "/sys/bus/platform/drivers/dwc3-qcom/unbind"
                         bind_path = "/sys/bus/platform/drivers/dwc3-qcom/bind"
-                        if os.access(unbind_path, os.W_OK):
-                            log(f"one-shot post-boot dwc3-qcom PHY re-init ({self.udc_name})")
+                        if os.access(unbind_path, os.W_OK) and os.path.exists(f"/sys/bus/platform/drivers/dwc3-qcom/{target_udc}"):
+                            log(f"one-shot post-boot dwc3-qcom PHY re-init ({target_udc})")
                             write_text(GADGET_UDC, "\n")
                             time.sleep(0.4)
-                            write_text(unbind_path, "a600000.usb\n")
+                            write_text(unbind_path, f"{target_udc}\n")
                             time.sleep(0.3)
-                            write_text(bind_path, "a600000.usb\n")
+                            write_text(bind_path, f"{target_udc}\n")
                             deadline = time.monotonic() + 2.5
                             while _running and time.monotonic() < deadline:
-                                if os.path.exists("/sys/class/udc/a600000.usb/state"):
+                                if os.path.exists(f"/sys/class/udc/{target_udc}/state"):
                                     break
                                 time.sleep(0.1)
                             self.udc_name, self.state_path = discover_udc()
@@ -352,7 +364,7 @@ def drain_relevant_uevents(sock):
         elif subsys == "net" and kv.get(b"INTERFACE") == b"usb0":
             any_relevant = True
             usb0_net = True
-        elif subsys == "platform" and b"a600000.usb" in raw:
+        elif subsys == "platform" and b".usb" in raw:
             any_relevant = True
     return any_relevant, usb0_net
 

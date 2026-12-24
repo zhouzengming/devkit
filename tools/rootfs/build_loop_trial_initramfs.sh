@@ -20,9 +20,9 @@ Usage:
   bash tools/rootfs/build_loop_trial_initramfs.sh --board {fv01|fv04} [options]
 
 Options:
-  --board {fv01|fv04}     Target board profile (sets default UFS host partition & output path)
-  --host-part <dev>       Block device, UUID=..., or PARTUUID=... holding the loop image
-                          (defaults: fv01 -> /dev/sda9, fv04 -> /dev/sda4)
+  --board {fv01|fv04}     Target board profile (sets default output path)
+  --host-part <spec>      Block device, PARTLABEL=..., UUID=..., or PARTUUID=... holding the loop image
+                          (default: PARTLABEL=system)
   --loop-img <rel-path>   Path to ext4 .img relative to --host-part mount root
                           (default: var/tmp/devkit-work/<board>-ubuntu2604.img)
   --output <path>         Output cpio.gz path
@@ -62,11 +62,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "${BOARD}" in
-    fv01)
-        : "${HOST_PART:=/dev/sda9}"
-        ;;
-    fv04)
-        : "${HOST_PART:=/dev/sda4}"
+    fv01|fv04)
+        : "${HOST_PART:=PARTLABEL=system}"
         ;;
     *)
         echo "ERROR: --board must be 'fv01' or 'fv04'." >&2
@@ -108,6 +105,16 @@ RESOLVED_DEV=""
 i=0
 while [ "\$i" -lt 150 ]; do
     case "\${TARGET_SPEC}" in
+        PARTLABEL=*)
+            WANT_PL="\${TARGET_SPEC#PARTLABEL=}"
+            for ue in /sys/class/block/*/uevent; do
+                [ -r "\$ue" ] || continue
+                if grep -qx "PARTNAME=\${WANT_PL}" "\$ue" 2>/dev/null; then
+                    BDEV="\$(basename "\$(dirname "\$ue")")"
+                    [ -b "/dev/\${BDEV}" ] && RESOLVED_DEV="/dev/\${BDEV}" && break
+                fi
+            done
+            ;;
         UUID=*|PARTUUID=*|LABEL=*)
             RESOLVED_DEV="\$(findfs "\${TARGET_SPEC}" 2>/dev/null || true)"
             ;;

@@ -724,15 +724,10 @@ for qd in "${TARGET_ROOT}/opt"/qairt*; do
     fi
 done
 
-if [[ -f "${OVERLAY_DIR}/gnome/monitors.xml" ]]; then
-    install -d -m 0700 "${TARGET_ROOT}/home/${DEFAULT_USER}/.config" "${TARGET_ROOT}/var/lib/gdm3/.config"
-    install -d -m 0755 "${TARGET_ROOT}/etc/xdg"
-    install -m 0644 "${OVERLAY_DIR}/gnome/monitors.xml" "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/monitors.xml"
-    install -m 0644 "${OVERLAY_DIR}/gnome/monitors.xml" "${TARGET_ROOT}/var/lib/gdm3/.config/monitors.xml"
-    install -m 0644 "${OVERLAY_DIR}/gnome/monitors.xml" "${TARGET_ROOT}/etc/xdg/monitors.xml"
-    chroot "${TARGET_ROOT}" chown -R "${DEFAULT_USER}:${DEFAULT_USER}" "/home/${DEFAULT_USER}/.config"
-    chroot "${TARGET_ROOT}" chown -R gdm:gdm /var/lib/gdm3/.config 2>/dev/null || true
-fi
+# Do not pre-seed static developer monitors.xml; let Mutter negotiate native EDID preferred modes.
+rm -f "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/monitors.xml" \
+      "${TARGET_ROOT}/var/lib/gdm3/.config/monitors.xml" \
+      "${TARGET_ROOT}/etc/xdg/monitors.xml"
 
 # Board-specific policies & helpers (rootfs/board-packages/<board>)
 install -m 0644 "${BOARD_DIR}/fan/fan-control.conf" "${TARGET_ROOT}/etc/fan-control.conf"
@@ -741,7 +736,8 @@ install -m 0644 "${BOARD_DIR}/udev/60-fastrpc.rules" "${TARGET_ROOT}/etc/udev/ru
 install -m 0644 "${BOARD_DIR}/udev/90-${BOARD}-ufs-boot-luns.rules" "${TARGET_ROOT}/etc/udev/rules.d/90-${BOARD}-ufs-boot-luns.rules"
 install -m 0644 "${BOARD_DIR}/systemd/system.conf.d/10-${BOARD}-watchdog.conf" \
     "${TARGET_ROOT}/etc/systemd/system.conf.d/10-${BOARD}-watchdog.conf"
-install -m 0644 "${BOARD_DIR}/profile.d/${BOARD}-qairt-dsp.sh" "${TARGET_ROOT}/etc/profile.d/${BOARD}-qairt-dsp.sh"
+install -m 0644 "${OVERLAY_DIR}/profile.d/qcom-fv-qairt-dsp.sh" "${TARGET_ROOT}/etc/profile.d/qcom-fv-qairt-dsp.sh"
+rm -f "${TARGET_ROOT}/etc/profile.d/${BOARD}-qairt-dsp.sh"
 
 install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-network-loader.sh" "${TARGET_ROOT}/usr/local/sbin/${BOARD}-network-loader.sh"
 install -m 0755 "${BOARD_DIR}/scripts/${BOARD}-usb-gadget-setup.sh" "${TARGET_ROOT}/usr/local/sbin/qcom-fv-usb-gadget-setup.sh"
@@ -800,6 +796,8 @@ EOF
         "${TARGET_ROOT}/usr/share/alsa/ucm2/Qualcomm/qcs6490/QCS6490-FV01/HiFi.conf"
     ln -snf "../../Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
         "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8250/QCS6490-FV01.conf"
+    ln -snf "../../Qualcomm/qcs6490/QCS6490-FV01/QCS6490-FV01.conf" \
+        "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8250/sm8250.conf"
     ADBD_DESC="FV01 FunctionFS Composite NCM+ADB"
 else
     install -m 0644 "${BOARD_DIR}/udev/71-fv04-wlan-powersave.rules" "${TARGET_ROOT}/etc/udev/rules.d/71-fv04-wlan-powersave.rules"
@@ -838,6 +836,8 @@ else
         "${TARGET_ROOT}/usr/share/alsa/ucm2/Qualcomm/sm8550/QCS8550-FV04/HiFi.conf"
     ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
         "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8550/QCS8550-FV04.conf"
+    ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
+        "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8550/sm8550.conf"
     ln -snf "../../Qualcomm/sm8550/QCS8550-FV04/QCS8550-FV04.conf" \
         "${TARGET_ROOT}/usr/share/alsa/ucm2/conf.d/sm8550/faiot-FAIOTFV04A8550PF1QCS8550.conf"
     ADBD_DESC="FV04 FunctionFS Composite NCM+ADB+ACM"

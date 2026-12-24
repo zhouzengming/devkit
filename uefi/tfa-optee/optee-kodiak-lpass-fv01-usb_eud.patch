@@ -1,17 +1,31 @@
 diff --git a/core/pta/qcom/pas/platform/kodiak/lpass.c b/core/pta/qcom/pas/platform/kodiak/lpass.c
-index d12f436..4e81aab 100644
+index d12f436..357aa9d 100644
 --- a/core/pta/qcom/pas/platform/kodiak/lpass.c
 +++ b/core/pta/qcom/pas/platform/kodiak/lpass.c
-@@ -16,7 +16,7 @@
+@@ -4,6 +4,10 @@
+  */
  
- static const struct fw_rsc_devmem lpass_mem_res[] = {
+ #include <io.h>
++#include <kernel/dt.h>
++#ifdef CFG_DT
++#include <libfdt.h>
++#endif
+ #include <resource_table.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -14,9 +18,9 @@
+ #define LPASS_QDSP6V67SS_PUB_REG	0x00400000
+ #define LPASS_MCC_REG			0x00950000
+ 
+-static const struct fw_rsc_devmem lpass_mem_res[] = {
++static struct fw_rsc_devmem lpass_mem_res[] = {
  	{ .name = "efuse", .flags = IOMMU_READ,
 -		.da = 0x00786000, .pa = 0x00786000, .len = 0x00020000, },
 +		.da = 0x00780000, .pa = 0x00780000, .len = 0x00026000, },
  	{ .name = "rng", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x010d4000, .pa = 0x010d4000, .len = 0x00001000, },
  	{ .name = "mailbox", .flags = IOMMU_READ | IOMMU_WRITE,
-@@ -29,12 +29,26 @@ static const struct fw_rsc_devmem lpass_mem_res[] = {
+@@ -29,18 +33,109 @@ static const struct fw_rsc_devmem lpass_mem_res[] = {
  		.da = 0x01f40000, .pa = 0x01f40000, .len = 0x00020000, },
  	{ .name = "smem", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x80900000, .pa = 0x80900000, .len = 0x00200000, },
@@ -40,3 +54,95 @@ index d12f436..4e81aab 100644
  	{ .name = "pinctrl", .flags = IOMMU_READ | IOMMU_WRITE,
  		.da = 0x0f100000, .pa = 0x0f100000, .len = 0x00300000, },
  };
+ 
+ DEFINE_RESOURCE_TABLE(LPASS, ARRAY_SIZE(lpass_mem_res));
+ 
++#ifdef CFG_DT
++static void lpass_sync_carveouts_from_dt(void)
++{
++	static bool synced;
++	const void *fdt = NULL;
++	int rsv_off = -1;
++	int sub = -1;
++	int ac = 2;
++	int sc = 2;
++
++	if (synced)
++		return;
++	synced = true;
++
++	fdt = get_dt();
++	if (!fdt || fdt_check_header(fdt))
++		return;
++
++	rsv_off = fdt_path_offset(fdt, "/reserved-memory");
++	if (rsv_off < 0)
++		return;
++
++	ac = fdt_address_cells(fdt, rsv_off);
++	sc = fdt_size_cells(fdt, rsv_off);
++	if (ac < 1 || ac > 2 || sc < 1 || sc > 2)
++		return;
++
++	fdt_for_each_subnode(sub, fdt, rsv_off) {
++		const char *nname = fdt_get_name(fdt, sub, NULL);
++		const char *compat = fdt_getprop(fdt, sub, "compatible", NULL);
++		const fdt32_t *reg = NULL;
++		int len = 0;
++		uint64_t pa = 0;
++		uint64_t sz = 0;
++		const char *target_rsc = NULL;
++		size_t i = 0;
++
++		if (!nname)
++			continue;
++		if (!strncmp(nname, "smem@", 5))
++			target_rsc = "smem";
++		else if ((compat && !strcmp(compat, "qcom,cmd-db")) ||
++			 !strncmp(nname, "cmd-db@", 7))
++			target_rsc = "cmd_db";
++		else if (!strncmp(nname, "adsp-rpc", 8) ||
++			 !strncmp(nname, "adsp_rpc", 8) ||
++			 !strncmp(nname, "qseecom@", 8))
++			target_rsc = "adsp_rpc_heap";
++		else
++			continue;
++
++		reg = fdt_getprop(fdt, sub, "reg", &len);
++		if (!reg || len < (ac + sc) * (int)sizeof(fdt32_t))
++			continue;
++
++		pa = (ac == 2) ? (((uint64_t)fdt32_to_cpu(reg[0]) << 32) |
++				  fdt32_to_cpu(reg[1])) : fdt32_to_cpu(reg[0]);
++		sz = (sc == 2) ? (((uint64_t)fdt32_to_cpu(reg[ac]) << 32) |
++				  fdt32_to_cpu(reg[ac + 1])) : fdt32_to_cpu(reg[ac]);
++		if (!pa || !sz || pa + sz > UINT32_MAX)
++			continue;
++
++		for (i = 0; i < ARRAY_SIZE(lpass_mem_res); i++) {
++			if (!strcmp(lpass_mem_res[i].name, target_rsc)) {
++				lpass_mem_res[i].da = (uint32_t)pa;
++				lpass_mem_res[i].pa = (uint32_t)pa;
++				lpass_mem_res[i].len = (uint32_t)sz;
++			}
++		}
++	}
++}
++#else
++static void lpass_sync_carveouts_from_dt(void)
++{
++}
++#endif
++
+ static TEE_Result lpass_fw_start(struct qcom_pas_data *data)
+ {
+ 	const struct dsp_fw_start_regs regs = {
+@@ -81,6 +176,8 @@ static TEE_Result lpass_get_resource_table(struct resource_table *rt,
+ 		.offset[LPASS_NUM_MEM_RESOURCES - 1] = 0,
+ 	};
+ 
++	lpass_sync_carveouts_from_dt();
++
+ 	return get_mem_rsc(rt, rt_size, &table, &header,
+ 			   lpass_mem_res,
+ 			   LPASS_RESOURCE_TABLE_HEADER_SIZE,

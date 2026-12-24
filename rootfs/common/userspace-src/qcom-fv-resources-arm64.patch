@@ -828,7 +828,7 @@ new file mode 100644
 index 0000000..26f5772
 --- /dev/null
 +++ b/src/utils/gpu/adreno.rs
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,296 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::gpu_usage::GpuIdentifier;
@@ -900,11 +900,16 @@ index 0000000..26f5772
 +            .unwrap_or_default()
 +            .trim()
 +            .to_uppercase();
++        let soc_id = std::fs::read_to_string("/sys/devices/soc0/soc_id")
++            .ok()
++            .and_then(|s| s.trim().parse::<u32>().ok())
++            .unwrap_or(0);
 +
-+        let is_sm8550 = machine.contains("QCS8550") || machine.contains("SM8550");
-+        let is_sc7280 = machine.contains("QCS6490")
-+            || machine.contains("SC7280")
-+            || machine.contains("QCM6490");
++        let is_sm8550 = matches!(soc_id, 519 | 536 | 600 | 601 | 603)
++            || machine.contains("8550");
++        let is_sc7280 = matches!(soc_id, 475 | 497 | 498 | 515)
++            || machine.contains("6490")
++            || machine.contains("7280");
 +
 +        let model_name = if compat.contains("adreno-43050e01")
 +            || compat.contains("adreno-740")
@@ -1229,7 +1234,7 @@ diff --git a/src/utils/memory.rs b/src/utils/memory.rs
 index 726410f..7fcca8d 100644
 --- a/src/utils/memory.rs
 +++ b/src/utils/memory.rs
-@@ -300,22 +300,155 @@ impl MemoryDevice {
+@@ -300,22 +300,159 @@ impl MemoryDevice {
          devices
      }
  
@@ -1333,13 +1338,17 @@ index 726410f..7fcca8d 100644
 +            .filter(|&v| v > 0)
 +            .or(smem_mts);
 +
-+        let is_sm8550 = machine.contains("QCS8550") || machine.contains("SM8550");
-+        let is_sc7280 = machine.contains("QCS6490") || machine.contains("SC7280") || machine.contains("QCM6490");
++        let soc_id = std::fs::read_to_string("/sys/devices/soc0/soc_id")
++            .ok()
++            .and_then(|s| s.trim().parse::<u32>().ok())
++            .unwrap_or(0);
++        let is_sm8550 = matches!(soc_id, 519 | 536 | 600 | 601 | 603) || machine.contains("8550");
++        let is_sc7280 = matches!(soc_id, 475 | 497 | 498 | 515) || machine.contains("6490") || machine.contains("7280");
 +
 +        let channels = dt_channels.unwrap_or(if is_sm8550 { 4 } else if is_sc7280 { 2 } else { 1 }) as u64;
 +        let mem_type = dt_type.or_else(|| {
 +            if is_sm8550 {
-+                Some("LPDDR5X".to_string())
++                Some("LPDDR5".to_string())
 +            } else if is_sc7280 {
 +                Some("LPDDR4X".to_string())
 +            } else {
@@ -1706,7 +1715,7 @@ new file mode 100644
 index 0000000..f39d24b
 --- /dev/null
 +++ b/src/utils/npu/qcom.rs
-@@ -0,0 +1,796 @@
+@@ -0,0 +1,804 @@
 +use anyhow::{Context, Result, bail};
 +use glob::glob;
 +use process_data::{pci_slot::PciSlot, unix_as_secs_f64};
@@ -2081,13 +2090,17 @@ index 0000000..f39d24b
 +            .unwrap_or_default()
 +            .trim()
 +            .to_uppercase();
++        let soc_id = std::fs::read_to_string("/sys/devices/soc0/soc_id")
++            .ok()
++            .and_then(|s| s.trim().parse::<u32>().ok())
++            .unwrap_or(0);
 +
-+        let is_sm8550 = machine.contains("QCS8550") || machine.contains("SM8550");
++        let is_sm8550 = matches!(soc_id, 519 | 536 | 600 | 601 | 603) || machine.contains("8550");
 +        let (model_name, max_tops_val) = if is_sm8550 {
 +            ("Qualcomm Hexagon HTP v73 (CDSP)".to_string(), 48)
-+        } else if machine.contains("QCS6490")
-+            || machine.contains("SC7280")
-+            || machine.contains("QCM6490")
++        } else if matches!(soc_id, 475 | 497 | 498 | 515)
++            || machine.contains("6490")
++            || machine.contains("7280")
 +        {
 +            ("Qualcomm Hexagon HTP v68 (CDSP)".to_string(), 12)
 +        } else {
@@ -2210,7 +2223,7 @@ index 0000000..f39d24b
 +    }
 +
 +    fn power_usage(&self) -> Result<f64> {
-+        bail!("no hardware power sensor on QCS6490 NPU")
++        bail!("no hardware power sensor on Qualcomm NPU")
 +    }
 +
 +    fn core_frequency(&self) -> Result<f64> {
@@ -2309,7 +2322,11 @@ index 0000000..f39d24b
 +        let machine = std::fs::read_to_string("/sys/devices/soc0/machine")
 +            .unwrap_or_default()
 +            .to_uppercase();
-+        let is_iris = machine.contains("8550")
++        let soc_id = std::fs::read_to_string("/sys/devices/soc0/soc_id")
++            .ok()
++            .and_then(|s| s.trim().parse::<u32>().ok())
++            .unwrap_or(0);
++        let is_iris = matches!(soc_id, 519 | 536 | 600 | 601 | 603) || machine.contains("8550")
 +            || std::fs::read_link(sysfs_path.join("driver"))
 +                .map(|p| p.to_string_lossy().contains("iris"))
 +                .unwrap_or(false);
@@ -2468,7 +2485,7 @@ index 0000000..f39d24b
 +    }
 +
 +    fn power_usage(&self) -> Result<f64> {
-+        bail!("no hardware power sensor on QCS6490 VPU")
++        bail!("no hardware power sensor on Qualcomm VPU")
 +    }
 +
 +    fn core_frequency(&self) -> Result<f64> {

@@ -163,6 +163,25 @@ def launch(profile: Path, steam_root: Path, gio, glib) -> int:
                             str(profile / "capture-shm.so"), "-pipewire"])
 
 
+def is_supported_qcom_wayland_target() -> bool:
+    compat_path = Path("/proc/device-tree/compatible")
+    if compat_path.is_file():
+        compat_raw = compat_path.read_bytes().lower()
+        if any(
+            tok in compat_raw
+            for tok in (
+                b"qcom,sm8550",
+                b"qcom,qcs8550",
+                b"qcom,qcm8550",
+                b"qcom,sc7280",
+                b"qcom,qcm6490",
+                b"qcom,qcs6490",
+            )
+        ):
+            return True
+    return Path("/sys/bus/platform/drivers/msm_dpu").is_dir()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
@@ -174,8 +193,8 @@ def main() -> int:
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("Run this as the GNOME desktop user")
-    if not Path("/proc/device-tree/model").read_bytes().startswith(b"FAIOT FV04"):
-        parser.error("This compatibility launcher has been validated for FV04")
+    if not is_supported_qcom_wayland_target():
+        parser.error("This compatibility launcher requires a Qualcomm msm_dpu Wayland platform")
 
     from gi.repository import Gio, GLib
 
