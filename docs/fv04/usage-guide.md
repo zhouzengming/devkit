@@ -118,6 +118,8 @@ PBL (Boot ROM)
 - **QFIL 图形界面刷写要点**：
   - `Configuration -> FireHose Configuration`：`Device Type` 选 **`ufs`**，勾选 **`Reset After Download`**（取消勾选 `Provision`）；
   - 主界面选 **`Flat Build`**，`Select Programmer` 时将文件过滤器切换为 **`All Files (*.*)`** 选择 **`xbl_s_devprg_ns.melf`**，`Load XML...` 全选 `rawprogram_unsparse0.xml` + `rawprogram1..5.xml` 与 `patch0..5.xml` 后点击 `Download`。
+- **刷后上电供电要求（务必接入 DC 12V 电源）**：
+  - 9008 Firehose 下载阶段功耗较低，仅插电脑 USB Type-C 数据口（`SDP` `5V / 500 mA`）也可能完成烧录；但撤除 EDL 短接正常启动 Linux 时，内核在 `mem auto-init` 后初始化全盘内存页（`memblock_free_all`）的瞬时功耗远超电脑 USB 口限流。若未接入 **DC 12V / 5A 独立电源**，PM8550B（`Azura`）会触发欠压锁定（`PM: UVLO|PMIC_RB on Azura` + `PON by SMPL`）并在 `mem auto-init` 处以约 `9.5 s` 为周期静默循环掉电重启。刷完重启前请确保 DC 12V 电源已正常供电。
 
 ---
 
@@ -165,7 +167,7 @@ sudo poweroff
   - `curve_mode`：`step`（阶梯分档，默认）或 `linear`（相邻节点线性无级插值）；
   - `hysteresis_c` / `stop_hysteresis_c`：档位降温回差（默认 `2.0 °C`）与最低档停转回差（默认 `5.0 °C`）；
   - `pwm_freq_hz`：PWM 频率（范围 `100..100000` Hz，默认 `25000` Hz；填 `default` 保持设备树周期）；
-  - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpuss1-thermal`，支持扩展为 `cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
+  - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpu-thermal, cpuss*-thermal` 以兼容部分核心屏蔽的 6 核板型，支持扩展为 `cpu*-thermal, cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
 - **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
   sudo fan-control status   # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
