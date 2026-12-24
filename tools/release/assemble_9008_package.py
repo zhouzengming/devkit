@@ -1069,7 +1069,7 @@ def _synthesize_empty_logfs_fat12() -> bytes:
 
 def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
     """Trim trailing zero-padded sectors from a raw UFS partition dump (`*_a.bin`) to its exact payload length."""
-    if target_filename in ("dspso.bin", "shrm.elf"):
+    if target_filename == "dspso.bin":
         return data
 
     # Android DTBO table (dt_table_header magic 0xD7B7AB1E, big-endian total_size at +4)
@@ -1094,7 +1094,7 @@ def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
             return _synthesize_empty_logfs_fat12()
         return trimmed
 
-    # Single or Multi-ELF (.elf / .mbn / .melf)
+    # Single or Multi-ELF (.elf / .mbn / .melf, including xbl_s.melf, shrm.elf, imagefv.elf)
     elf_end = 0
     if data[:4] == b"\x7fELF":
         pos = 0
@@ -1117,7 +1117,7 @@ def _trim_partition_backup_bytes(data: bytes, target_filename: str) -> bytes:
             elf_end = cur_end
             pos = cur_end
 
-    if target_filename in ("xbl_s.melf", "imagefv.elf", "BTFM.bin", "NON-HLOS.bin"):
+    if target_filename in ("BTFM.bin", "NON-HLOS.bin"):
         zero_sec = b"\x00" * SECTOR_SIZE
         nz_end = len(data)
         while nz_end > SECTOR_SIZE and data[nz_end - SECTOR_SIZE : nz_end] == zero_sec:
