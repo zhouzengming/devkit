@@ -2,10 +2,12 @@
 Description=On-Demand RDP (:3389) Socket Activator for GDM & GNOME Remote Desktop
 ConditionKernelVersion=!5.15.*
 ConditionPathExists=/usr/libexec/gnome-remote-desktop-daemon
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=3389
 NoDelay=true
+TriggerLimitIntervalSec=0
 
 [Install]
 WantedBy=sockets.target

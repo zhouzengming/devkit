@@ -2,11 +2,13 @@
 Description=On-Demand RDP (:3389 -> 127.0.0.1:3390) Proxy & GDM Starter
 ConditionKernelVersion=!5.15.*
 Requires=qcom-fv-rdp-proxy.socket qcom-fv-firstboot-grd.service
+PartOf=gnome-remote-desktop.service gdm.service
 After=qcom-fv-rdp-proxy.socket qcom-fv-firstboot-grd.service network.target dbus.service systemd-logind.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-TimeoutStartSec=30
+TimeoutStartSec=45
 ExecStartPre=/usr/local/sbin/qcom-fv-display-ondemand.sh ensure-rdp-backend
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=20s 127.0.0.1:3390
 ExecStopPost=-/usr/local/sbin/qcom-fv-display-ondemand.sh schedule-reap 15s

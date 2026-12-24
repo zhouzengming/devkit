@@ -41,6 +41,8 @@ enabled=true
 port=$GRD_BACKEND_PORT
 negotiate-port=false
 EOF
+    chown gnome-remote-desktop:gnome-remote-desktop "$CONF_FILE"
+    chmod 0644 "$CONF_FILE"
 else
     tmp_conf="${CONF_FILE}.tmp.$$"
     awk -v port="$GRD_BACKEND_PORT" '
@@ -74,10 +76,14 @@ else
             }
         }
     ' "$CONF_FILE" > "$tmp_conf"
-    mv -f "$tmp_conf" "$CONF_FILE"
+    if ! cmp -s "$tmp_conf" "$CONF_FILE"; then
+        chown gnome-remote-desktop:gnome-remote-desktop "$tmp_conf"
+        chmod 0644 "$tmp_conf"
+        mv -f "$tmp_conf" "$CONF_FILE"
+    else
+        rm -f "$tmp_conf"
+    fi
 fi
-chown gnome-remote-desktop:gnome-remote-desktop "$CONF_FILE"
-chmod 0644 "$CONF_FILE"
 
 if [ ! -s "$CRED_FILE" ]; then
     cat > "$CRED_FILE" <<'EOF'
