@@ -248,10 +248,6 @@ class UsbGadgetWatcher:
                 self.cached_adbd_pid = 0
             return STEADY_HEARTBEAT_SEC
 
-        if os.path.isdir("/sys/class/typec/port0") and not os.path.exists("/sys/class/typec/port0-partner"):
-            self.reset_recovery_latch()
-            return STEADY_HEARTBEAT_SEC
-
         if not self.state_path or not os.path.exists(self.state_path):
             self.udc_name, self.state_path = discover_udc()
         if not self.state_path:
@@ -261,7 +257,7 @@ class UsbGadgetWatcher:
         state = read_text(self.state_path)
 
         if self.find_adbd_pid() == 0:
-            log("Type-C device partner present; starting adbd.service")
+            log("USB role is not host; starting adbd.service")
             run_quiet(["systemctl", "start", "adbd.service"])
             self.cached_adbd_pid = 0
 
