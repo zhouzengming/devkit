@@ -98,7 +98,7 @@ PBL (Boot ROM)
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-kalama` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
   - **关机冷态按键切入（系统无法启动时）**：若从已加载过 `SHRM` 的引导阶段（如 U-Boot/UEFI）热复位进 `9008`，原厂签名编程器（`xbl_s_devprg_ns.melf`）初始化 DDR 时会自动硬复位退出；手工救砖时请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
 - **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
-  FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
+  FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；6-LUN 整包刷写时脚本默认动态清零 `ddr` 分区前 5 扇区（`20 KiB`）触发 XBL 首启重新训练内存以适配不同批次颗粒与跨固件迁移（传入 `--keep-ddr-training` 可保留原训练缓存，`--system-only` 默认不触碰 `ddr`）；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
   ```powershell
   # 先做离线包完整性与工具检查（不触碰硬件）
   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --dry-run

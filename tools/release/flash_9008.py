@@ -12,6 +12,7 @@ Safety features:
   - Sahara COM handle PnP race retry loop
   - FV04 `--provision` Cold-9008 relay (clears LUN 1/2 XBL header magic before UFS descriptor commit)
   - Pre-flash `getstorageinfo` LUN 4 block-count guard preventing un-provisioned layout mismatches
+  - Default DDR training header reset (`20 KiB` zeroing) on full 6-LUN flash while keeping `rawprogram*.xml` `filename=""` intact (`--keep-ddr-training` to opt out)
 """
 
 from __future__ import annotations
@@ -466,13 +467,25 @@ def main() -> int:
     ap.add_argument("--provision", action="store_true", help="Run UFS 3.1 Provision first, then flash all LUNs")
     ap.add_argument("--provision-only", action="store_true", help="Only apply UFS 3.1 Provision (provision_ufs31.xml) and reset")
     ap.add_argument("--system-only", action="store_true", help="Only flash LUN 0 Ubuntu rootfs + Primary/Backup GPT")
-    ap.add_argument(
+    ddr_grp = ap.add_mutually_exclusive_group()
+    ddr_grp.add_argument(
         "--reset-ddr-training",
-        action="store_true",
+        dest="reset_ddr_training",
+        action="store_const",
+        const=True,
+        default=None,
         help=(
-            "Opt-in recovery action: zero the first 5 sectors (20 KiB) of the 'ddr' partition "
-            "to force fresh XBL JEDEC LPDDR training on next boot (default: keep 'ddr' untouched)"
+            "Zero the first 5 sectors (20 KiB) of the 'ddr' partition to force fresh "
+            "XBL JEDEC LPDDR training on next boot (enabled by default for full 6-LUN flash)"
         ),
+    )
+    ddr_grp.add_argument(
+        "--keep-ddr-training",
+        "--no-reset-ddr-training",
+        dest="reset_ddr_training",
+        action="store_const",
+        const=False,
+        help="Preserve existing 'ddr' training cache untouched during full 6-LUN flash",
     )
     ap.add_argument("--no-reset", action="store_true", help="Do not reset board after download completes")
     ap.add_argument("--log-dir", type=Path, help="Optional directory to archive Firehose trace logs")
@@ -483,8 +496,14 @@ def main() -> int:
 
     if args.provision_only and args.system_only:
         sys.exit("ERROR: --provision-only and --system-only are mutually exclusive.")
-    if args.provision_only and args.reset_ddr_training:
+    if args.provision_only and args.reset_ddr_training is True:
         sys.exit("ERROR: --provision-only and --reset-ddr-training are mutually exclusive.")
+
+    do_reset_ddr = (
+        (not args.provision_only and not args.system_only)
+        if args.reset_ddr_training is None
+        else bool(args.reset_ddr_training)
+    )
 
     script_dir = Path(__file__).resolve().parent
     pkg_dir = args.pkg_dir.resolve() if args.pkg_dir else script_dir
@@ -503,7 +522,7 @@ def main() -> int:
     need_prov = bool(args.provision or args.provision_only)
 
     summary = validate_package_files(pkg_dir, prog_name, xml_tuple, need_provision=need_prov)
-    ddr_plan = find_ddr_partition_entry(pkg_dir) if args.reset_ddr_training else None
+    ddr_plan = find_ddr_partition_entry(pkg_dir) if do_reset_ddr else None
 
     sahara = ""
     fh = ""
@@ -520,7 +539,7 @@ def main() -> int:
                 "soc": profile["soc"],
                 "expected_lun4_blocks": expected_lun4,
                 "min_lun4_blocks": min_lun4,
-                "reset_ddr_training": bool(args.reset_ddr_training),
+                "reset_ddr_training": do_reset_ddr,
                 "ddr_reset_plan": ddr_plan,
                 "sahara_tool": sahara or "(skipped)",
                 "fh_loader_tool": fh or "(skipped)",

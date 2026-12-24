@@ -133,7 +133,7 @@ FV01 未开启硬件 Secure Boot 熔丝锁，支持将启动链切换为开源 *
 1. **判断是否需要执行 UFS 3.1 `Provision`**：
    - **原厂 Ubuntu 系统**（`FV01_V01.x` / `FV01_V02.x`）或已刷过开源固件包的机器：`LUN 4 = 3 GiB`（`786,432` 个 4K 扇区），**无需执行 `Provision`**，可直接刷写。
    - **原厂 Android 融合系统**（`T01_LA`）或 `T01_LE` 机器：`LUN 4 = 6 GiB` 并启用了 `LUN 6/7`，**首次切换时需先执行一次 `Provision`**（使用包内 `provision_ufs31.xml`）。
-2. **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
+2. **命令行一键烧录（Windows 宿主机安装 QPST 后执行，6-LUN 整包刷写默认清零 `ddr` 首部 `20 KiB` 触发内存重训练，可传 `--keep-ddr-training` 保留原缓存）**：
    ```powershell
    # 先做离线包完整性与工具检查（不触碰硬件）
    .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv01 --pkg-dir <9008-pkg-dir> --dry-run

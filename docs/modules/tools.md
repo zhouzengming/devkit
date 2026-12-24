@@ -45,7 +45,7 @@ python tools/setup_env.py --prepare-board
   - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失基础用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱；`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
   - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、从实机备份（`*_a.bin` / `logfs.bin`）直接裁切提取全量底层分区镜像、按清单锁定的 SHA-256 自动从本地 `release/shared/` 或 GitHub Releases 获取 9008 签名 RAM 编程器（`xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf`，也支持 `--programmer` 离线覆盖，无需下载解压多 GB 原厂 ROM 目录）、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
-  - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发；默认完整保留全部单板校准分区，跨固件世代迁移或更换内存颗粒后可显式附加 `--reset-ddr-training` 仅清零 `ddr` 分区前 5 扇区 20 KiB 触发 XBL 重新训练）。
+  - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发；包内 `rawprogram*.xml` 保持全部单板校准分区留空保护，6-LUN 整包刷写时脚本默认动态清零 `ddr` 分区前 5 扇区 20 KiB 触发 XBL 重新训练内存以适配不同批次颗粒与跨固件迁移，也可传入 `--keep-ddr-training` 保留原训练缓存，`--system-only` 模式默认不触碰 `ddr`）。
 - `tools/target/`：
   - `serial_capture.py` / `serial_control.py` / `serial_upload.py`：单进程独占串口日志捕获与原子队列命令注入、SysRq 触发及小文件 Base64 校验传输套件；
   - `verify_debug_stress.py`：双板通用（`--board {fv01,fv04}`）全外设功能验收与 Docker 并发烤机压力测试脚本；
@@ -187,7 +187,7 @@ python tools/setup_env.py --prepare-board
   --board fv04 `
   --verify-only scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008
 
-# 4. 烧录前先执行 dry-run 核验，确认设备与备份无误后再执行 9008 烧录（支持 --auto-edl / --provision / --system-only / --reset-ddr-training）
+# 4. 烧录前先执行 dry-run 核验，确认设备与备份无误后再执行 9008 烧录（整包刷写默认触发 DDR 重训练；支持 --auto-edl / --provision / --system-only / --keep-ddr-training）
 .\.venv\Scripts\python.exe tools\release\flash_9008.py `
   --board fv04 `
   --pkg-dir scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008 `
