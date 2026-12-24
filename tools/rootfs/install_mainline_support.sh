@@ -181,6 +181,7 @@ case "$MODE" in
         install -m 0644 "$OVERLAY/udev/62-qcom-fv-rfkill.rules" /etc/udev/rules.d/62-qcom-fv-rfkill.rules
         install -m 0644 "$OVERLAY/udev/70-qcom-fv-factory-mac.rules" /etc/udev/rules.d/70-qcom-fv-factory-mac.rules
         install -m 0644 "$BP/udev/71-fv04-wlan-powersave.rules" /etc/udev/rules.d/71-fv04-wlan-powersave.rules
+        install -m 0644 "$OVERLAY/udev/72-qcom-fv-seat-headless.rules" /etc/udev/rules.d/72-qcom-fv-seat-headless.rules
         install -m 0644 "$OVERLAY/udev/90-qcom-fv-display-ondemand.rules" /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules
         install -m 0644 "$BP/udev/90-fv04-ufs-boot-luns.rules" /etc/udev/rules.d/90-fv04-ufs-boot-luns.rules
         install -m 0644 "$OVERLAY/udev/99-z-qcom-fv-udc-nowants.rules" /etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules
@@ -475,6 +476,7 @@ case "$MODE" in
               /etc/udev/rules.d/62-qcom-fv-rfkill.rules \
               /etc/udev/rules.d/70-qcom-fv-factory-mac.rules \
               /etc/udev/rules.d/71-fv04-wlan-powersave.rules \
+              /etc/udev/rules.d/72-qcom-fv-seat-headless.rules \
               /etc/udev/rules.d/90-qcom-fv-display-ondemand.rules \
               /etc/udev/rules.d/90-fv04-display-ondemand.rules \
               /etc/udev/rules.d/99-z-qcom-fv-udc-nowants.rules \

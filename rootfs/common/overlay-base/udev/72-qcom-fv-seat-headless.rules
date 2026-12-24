@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Keep seat0 CanGraphical=no on mainline DRM (/sys/module/msm) until a physical
+# display is confirmed connected (/run/qcom-fv-seat0-graphical), preventing GDM
+# started on-demand for RDP from spawning an idle local seat0 gdm-greeter
+# Wayland + Xwayland stack (~300 MiB RAM + GPU buffers).
+#
+# Implementation detail (systemd-logind + GDM 50):
+# - At cold boot without a physical monitor, /run/qcom-fv-seat0-graphical is
+#   absent so seat0 starts directly with CAN_GRAPHICAL=0 in /run/systemd/seats/seat0.
+# - Keeping "master-of-seat" while toggling TAG-="seat" ensures runtime
+#   ACTION=="change" uevents pass systemd-logind's "master-of-seat" BPF socket
+#   filter in both directions (CanGraphical no <-> yes without restarting logind)
+#   and lets GDM's udev_is_settled() finish in <1 ms without a 10s timer.
+ACTION=="remove", GOTO="qcom_fv_seat_headless_end"
+TEST!="/sys/module/msm", GOTO="qcom_fv_seat_headless_end"
+
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*-*", TAG-="seat"
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TEST!="/run/qcom-fv-seat0-graphical", TAG-="seat"
+SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", TEST!="/run/qcom-fv-seat0-graphical", TAG-="seat"
+
+LABEL="qcom_fv_seat_headless_end"

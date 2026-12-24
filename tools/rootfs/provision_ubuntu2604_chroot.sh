@@ -526,6 +526,8 @@ install -m 0644 "${OVERLAY_DIR}/udev/61-qcom-vpu-dec.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/61-qcom-vpu-dec.rules"
 install -m 0644 "${OVERLAY_DIR}/udev/62-qcom-fv-rfkill.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/62-qcom-fv-rfkill.rules"
+install -m 0644 "${OVERLAY_DIR}/udev/72-qcom-fv-seat-headless.rules" \
+    "${TARGET_ROOT}/etc/udev/rules.d/72-qcom-fv-seat-headless.rules"
 install -m 0644 "${OVERLAY_DIR}/udev/90-qcom-fv-display-ondemand.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/90-qcom-fv-display-ondemand.rules"
 install -m 0644 "${OVERLAY_DIR}/udev/99-z-qcom-fv-udc-nowants.rules" \

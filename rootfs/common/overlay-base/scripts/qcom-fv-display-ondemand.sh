@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # On-Demand GDM & RDP Desktop Manager (FV01 / FV04)
 # - Headless boot (no physical display & no incoming RDP): keep gdm & grd stopped (~900 MiB RAM saved)
-# - Physical display connected at boot or hot-plugged via DRM udev event: start gdm.service
+# - Physical display connected at boot or hot-plugged via DRM udev event: enable seat0 CanGraphical=yes
+#   (/run/qcom-fv-seat0-graphical) and start gdm.service (or attach local greeter to running gdm)
 # - Incoming TCP :3389 connection via qcom-fv-rdp-proxy.socket: start gdm + grd (:3390) on demand
-# - Strategy A auto-reap: once no physical display is connected, no RDP connections are active,
-#   and all graphical user sessions have logged out, stop gnome-remote-desktop & gdm after grace delay
+#   with seat0 CanGraphical=no when no physical monitor is attached (~300 MiB local greeter saved)
+# - Strategy A auto-reap: once no physical display is connected, reap idle local seat0 greeter
+#   even if RDP remains active; once no RDP connections or graphical user sessions remain,
+#   stop gnome-remote-desktop & gdm after grace delay
 set -eu
 
 PUBLIC_RDP_PORT="${PUBLIC_RDP_PORT:-3389}"
@@ -13,6 +16,7 @@ BACKEND_RDP_PORT="${BACKEND_RDP_PORT:-3390}"
 REAP_UNIT="qcom-fv-desktop-reap"
 LOCK_FILE="/run/qcom-fv-display-ondemand.lock"
 MANUAL_STOP_FLAG="/run/qcom-fv-gdm-manual-stop"
+SEAT0_GRAPHICAL_FLAG="/run/qcom-fv-seat0-graphical"
 
 scan_connected_display() {
     [ ! -e /run/qcom-fv-ignore-drm-test ] || return 1
@@ -132,6 +136,130 @@ has_active_user_gui_session() {
     return 1
 }
 
+has_active_seat0_user_gui_session() {
+    for sid in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+        [ -n "$sid" ] || continue
+        props="$(loginctl show-session "$sid" -p Seat -p Class -p Type -p State 2>/dev/null || true)"
+        s_seat=""
+        s_class=""
+        s_type=""
+        s_state=""
+        for line in $props; do
+            case "$line" in
+                Seat=*)  s_seat="${line#Seat=}" ;;
+                Class=*) s_class="${line#Class=}" ;;
+                Type=*)  s_type="${line#Type=}" ;;
+                State=*) s_state="${line#State=}" ;;
+            esac
+        done
+        if [ "$s_seat" = "seat0" ] && [ "$s_class" = "user" ] && [ "$s_state" != "closing" ]; then
+            case "$s_type" in
+                wayland|x11|mir)
+                    return 0
+                    ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+has_active_seat0_greeter_session() {
+    for sid in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+        [ -n "$sid" ] || continue
+        props="$(loginctl show-session "$sid" -p Seat -p Class -p State 2>/dev/null || true)"
+        s_seat=""
+        s_class=""
+        s_state=""
+        for line in $props; do
+            case "$line" in
+                Seat=*)  s_seat="${line#Seat=}" ;;
+                Class=*) s_class="${line#Class=}" ;;
+                State=*) s_state="${line#State=}" ;;
+            esac
+        done
+        if [ "$s_seat" = "seat0" ] && [ "$s_class" = "greeter" ] && [ "$s_state" != "closing" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+reap_seat0_greeter_sessions() {
+    for sid in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+        [ -n "$sid" ] || continue
+        props="$(loginctl show-session "$sid" -p Seat -p Class -p State 2>/dev/null || true)"
+        s_seat=""
+        s_class=""
+        s_state=""
+        for line in $props; do
+            case "$line" in
+                Seat=*)  s_seat="${line#Seat=}" ;;
+                Class=*) s_class="${line#Class=}" ;;
+                State=*) s_state="${line#State=}" ;;
+            esac
+        done
+        if [ "$s_seat" = "seat0" ] && [ "$s_class" = "greeter" ] && [ "$s_state" != "closing" ]; then
+            loginctl terminate-session "$sid" 2>/dev/null || true
+        fi
+    done
+}
+
+get_seat0_can_graphical() {
+    val="$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null || true)"
+    if [ -n "$val" ]; then
+        printf '%s\n' "$val"
+        return 0
+    fi
+    if grep -qx 'CAN_GRAPHICAL=1' /run/systemd/seats/seat0 2>/dev/null; then
+        printf 'yes\n'
+    elif [ -r /run/systemd/seats/seat0 ]; then
+        printf 'no\n'
+    else
+        printf 'unknown\n'
+    fi
+}
+
+set_seat0_headless() {
+    want_headless="${1:-0}"
+    if [ "$want_headless" = "1" ]; then
+        if has_active_seat0_user_gui_session; then
+            return 0
+        fi
+        if [ ! -e "$SEAT0_GRAPHICAL_FLAG" ] && [ "$(get_seat0_can_graphical)" = "no" ] && ! has_active_seat0_greeter_session; then
+            return 0
+        fi
+        rm -f "$SEAT0_GRAPHICAL_FLAG"
+        udevadm trigger --settle --action=change --subsystem-match=drm --sysname-match="card[0-9]*" 2>/dev/null || true
+        if [ -e /sys/class/graphics/fb0 ]; then
+            udevadm trigger --settle --action=change --subsystem-match=graphics --sysname-match="fb[0-9]*" 2>/dev/null || true
+        fi
+        i=0
+        while [ "$i" -lt 20 ]; do
+            [ "$(get_seat0_can_graphical)" = "no" ] && break
+            sleep 0.05
+            i=$((i + 1))
+        done
+        reap_seat0_greeter_sessions
+    else
+        if [ -e "$SEAT0_GRAPHICAL_FLAG" ] && [ "$(get_seat0_can_graphical)" = "yes" ] && grep -qx 'CAN_GRAPHICAL=1' /run/systemd/seats/seat0 2>/dev/null; then
+            return 0
+        fi
+        : > "$SEAT0_GRAPHICAL_FLAG"
+        udevadm trigger --settle --action=change --subsystem-match=drm --sysname-match="card[0-9]*" 2>/dev/null || true
+        if [ -e /sys/class/graphics/fb0 ]; then
+            udevadm trigger --settle --action=change --subsystem-match=graphics --sysname-match="fb[0-9]*" 2>/dev/null || true
+        fi
+        i=0
+        while [ "$i" -lt 20 ]; do
+            if [ "$(get_seat0_can_graphical)" = "yes" ] && grep -qx 'CAN_GRAPHICAL=1' /run/systemd/seats/seat0 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+            i=$((i + 1))
+        done
+    fi
+}
+
 cmd="${1:-check}"
 case "$cmd" in
     check)
@@ -140,14 +268,18 @@ case "$cmd" in
         fi
         if systemctl is-active --quiet gdm.service; then
             rm -f "$MANUAL_STOP_FLAG"
-            if conn=$(scan_connected_display); then
-                cancel_pending_reap
-            else
-                schedule_reap_timer 30s
+            if [ -e "$SEAT0_GRAPHICAL_FLAG" ] && [ "$(get_seat0_can_graphical)" = "yes" ]; then
+                if conn=$(scan_connected_display); then
+                    cancel_pending_reap
+                else
+                    schedule_reap_timer 15s
+                fi
+                exit 0
             fi
-            exit 0
-        fi
-        if [ -e "$MANUAL_STOP_FLAG" ]; then
+        elif [ -e "$MANUAL_STOP_FLAG" ]; then
+            if ! scan_connected_display >/dev/null 2>&1; then
+                set_seat0_headless 1
+            fi
             echo "qcom-fv-display-ondemand: gdm manually stopped; skipping hotplug auto-start"
             exit 0
         fi
@@ -158,9 +290,6 @@ case "$cmd" in
             retry=0
             while [ "$retry" -lt 3 ]; do
                 sleep 1
-                if systemctl is-active --quiet gdm.service; then
-                    exit 0
-                fi
                 if conn=$(find_connected_display reprobe); then
                     break
                 fi
@@ -182,15 +311,30 @@ case "$cmd" in
         fi
         if [ -n "$conn" ]; then
             cancel_pending_reap
-            echo "qcom-fv-display-ondemand: detected connected display ($conn); starting gdm.service"
-            systemctl start --no-block gdm.service
+            set_seat0_headless 0
+            if systemctl is-active --quiet gdm.service; then
+                echo "qcom-fv-display-ondemand: detected connected display ($conn); enabled seat0 local greeter on running gdm.service"
+            else
+                echo "qcom-fv-display-ondemand: detected connected display ($conn); starting gdm.service"
+                systemctl start --no-block gdm.service
+            fi
         else
-            echo "qcom-fv-display-ondemand: no physical display connected; staying headless (gdm not started)"
+            set_seat0_headless 1
+            if systemctl is-active --quiet gdm.service; then
+                schedule_reap_timer 30s
+            else
+                echo "qcom-fv-display-ondemand: no physical display connected; staying headless (gdm not started, seat0 CanGraphical=no)"
+            fi
         fi
         ;;
     ensure-rdp-backend)
         rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
+        if scan_connected_display >/dev/null 2>&1 || has_active_seat0_user_gui_session; then
+            set_seat0_headless 0
+        else
+            set_seat0_headless 1
+        fi
         if [ -x /usr/local/sbin/qcom-fv-grd-setup.sh ]; then
             /usr/local/sbin/qcom-fv-grd-setup.sh
         fi
@@ -214,10 +358,20 @@ case "$cmd" in
             QCOM_FV_DISPLAY_LOCKED=1 exec flock -n "$LOCK_FILE" "$0" reap || exit 0
         fi
         if ! systemctl is-active --quiet gdm.service && ! systemctl is-active --quiet gnome-remote-desktop.service; then
+            if ! scan_connected_display >/dev/null 2>&1; then
+                set_seat0_headless 1
+            fi
             exit 0
         fi
         if conn=$(scan_connected_display); then
+            set_seat0_headless 0
             exit 0
+        fi
+        if ! has_active_seat0_user_gui_session; then
+            if [ -e "$SEAT0_GRAPHICAL_FLAG" ] || [ "$(get_seat0_can_graphical)" = "yes" ] || has_active_seat0_greeter_session; then
+                echo "qcom-fv-display-ondemand: no connected physical display; reaping idle local seat0 greeter"
+                set_seat0_headless 1
+            fi
         fi
         if has_active_rdp_traffic; then
             exit 0
@@ -235,6 +389,7 @@ case "$cmd" in
         else
             echo "display   : none connected"
         fi
+        echo "seat0     : CanGraphical=$(get_seat0_can_graphical)$([ ! -e "$SEAT0_GRAPHICAL_FLAG" ] && printf ' (headless)' || true)"
         echo "gdm       : $(systemctl is-active gdm.service 2>/dev/null || true)$([ -e "$MANUAL_STOP_FLAG" ] && printf ' (manual-stop)' || true)"
         echo "tty1      : $(systemctl is-active getty@tty1.service 2>/dev/null || true) (active_vt=$(cat /sys/class/tty/tty0/active 2>/dev/null || echo unknown))"
         echo "grd       : $(systemctl is-active gnome-remote-desktop.service 2>/dev/null || true)"
@@ -244,18 +399,29 @@ case "$cmd" in
     start|manual-start)
         rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
+        if find_connected_display cached >/dev/null 2>&1 || has_active_seat0_user_gui_session; then
+            set_seat0_headless 0
+        else
+            set_seat0_headless 1
+        fi
         systemctl start gdm.service
         ;;
     stop)
         rm -f "$MANUAL_STOP_FLAG"
         cancel_pending_reap
         systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        if ! scan_connected_display >/dev/null 2>&1; then
+            set_seat0_headless 1
+        fi
         restore_tty1_console
         ;;
     manual-stop)
         : > "$MANUAL_STOP_FLAG"
         cancel_pending_reap
         systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        if ! scan_connected_display >/dev/null 2>&1; then
+            set_seat0_headless 1
+        fi
         restore_tty1_console
         ;;
     *)
