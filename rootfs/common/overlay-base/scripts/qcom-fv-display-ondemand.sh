@@ -15,6 +15,7 @@ PUBLIC_RDP_PORT="${PUBLIC_RDP_PORT:-3389}"
 BACKEND_RDP_PORT="${BACKEND_RDP_PORT:-3390}"
 REAP_UNIT="qcom-fv-desktop-reap"
 LOCK_FILE="/run/qcom-fv-display-ondemand.lock"
+HOTPLUG_STAMP="/run/qcom-fv-display-hotplug.stamp"
 MANUAL_STOP_FLAG="/run/qcom-fv-gdm-manual-stop"
 SEAT0_GRAPHICAL_FLAG="/run/qcom-fv-seat0-graphical"
 
@@ -262,70 +263,108 @@ set_seat0_headless() {
 
 cmd="${1:-check}"
 case "$cmd" in
+    notify-hotplug)
+        stamp_tmp="${HOTPLUG_STAMP}.$$"
+        printf '%s %s\n' "$(cat /proc/uptime 2>/dev/null || echo 0)" "$$" > "$stamp_tmp" 2>/dev/null || true
+        mv -f "$stamp_tmp" "$HOTPLUG_STAMP" 2>/dev/null || true
+        /usr/bin/systemctl reset-failed qcom-fv-display-ondemand.service >/dev/null 2>&1 || true
+        exec /usr/bin/systemctl start --no-block qcom-fv-display-ondemand.service
+        ;;
     check)
         if command -v flock >/dev/null 2>&1 && [ "${QCOM_FV_DISPLAY_LOCKED:-0}" != "1" ]; then
-            QCOM_FV_DISPLAY_LOCKED=1 exec flock -n "$LOCK_FILE" "$0" check || exit 0
+            QCOM_FV_DISPLAY_LOCKED=1 flock -w 30 "$LOCK_FILE" "$0" check
+            exit $?
         fi
-        if systemctl is-active --quiet gdm.service; then
-            rm -f "$MANUAL_STOP_FLAG"
-            if [ -e "$SEAT0_GRAPHICAL_FLAG" ] && [ "$(get_seat0_can_graphical)" = "yes" ]; then
-                if conn=$(scan_connected_display); then
-                    cancel_pending_reap
+        pass=0
+        while [ "$pass" -lt 4 ]; do
+            pass=$((pass + 1))
+            stamp_before="$(cat "$HOTPLUG_STAMP" 2>/dev/null || true)"
+            if systemctl is-active --quiet gdm.service; then
+                rm -f "$MANUAL_STOP_FLAG"
+                if [ -e "$SEAT0_GRAPHICAL_FLAG" ] && [ "$(get_seat0_can_graphical)" = "yes" ]; then
+                    if conn=$(scan_connected_display); then
+                        if has_active_seat0_greeter_session || has_active_seat0_user_gui_session; then
+                            cancel_pending_reap
+                            stamp_after="$(cat "$HOTPLUG_STAMP" 2>/dev/null || true)"
+                            if [ "$stamp_after" != "$stamp_before" ]; then
+                                continue
+                            fi
+                            exit 0
+                        fi
+                    else
+                        schedule_reap_timer 15s
+                        stamp_after="$(cat "$HOTPLUG_STAMP" 2>/dev/null || true)"
+                        if [ "$stamp_after" != "$stamp_before" ] || scan_connected_display >/dev/null 2>&1; then
+                            continue
+                        fi
+                        exit 0
+                    fi
+                fi
+            elif [ -e "$MANUAL_STOP_FLAG" ]; then
+                if ! scan_connected_display >/dev/null 2>&1; then
+                    set_seat0_headless 1
+                fi
+                echo "qcom-fv-display-ondemand: gdm manually stopped; skipping hotplug auto-start"
+                exit 0
+            fi
+            max_retries=3
+            if is_post_boot_hotplug; then
+                max_retries=5
+            fi
+            conn=""
+            if ! conn=$(find_connected_display reprobe); then
+                # Ride through monitor warm-reboot No-Signal->Standby HPD low pulses,
+                # deep-standby monitor scaler wakeups, and Type-C Hub DP->HDMI training delay.
+                retry=0
+                while [ "$retry" -lt "$max_retries" ]; do
+                    sleep 1
+                    if conn=$(find_connected_display reprobe); then
+                        break
+                    fi
+                    retry=$((retry + 1))
+                done
+            fi
+            if [ -n "$conn" ]; then
+                wait_fbcon_settled
+                case "$conn" in
+                    *DP-*)
+                        # Let Type-C Hub PD/SuperSpeed/DP Alt-Mode link re-negotiation finish
+                        # before Mutter grabs KMS master on /dev/dri/card0.
+                        if is_post_boot_hotplug; then
+                            sleep 2
+                            conn=$(find_connected_display reprobe || true)
+                        fi
+                        ;;
+                esac
+            fi
+            if [ -n "$conn" ]; then
+                cancel_pending_reap
+                was_graphical="$(get_seat0_can_graphical)"
+                set_seat0_headless 0
+                if systemctl is-active --quiet gdm.service; then
+                    if [ "$was_graphical" = "yes" ] && ! has_active_seat0_greeter_session && ! has_active_seat0_user_gui_session; then
+                        set_seat0_headless 1
+                        set_seat0_headless 0
+                    fi
+                    echo "qcom-fv-display-ondemand: detected connected display ($conn); enabled seat0 local greeter on running gdm.service"
                 else
-                    schedule_reap_timer 15s
+                    echo "qcom-fv-display-ondemand: detected connected display ($conn); starting gdm.service"
+                    systemctl start --no-block gdm.service
                 fi
                 exit 0
             fi
-        elif [ -e "$MANUAL_STOP_FLAG" ]; then
-            if ! scan_connected_display >/dev/null 2>&1; then
-                set_seat0_headless 1
-            fi
-            echo "qcom-fv-display-ondemand: gdm manually stopped; skipping hotplug auto-start"
-            exit 0
-        fi
-        conn=""
-        if ! conn=$(find_connected_display reprobe); then
-            # Ride through monitor warm-reboot No-Signal->Standby HPD low pulses
-            # and Type-C Hub DP Alt-Mode -> HDMI downstream HPD link-training delay.
-            retry=0
-            while [ "$retry" -lt 3 ]; do
-                sleep 1
-                if conn=$(find_connected_display reprobe); then
-                    break
-                fi
-                retry=$((retry + 1))
-            done
-        fi
-        if [ -n "$conn" ]; then
-            wait_fbcon_settled
-            case "$conn" in
-                *DP-*)
-                    # Let Type-C Hub PD/SuperSpeed/DP Alt-Mode link re-negotiation finish
-                    # before Mutter grabs KMS master on /dev/dri/card0.
-                    if is_post_boot_hotplug; then
-                        sleep 2
-                        conn=$(find_connected_display reprobe || true)
-                    fi
-                    ;;
-            esac
-        fi
-        if [ -n "$conn" ]; then
-            cancel_pending_reap
-            set_seat0_headless 0
-            if systemctl is-active --quiet gdm.service; then
-                echo "qcom-fv-display-ondemand: detected connected display ($conn); enabled seat0 local greeter on running gdm.service"
-            else
-                echo "qcom-fv-display-ondemand: detected connected display ($conn); starting gdm.service"
-                systemctl start --no-block gdm.service
-            fi
-        else
             set_seat0_headless 1
+            stamp_after="$(cat "$HOTPLUG_STAMP" 2>/dev/null || true)"
+            if [ "$stamp_after" != "$stamp_before" ] || scan_connected_display >/dev/null 2>&1; then
+                continue
+            fi
             if systemctl is-active --quiet gdm.service; then
                 schedule_reap_timer 30s
             else
                 echo "qcom-fv-display-ondemand: no physical display connected; staying headless (gdm not started, seat0 CanGraphical=no)"
             fi
-        fi
+            exit 0
+        done
         ;;
     ensure-rdp-backend)
         rm -f "$MANUAL_STOP_FLAG"
@@ -355,7 +394,8 @@ case "$cmd" in
         ;;
     reap)
         if command -v flock >/dev/null 2>&1 && [ "${QCOM_FV_DISPLAY_LOCKED:-0}" != "1" ]; then
-            QCOM_FV_DISPLAY_LOCKED=1 exec flock -n "$LOCK_FILE" "$0" reap || exit 0
+            QCOM_FV_DISPLAY_LOCKED=1 flock -w 30 "$LOCK_FILE" "$0" reap
+            exit $?
         fi
         if ! systemctl is-active --quiet gdm.service && ! systemctl is-active --quiet gnome-remote-desktop.service; then
             if ! scan_connected_display >/dev/null 2>&1; then
@@ -381,6 +421,12 @@ case "$cmd" in
         fi
         echo "qcom-fv-display-ondemand: no connected display, no RDP traffic, and no logged-in desktop sessions; stopping gnome-remote-desktop.service and gdm.service"
         systemctl stop gnome-remote-desktop.service gdm.service 2>/dev/null || true
+        if conn=$(scan_connected_display); then
+            echo "qcom-fv-display-ondemand: display ($conn) connected during reap teardown; restarting gdm.service"
+            set_seat0_headless 0
+            systemctl start --no-block gdm.service
+            exit 0
+        fi
         restore_tty1_console
         ;;
     status)
@@ -425,7 +471,7 @@ case "$cmd" in
         restore_tty1_console
         ;;
     *)
-        echo "Usage: $0 [check|ensure-rdp-backend|schedule-reap [delay]|reap|status|start|manual-start|stop|manual-stop]" >&2
+        echo "Usage: $0 [notify-hotplug|check|ensure-rdp-backend|schedule-reap [delay]|reap|status|start|manual-start|stop|manual-stop]" >&2
         exit 2
         ;;
 esac
