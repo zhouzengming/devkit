@@ -22,7 +22,7 @@
 ## 2. 前置准备：备份原厂数据、底层分区与准备固件
 
 > [!WARNING]
-> **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。
+> **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份普通用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。若原系统带有 AidLux 激活凭证（位于 `/etc/opt/aidlux` 与 `/mmkv`），运行 `build_9008_bundle.py` 时会自动调用 `aidlux_license.py` 将其归档至 `resources/fv01/recovery/aidlux-license-<serial>/`（单独刷机前也可运行 `tools/audit/aidlux_license.py --board fv01 --backup`），日后刷回官方原厂系统后可通过 `tools/audit/aidlux_license.py --board fv01 --restore` 恢复。
 
 在对开发板执行任何配置修改前，先在运行原厂系统的开发板上通过单线 USB ADB（或 `--host` SSH）完成全盘 GPT 与底层固件分区的只读备份：
 

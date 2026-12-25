@@ -11,6 +11,7 @@ tools/
 ├── setup_env.py                     # 一键初始化宿主机 .venv、NTFS 大小写敏感子仓检出及板端持久化隔离编译沙箱 (--prepare-board)
 ├── audit/
 │   ├── backup_board.py              # 通过 USB ADB 或 SSH 流式只读备份全量底层引导分区与主备 GPT（含二次读取 SHA-256 校验）
+│   ├── aidlux_license.py            # 原厂 AidLux 激活授权凭证只读检查、按序列号独立归档备份与刷回原厂后一键恢复工具
 │   ├── prepare_firehose_recovery.py # 从原厂 ROM 包提取 Firehose programmer 并核对 rawprogram XML 与 GPT 扇区几何
 │   └── validate_board_port.py       # 双板通用离线校验设备树保留内存、外设绑定、固件完备性及原厂 DTBO 隔离效果
 ├── bootimg/
@@ -59,8 +60,10 @@ python tools/setup_env.py --check-only --prepare-board
 python tools/setup_env.py --prepare-board
 .\.venv\Scripts\python.exe tools\setup_env.py --skip-venv --skip-kernel-repo --skip-uboot-repo --export-buildroot
 
-# 1. 只读备份开发板全量底层分区与提取板载固件（均支持单线 USB --adb 或 SSH --host）
+# 1. 只读备份开发板全量底层分区、备份/恢复原厂 AidLux 永久激活凭证及提取板载固件
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --backup
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --restore
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
 
 # 2. 离线校验编译生成的设备树、固件暂存区与原厂 DTBO 叠加安全性

@@ -2152,6 +2152,7 @@ def main() -> int:
         "isolated_board_buildroot": buildroot_dir if need_buildroot else None,
         "persistent_board_buildroot": True,
         "auto_partition_backup": auto_backup_needed,
+        "auto_aidlux_license_backup": bool(need_board and not args.skip_backup),
         "out_dir": str(out_dir),
         "rootfs_img": str(rootfs_img),
         "system_partition_bytes": sys_bytes,
@@ -2377,7 +2378,7 @@ def main() -> int:
         run_host_py("tools/setup_env.py", prep_args, timeout_s=960)
 
     # ------------------------------------------------------------------
-    # Stage 1: Read-Only Partition Backup (if missing) & Firmware Staging
+    # Stage 1: Read-Only Partition & Stock AidLux License Backup + Firmware Staging
     # ------------------------------------------------------------------
     if auto_backup_needed:
         print(f"[1a/6] Capturing read-only partition & GPT backup from live {board} board -> resources/{board}/recovery/ ...", flush=True)
@@ -2392,6 +2393,21 @@ def main() -> int:
                 bkp_args.extend(["--adb-serial", args.adb_serial])
         run_host_py("tools/audit/backup_board.py", bkp_args, timeout_s=1800)
         fw_sources = discover_default_firmware_sources(board)
+
+    aidlux_lic_banner = ""
+    if need_board and not args.skip_backup:
+        lic_args = ["--board", board, "--backup", "--if-present", "--sudo-pass", args.sudo_pass]
+        if args.host:
+            lic_args.extend(["--host", args.host, "--user", args.user])
+            if args.ssh_key:
+                lic_args.extend(["--ssh-key", args.ssh_key])
+        else:
+            lic_args.append("--adb")
+            if args.adb_serial:
+                lic_args.extend(["--adb-serial", args.adb_serial])
+        aidlux_lic_banner = run_host_py("tools/audit/aidlux_license.py", lic_args, timeout_s=120)
+        if aidlux_lic_banner:
+            print(aidlux_lic_banner, flush=True)
 
     fw_stage_dir = REPO_ROOT / "firmware" / "staging" / board
     fw_clean, fw_manifest_sha = is_firmware_staged_cleanly(board, fw_stage_dir)
@@ -3431,6 +3447,8 @@ echo "ROOTFS_READY"
         shutil.rmtree(scratch_img_dir / tmp_sub, ignore_errors=True)
 
     print(asm_out, flush=True)
+    if aidlux_lic_banner and "Restore command" in aidlux_lic_banner:
+        print(aidlux_lic_banner, flush=True)
     if effective_qairt_src and not args.skip_rootfs:
         print(
             f"[qairt] QAIRT {effective_qairt_ver} is bundled at /opt/qcom/aistack/qairt/{effective_qairt_ver}. "

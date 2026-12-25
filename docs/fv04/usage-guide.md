@@ -31,13 +31,17 @@ PBL (Boot ROM)
 ## 2. 前置准备：备份原厂数据、底层分区与提取板载固件
 
 > [!WARNING]
-> **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。
+> **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份普通用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。针对出厂预装 AidLux 软件栈且带有单板永久激活证书（位于根分区 `/etc/opt/aidlux` 与 `/mmkv`）的零售版犀牛派 X1 / FV04，运行 `build_9008_bundle.py` 时会自动调用 `aidlux_license.py` 检测并按序列号独立归档至 `resources/fv04/recovery/aidlux-license-<serial>/`（单独刷机前也可手动运行 `aidlux_license.py --board fv04 --backup`）。
 
-首次连接运行原厂 Ubuntu 或原厂 Qualcomm Linux（`LE`）系统的 FV04 / 犀牛派 X1 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
+首次连接运行原厂 Ubuntu 或原厂 Qualcomm Linux（`LE`）系统的 FV04 / 犀牛派 X1 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT、全量底层固件分区及原厂 AidLux 激活授权备份，并提取运行主线内核所需的闭源固件：
 
 ```powershell
 # 1. 流式只读备份全量底层引导分区与全盘 GPT（自动执行前后二次读取 SHA-256 校验）
 .\.venv\Scripts\python.exe tools\audit\backup_board.py --board fv04 --adb
+
+# （可选）若运行原厂 AidLux 系统，备份单板永久激活凭证；日后刷回官方原厂 AidLux 系统后传 --restore 一键恢复永久激活
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --backup
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --restore
 
 # 2. 只读提取并合并板载闭源固件及 HDMI AudioReach 音频拓扑（输出至 firmware/staging/fv04/）
 .\.venv\Scripts\python.exe tools\firmware\stage_board_firmware.py --board fv04 --adb
@@ -92,7 +96,7 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，由宿主机预拉取海外资源，板端保持境内直连或离线不变）。脚本会自动串行完成：实机全量分区只读备份（原厂非 root `adbd` 下自动通过内置 `su` 获取读取权限）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 则自动切换至 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层现编 `qcom-va-driver` 与定制版 `resources` 监视器（`ungoogled-chromium` 默认不装，仅在传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包。默认开启 `--resume` 断点续跑与 `*-cache/` 缓存，中断后重跑原命令即可继续（详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，由宿主机预拉取海外资源，板端保持境内直连或离线不变）。脚本会自动串行完成：实机全量分区只读备份（原厂非 root `adbd` 下自动通过内置 `su` 获取读取权限）与原厂 AidLux 激活凭证自动检测归档（若存在则保存至 `resources/fv04/recovery/aidlux-license-<serial>/` 并打印恢复命令）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 则自动切换至 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层现编 `qcom-va-driver` 与定制版 `resources` 监视器（`ungoogled-chromium` 默认不装，仅在传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包。默认开启 `--resume` 断点续跑与 `*-cache/` 缓存，中断后重跑原命令即可继续（详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 仅依靠实机备份目录 `resources/fv04/recovery/device-backup-*` 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（脚本自动从实机备份裁切全部 LUN 1..4 签名固件、从 `release/shared/` 或 GitHub Releases 校验获取 `xbl_s_devprg_ns.melf` 编程器，并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-kalama` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。

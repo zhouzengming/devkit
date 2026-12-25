@@ -102,8 +102,8 @@ sudo /usr/local/sbin/reboot_to_bootloader_clean          # [双板] 单线有序
 
 > [!WARNING]
 > **刷机前请务必备份原机内数据**：
-> 1. **导出用户个人与业务文件**：执行 9008 整包刷写会重写主根分区与用户数据区，原机系统内的个人文件、项目代码、环境配置及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。仓库提供的 [`tools/audit/backup_board.py`](tools/audit/backup_board.py) 仅只读备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份原系统内的用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据拷贝至宿主机。
-> 2. **留存本机底层分区备份**：首次执行持久化引导切换或 9008 刷机前，请确认 `resources/<board>/recovery/` 下已留存本机全盘 GPT 与底层分区备份（运行 `build_9008_bundle.py` 时若检测到本地尚无备份会自动先行备份）。生成的 9008 刷机包会将 `persist`、`factory`、`cdt`、`ddr`、`modemst*`、`fsg`、`secdata` 等单板出厂校准与身份分区保持 `filename=""` 留空保护不覆写（6-LUN 整包刷写时 `flash_9008.py` 默认仅清零 `ddr` 首部 `20 KiB` 触发内存重训练，传 `--keep-ddr-training` 可原样保留），留存本地原始备份可用于后续随时回退原厂引导链。
+> 1. **导出用户个人与业务文件**：执行 9008 整包刷写会重写主根分区与用户数据区，原机系统内的个人文件、项目代码、环境配置及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。仓库提供的 [`tools/audit/backup_board.py`](tools/audit/backup_board.py) 仅只读备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份原系统内的用户个人文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据拷贝至宿主机。
+> 2. **留存本机底层分区与原厂 AidLux 授权备份**：首次执行持久化引导切换或 9008 刷机前，请确认 `resources/<board>/recovery/` 下已留存本机全盘 GPT 与底层分区备份（运行 `build_9008_bundle.py` 时若检测到本地尚无备份会自动先行备份）。针对出厂预装 AidLux 软件栈的零售板（如犀牛派 X1），其绑定芯片序列号与有线 MAC 的永久激活证书存放在根分区 `/etc/opt/aidlux` 与 `/mmkv` 下，`build_9008_bundle.py` 在连接在线开发板时会自动调用 [`tools/audit/aidlux_license.py`](tools/audit/aidlux_license.py) 检测并归档至 `resources/<board>/recovery/aidlux-license-<serial>/`（单独刷机前也可手动运行 `.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board <board> --backup`）；日后刷回官方原厂 AidLux 系统后，执行 `.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board <board> --restore` 即可恢复永久激活状态。生成的 9008 刷机包会将 `persist`、`factory`、`cdt`、`ddr`、`modemst*`、`fsg`、`secdata` 等单板出厂校准与身份分区保持 `filename=""` 留空保护不覆写（6-LUN 整包刷写时 `flash_9008.py` 默认仅清零 `ddr` 首部 `20 KiB` 触发内存重训练，传 `--keep-ddr-training` 可原样保留），留存本地原始备份可用于后续随时回退原厂引导链。
 
 由于闭源固件、子仓源码与编译产物不随本仓库直接分发（`kernel/linux/`、`firmware/staging/`、`release/` 均在 `.gitignore` 中），可根据需求选择**全流程一键脚本**或**分模块手动构建试跑**。
 

@@ -24,6 +24,7 @@ python tools/setup_env.py --prepare-board
 - `tools/setup_env.py`：一键初始化宿主机 `.venv`、Git `LF` 配置、Windows NTFS 大小写敏感子仓检出及在线开发板 `/var/tmp/devkit-buildroot` 持久化隔离编译沙箱工具（支持 `--check-only` 只读审计）；
 - `tools/audit/`：
   - `backup_board.py`：通过单根 USB ADB（`--adb`）或 SSH（`--host`）从运行中的开发板流式只读备份全量底层引导分区（含 `320 MiB` `modem_a/b`、`dtbo_a/b`、`logfs`、`devcfg_a/b` 等）与全盘主备 GPT，自动做前后二次读取 SHA-256 校验；
+  - `aidlux_license.py`：双板通用（`--board {fv01,fv04}`）原厂 AidLux 激活授权只读检查（`--check`）、按单板序列号独立归档备份（`--backup`，输出至 `resources/<board>/recovery/aidlux-license-<serial>/`）及刷回原厂 AidLux 系统后的一键核验恢复工具（`--restore`）；
   - `prepare_firehose_recovery.py`：从原厂刷机包提取 Firehose programmer（`prog_firehose_*.elf` / `xbl_s_devprg_*.melf`）并核对 `rawprogram*.xml` 与实机 GPT 扇区几何一致性；
   - `validate_board_port.py`：双板通用（`--board {fv01,fv04}`）离线校验设备树保留内存覆盖、外设绑定、固件完备性及原厂 `dtbo_a` `fdtoverlay` 符号隔离叠加。
 - `tools/bootimg/`：
@@ -44,7 +45,7 @@ python tools/setup_env.py --prepare-board
   - `steam_headless_display.py` / `steam_link_wayland.py`：GNOME Wayland 无实体屏按需 `1920×1080@60` 虚拟显示器用户服务管理脚本及 FV04 Steam Link PipeWire SHM 采集串流入口安装工具；
   - `build_loop_trial_initramfs.sh`：双板通用（`--board {fv01,fv04}`）零刷写 Loop 镜像试跑 `initramfs` 构建脚本。
 - `tools/release/`（目录规范见 [`../../release/README.md`](../../release/README.md)）：
-  - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失基础用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱；`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
+  - `build_9008_bundle.py`：双板通用（`--board {fv01,fv04}`）端到端一键 9008 刷机包总控构建工具，若 `resources/<board>/recovery/` 尚无实机分区备份会自动先调用 `backup_board.py` 完成只读备份，且每次连接在线开发板时均会自动检测是否存有原厂 AidLux 栈与激活证书（若存在则按序列号归档至 `resources/<board>/recovery/aidlux-license-<serial>/` 并在构建开始与结束摘要处打印恢复命令），随后在在线开发板的 `/var/tmp/devkit-buildroot` 持久化隔离沙箱内完成主线内核编译、开源 U-Boot 编译、缺失基础用户态 `.deb`（`qcom-va-driver` 与定制版 `resources`，运行在临时 `overlayfs` 层不污染持久沙箱；`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）自动现编、Ubuntu 26.04 `ext4` 根分区装机脱敏与 `e2fsck` 校验，按 `SEEK_DATA` 仅回传实际已分配区间后归档更新 `release/<board>/` 并组装校验 6-LUN 9008 刷机包（支持 `--dry-run` 与 `--skip-*` 分阶段复用）；
   - `stage_board_release.py`：双板通用定型产物归档工具，按 `release/<board>/{kernel,bootloader,packages}/` 固定结构归位构建产物、联动校验 `.dtb` 并自动生成 `SHA256SUMS.txt`；
   - `assemble_9008_package.py`：双板通用 9008 初始刷机包组装与离线校验工具，基于 `firmware/manifests/9008/<board>/` 纯文本清单合成 GPT、从实机备份（`*_a.bin` / `logfs.bin`）直接裁切提取全量底层分区镜像、按清单锁定的 SHA-256 自动从本地 `release/shared/` 或 GitHub Releases 获取 9008 签名 RAM 编程器（`xbl_s_devprg_ns.melf` / `prog_firehose_ddr.elf`，也支持 `--programmer` 离线覆盖，无需下载解压多 GB 原厂 ROM 目录）、按块分配位图切分 `ext4` 根分区并保护全部单板校准分区；
   - `flash_9008.py`：双板通用 9008（Sahara + Firehose）命令行烧录与 UFS 3.1 `Provision` 工具（支持独立随包分发；包内 `rawprogram*.xml` 保持全部单板校准分区留空保护，6-LUN 整包刷写时脚本默认动态清零 `ddr` 分区前 5 扇区 20 KiB 触发 XBL 重新训练内存以适配不同批次颗粒与跨固件迁移，也可传入 `--keep-ddr-training` 保留原训练缓存，`--system-only` 模式默认不触碰 `ddr`）。
@@ -55,7 +56,7 @@ python tools/setup_env.py --prepare-board
 
 ---
 
-## 2. 原厂分区备份、恢复包审计与移植静态校验（`tools/audit/`）
+## 2. 原厂分区备份、AidLux 授权归档与移植静态校验（`tools/audit/`）
 
 在对开发板执行首次底层持久化变更前，通过单线 USB ADB（或 `--host` SSH）从运行中的开发板流式只读备份全量底层分区与全盘 GPT（不对目标块设备做任何写操作）：
 
@@ -63,6 +64,11 @@ python tools/setup_env.py --prepare-board
 .\.venv\Scripts\python.exe tools\audit\backup_board.py `
   --board fv04 `
   --adb
+
+# 若板上运行原厂 AidLux 系统，单独只读核查或按序列号归档根分区内的激活凭证（build_9008_bundle.py 会自动调用）；刷回原厂系统后传 --restore 恢复永久授权
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --check
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --backup
+.\.venv\Scripts\python.exe tools\audit\aidlux_license.py --board fv04 --restore
 ```
 
 从 `resources/<board>/roms/` 下的原厂刷机包提取 Firehose programmer 并与备份 GPT 交叉核对分区扇区范围：
