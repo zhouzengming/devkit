@@ -1,6 +1,6 @@
 # 开源引导加载器与 UEFI 构建指南 (`uefi/`)
 
-仓库 [`../../uefi/`](../../uefi/) 目录采用与 `kernel/` 一致的**单仓多板架构**：两款开发板共用的上游开源 U-Boot `2026.10` 统一维护在独立子仓 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（默认分支 `qcom-fv/2026.10`，基于 `qualcomm-linux/u-boot` `qcom-next-v2026.10-20261115`），并在本目录配套维护 `/boot/extlinux/extlinux.conf` 模板、FV01 `TF-A` / `OP-TEE` 补丁以及一份待实机验证的 FV01 Project Mu UEFI 离线草案；双板统一构建与镜像封装脚本位于 [`../../tools/bootimg/build_uboot.sh`](../../tools/bootimg/build_uboot.sh)。
+仓库 [`../../uefi/`](../../uefi/) 目录采用与 `kernel/` 一致的**单仓多板架构**：FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) 共用的上游开源 U-Boot `2026.10` 统一维护在独立子仓 [`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)（默认分支 `qcom-fv/2026.10`，基于 `qualcomm-linux/u-boot` `qcom-next-v2026.10-20261115`），并在本目录配套维护 `/boot/extlinux/extlinux.conf` 模板、FV01 `TF-A` / `OP-TEE` 补丁以及一份待实机验证的 FV01 Project Mu UEFI 离线草案；统一构建与镜像封装脚本位于 [`../../tools/bootimg/build_uboot.sh`](../../tools/bootimg/build_uboot.sh)。
 
 ---
 

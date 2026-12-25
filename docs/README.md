@@ -7,12 +7,12 @@
 ## 目录结构与阅读导航
 
 ### 硬件参考手册
-- [`hardware-reference.md`](hardware-reference.md)：FV01 (`QCS6490`) 与 FV04 (`QCS8550`) 硬件规格对照表、存储分区布局、I2C/UART/SPI 总线地址、40-Pin 排针及关键外设 GPIO 速查表。
+- [`hardware-reference.md`](hardware-reference.md)：FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) 硬件规格对照表、存储分区布局、I2C/UART/SPI 总线地址、40-Pin 排针及关键外设 GPIO 速查表。
 
 ### 板级端到端使用指南（按目标开发板查阅）
 - [`fv01/usage-guide.md`](fv01/usage-guide.md)：FV01 原厂分区备份、`fastboot boot` 内存引导、开源 `TF-A + OP-TEE + U-Boot 2026.10`（原生 EL2 `/dev/kvm`）部署、`fv01-dtoverlay` 40-Pin 扩展配置与日常调试说明。
 - [`fv01/project-mu-uefi-guide.md`](fv01/project-mu-uefi-guide.md)：**（待实现 / 尚未在 FV01 实机开发验证）** 基于 `Mu-Silicium` 的二级 EDK2 UEFI + ACPI 6.4 桌面引导离线设计草案与后续上板联调步骤。
-- [`fv04/usage-guide.md`](fv04/usage-guide.md)：FV04 原厂分区备份、原厂 `5.15` 与主线双内核无损试跑、开源 `U-Boot 2026.10`（`uefi_a`）与 Ubuntu 26.04 LTS 部署、音频/风扇/浏览器 VPU 硬解、Gunyah 虚拟机与按需部署原生 ARM64 Steam/FEX 使用说明。
+- [`fv04/usage-guide.md`](fv04/usage-guide.md)：FV04 与犀牛派 X1 (`RhinoPi-X1`) 原厂分区备份、原厂 `5.15` 与主线双内核无损试跑、开源 `U-Boot 2026.10`（`uefi_a`）与 Ubuntu 26.04 LTS 部署、音频/风扇/浏览器 VPU 硬解、Gunyah 虚拟机与按需部署原生 ARM64 Steam/FEX 使用说明。
 
 ### 工程模块构建与工具指南（按子系统查阅）
 - [`modules/kernel.md`](modules/kernel.md)：检出 [`zhouzengming/linux`](https://github.com/zhouzengming/linux)（`qcom-fv/7.3.1`）及编译双板主线内核、设备树与 `.deb` 包。

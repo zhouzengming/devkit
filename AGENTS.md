@@ -1,6 +1,6 @@
 # AGENTS.md — DevKit 工作区规范与存放准则
 
-本文件定义 AI Agent 在 `DevKit` 工作区开展 `fv01`（QCS6490）与 `fv04`（QCS8550）开发、调试与文档维护时必须遵守的**目录存放逻辑、架构约束、实机安全红线与环境规程**。工作区提示词规则文件仅保留本 `AGENTS.md`（请勿新建重复的 `AGENT.md` 或 `CLAUDE.md`）。
+本文件定义 AI Agent 在 `DevKit` 工作区开展 `fv01`（QCS6490）与 `fv04`（QCS8550，原生覆盖 FV04 与犀牛派 X1 `RhinoPi-X1`）开发、调试与文档维护时必须遵守的**目录存放逻辑、架构约束、实机安全红线与环境规程**。工作区提示词规则文件仅保留本 `AGENTS.md`（请勿新建重复的 `AGENT.md` 或 `CLAUDE.md`）。
 
 ---
 

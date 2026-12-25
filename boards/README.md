@@ -9,7 +9,7 @@
 | 文件 | 适用开发板 | 说明 |
 | :--- | :--- | :--- |
 | [`fv01.yaml`](fv01.yaml) | AidLux / FAIOT **FV01** (`QCS6490` / `A6490PF1` / `A6490BF1`) | 定义 `kodiak` SoC 标识、Legacy Boot `v0` 装载地址与 XPU 窗口上限、默认 `cmdline`、内核/U-Boot 子仓配置及连接默认值 |
-| [`fv04.yaml`](fv04.yaml) | AidLux / FAIOT **FV04** (`QCS8550` / `A8550PF1` / `A8550BF1`) | 定义 `kalama` SoC 标识、Android Boot `v2` / GKI `v4` 参数、默认 `cmdline`、内核/U-Boot 子仓配置及连接默认值 |
+| [`fv04.yaml`](fv04.yaml) | AidLux / FAIOT **FV04 & 犀牛派 X1** (`QCS8550` / `RhinoPi-X1` / `A8550PF1` / `A8550BF1`) | 定义 `kalama` SoC 标识、Android Boot `v2` / GKI `v4` 参数、默认 `cmdline`、内核/U-Boot 子仓配置及连接默认值 |
 
 > 两份 YAML 严格保持 **8 个顶级段落、58 个字段名与键顺序 100% 一致**（仅字段取值随硬件平台变化），方便工具统一解析与新增板型扩展。
 

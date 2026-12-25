@@ -1,6 +1,6 @@
 # 主线 Linux 内核检出与构建指南 (`kernel/`)
 
-仓库 `kernel/` 目录遵循 **主线 Linux `arch/arm64` Multiplatform 单仓多板维护规范**，在同一代码分支中统一维护 FV01 (`QCS6490` / `sc7280`) 与 FV04 (`QCS8550` / `sm8550`) 的主线内核支持。
+仓库 `kernel/` 目录遵循 **主线 Linux `arch/arm64` Multiplatform 单仓多板维护规范**，在同一代码分支中统一维护 FV01 (`QCS6490` / `sc7280`) 与 FV04 / 犀牛派 X1 (`QCS8550` / `sm8550`) 的主线内核支持。
 
 ---
 

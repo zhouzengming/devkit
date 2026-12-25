@@ -1,6 +1,6 @@
-# FV04 (`QCS8550`) 系统构建、引导切换与使用指南
+# FV04 / 犀牛派 X1 (`QCS8550`) 系统构建、引导切换与使用指南
 
-本指南说明如何在 **FV04 (`A8550PF1` / `A8550BF1`，Qualcomm `QCS8550` / `KalamaP`)** 开发板上完成原厂分区备份、闭源固件提取、主线 Linux 内核临时引导、开源 `U-Boot 2026.10` 与 Ubuntu 26.04 LTS 持久化部署、9008 整包刷机以及各项板载硬件功能的日常使用。
+本指南说明如何在 **FV04 (`A8550PF1` / `A8550BF1`)** 与 **犀牛派 X1 (`RhinoPi-X1`)**（Qualcomm `QCS8550` / `KalamaP`，仓库脚本参数统一使用 `--board fv04`）开发板上完成原厂分区备份、闭源固件提取、主线 Linux 内核临时引导、开源 `U-Boot 2026.10` 与 Ubuntu 26.04 LTS 持久化部署、9008 整包刷机以及各项板载硬件功能的日常使用。
 
 > 详细的硬件规格、I2C/UART/SPI 总线地址及 GPIO 引脚定义请查阅 [`../hardware-reference.md`](../hardware-reference.md)。
 
@@ -33,7 +33,7 @@ PBL (Boot ROM)
 > [!WARNING]
 > **刷机前请先导出板内个人与业务数据**：后续执行 9008 整包刷写会重写主根分区与用户数据区，原系统内的用户文件、代码及容器数据（如 `/home`、`/data`、`/overlay`）会被**全部清空**。下方的 `backup_board.py` 仅备份全盘 GPT 与底层引导、固件及单板校准分区（默认跳过 `system`、`rootfs`、`userdata` 等大容量数据分区），**不会备份用户文件**；刷机前请先通过 `adb pull` 或 `scp` 将板内需保留的数据备份至宿主机。
 
-首次连接运行原厂 Ubuntu（含同源犀牛派 X1 官方 Ubuntu）或原厂 Qualcomm Linux（`LE`）系统的 FV04 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
+首次连接运行原厂 Ubuntu 或原厂 Qualcomm Linux（`LE`）系统的 FV04 / 犀牛派 X1 开发板时，可通过单根 USB ADB（或 `--host` SSH）完成全盘 8 个 UFS LUN 的主备 GPT 及全量底层固件分区备份，并提取运行主线内核所需的闭源固件：
 
 ```powershell
 # 1. 流式只读备份全量底层引导分区与全盘 GPT（自动执行前后二次读取 SHA-256 校验）

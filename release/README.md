@@ -22,7 +22,7 @@ release/
 │   ├── bootloader/                    # 板端源码现编开源 EL2 引导链产物（bl2.mbn / bl31.bin / tee-raw.bin / fip.elf）
 │   ├── packages/                      # 板端定制 .deb 软件包（qcom-va-driver、resources、ungoogled-chromium 等）
 │   └── SHA256SUMS.txt                 # 脚本自动生成的统一 SHA-256 校验清单
-└── fv04/                              # FV04 (QCS8550) 定型产物
+└── fv04/                              # FV04 / 犀牛派 X1 (QCS8550) 定型产物
     ├── kernel/                        # Image*、*.dtb、boot*.img、*.manifest.json 及 overlays/*.dtbo
     ├── bootloader/                    # 开源 U-Boot 2026.10 产物（u-boot-fv04-{uefi.mbn,chainload.img}）
     ├── packages/                      # 板端定制 .deb 软件包（qcom-va-driver、resources、ungoogled-chromium 等）

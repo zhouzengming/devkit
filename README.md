@@ -1,16 +1,16 @@
-# FV01 & FV04 开源固件与主线 Linux 移植
+# FV01 / FV04 / 犀牛派 X1 开源固件与主线 Linux 移植
 
-本仓库提供 **FV01 (`QCS6490`)** 与 **FV04 (`QCS8550`)** 两款同源载板边缘计算开发板的完整系统构建与配置工具链，包含主线 Linux 内核构建指引、板载闭源固件提取脚本、开源引导加载器（U-Boot / TF-A，以及待实机开发验证的 Project Mu UEFI 草案）及 Ubuntu 26.04 LTS ARM64 根文件系统配置包。
+本仓库提供 **FV01 (`QCS6490`)** 与 **FV04 / 犀牛派 X1 (`QCS8550`，对应型号 `RhinoPi-X1` / `A8550BF1` / `A8550PF1`，构建与刷机参数统一使用 `--board fv04`)** 同源载板边缘计算开发板的完整系统构建与配置工具链，包含主线 Linux 内核构建指引、板载闭源固件提取脚本、开源引导加载器（U-Boot / TF-A，以及待实机开发验证的 Project Mu UEFI 草案）及 Ubuntu 26.04 LTS ARM64 根文件系统配置包。
 
 ---
 
 ## 1. 适用硬件概览
 
-| 项目 | FV01 (`fv01`) | FV04 (`fv04`) |
+| 项目 | FV01 (`fv01`) | FV04 / 犀牛派 X1 (`fv04`) |
 | :--- | :--- | :--- |
-| **整机 / 裸板型号** | `A6490BF1` / `A6490PF1` | `A8550BF1` / `A8550PF1` |
+| **整机 / 裸板型号** | `A6490BF1` / `A6490PF1` | `RhinoPi-X1`（犀牛派 X1）/ `A8550BF1` / `A8550PF1` |
 | **处理器 (SoC)** | Qualcomm `QCS6490` (`sc7280` / `kodiak`) | Qualcomm `QCS8550` (`sm8550` / `kalama`) |
-| **CPU / 内存** | `4×A55 + 4×A78`（8 GiB LPDDR4X/5） | `3×A510 + 2×A715 + 2×A710 + 1×X3`（16 GiB LPDDR5X） |
+| **CPU / 内存** | `4×A55 + 4×A78`（8 GiB LPDDR4X/5） | `3×A510 + 2×A715 + 2×A710 + 1×X3`（U-Boot 按芯片 SMEM 原生适配 8 核 / 6 核规格与 16 / 24 GiB LPDDR5X） |
 | **GPU / VPU / NPU** | Adreno 643 / `qcom-venus` / Hexagon HTP `v68` | Adreno 740 / `qcom-iris` / Hexagon HTP `v73` |
 | **无线连接** | `WCN6855`（Wi-Fi 6E + BT 5.2） | `WCN7850`（Wi-Fi 7 + BT 5.4） |
 | **载板公共外设** | `PCIe1` 扩展 M.2 NVMe、Renesas USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、全功能 Type-C、`WCD938x` 音频及 40-Pin 排针 | 同左 |
@@ -109,7 +109,7 @@ sudo /usr/local/sbin/reboot_to_bootloader_clean          # [双板] 单线有序
 
 ### 4.1 全流程脚本一键构建与 9008 刷入（从克隆到上板）
 
-当宿主机（Windows）已安装 Python 3.10+、Git、ADB/Fastboot 与高通 QPST（含 `QSaharaServer.exe` 与 `fh_loader.exe`），且开发板运行原厂 Ubuntu（含 FV04 同源犀牛派 X1 官方 Ubuntu）、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过单根 USB 数据线接入 ADB（或连通 SSH）时，可按以下 4 条命令完成端到端环境准备、隔离构建、干跑校验与纯 USB 9008 刷入（下方以 `fv04` 为例，`fv01` 将 `--board fv04` 替换为 `--board fv01` 即可；注：原厂 Android 系统不支持直接在线构建起步，可直接跳至第 3、4 步刷入已构建好的 9008 刷机包）：
+当宿主机（Windows）已安装 Python 3.10+、Git、ADB/Fastboot 与高通 QPST（含 `QSaharaServer.exe` 与 `fh_loader.exe`），且开发板运行 FV04 / 犀牛派 X1 原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过单根 USB 数据线接入 ADB（或连通 SSH）时，可按以下 4 条命令完成端到端环境准备、隔离构建、干跑校验与纯 USB 9008 刷入（下方以 `fv04` 为例，FV04 与犀牛派 X1 均使用 `--board fv04`；`fv01` 将 `--board fv04` 替换为 `--board fv01` 即可；注：原厂 Android 系统不支持直接在线构建起步，可直接跳至第 3、4 步刷入已构建好的 9008 刷机包）：
 
 ```powershell
 git clone https://github.com/zhouzengming/devkit.git
@@ -233,3 +233,10 @@ DevKit/             # 每个一级目录下均附有 README.md 说明当前目�
 
 - 本仓库默认采用 **`GPL-2.0-only`** 开源协议（详见根目录 [`LICENSE`](LICENSE)）；针对特定上游生态编写的子模块与补丁（如 `uefi/project-mu/` 的 `BSD-2-Clause-Patent`、`uefi/tfa-optee/` 与 `pack_mbn_v7.py` 的 `BSD-3-Clause` / `BSD-2-Clause`，以及 `rootfs/common/userspace-src/` 下与对应上游软件包同源的 `MIT` / `BSD` / `GPL` 补丁）遵循各自文件头声明的 `SPDX-License-Identifier`。
 - 本仓库 **Git 源码树内不存储任何高通或板卡厂商的闭源专有二进制固件**，亦不分发完整商业刷机 ROM 镜像；目标系统运行所需的 `/lib/firmware/` 专有固件请按 [固件提取指南](docs/modules/firmware.md) 从合法持有的设备或官方固件包中只读提取生成。GitHub Releases 仅托管跨板开源编译沙箱镜像及一键构建 / 9008 烧录所需的最小引导辅助组件（离线环境亦可通过命令行参数显式指定本地文件）。
+
+---
+
+## 7. 致谢
+
+- 感谢阿加犀工程师**陈工**在项目早期尚未取得犀牛派 X1 实机时，远程协助完成 X1 真机兼容性测试。
+- 感谢**阿加犀**提供犀牛派 X1（`RhinoPi-X1`）开发板用于本项目的本地实机测试与验证。

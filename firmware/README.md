@@ -1,6 +1,6 @@
 # 板载固件资产与校验清单目录 (`firmware/`)
 
-本目录存放 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) 主线 Linux 运行所需的**对称 SHA-256 固件清单、原厂 ABL DTBO 符号隔离表以及本地提取出的 `/lib/firmware/` 标准目录树**。宿主机侧的固件提取与音频拓扑生成工具统一位于 [`../tools/firmware/`](../tools/firmware/)。
+本目录存放 FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) 主线 Linux 运行所需的**对称 SHA-256 固件清单、原厂 ABL DTBO 符号隔离表以及本地提取出的 `/lib/firmware/` 标准目录树**。宿主机侧的固件提取与音频拓扑生成工具统一位于 [`../tools/firmware/`](../tools/firmware/)。
 
 ---
 

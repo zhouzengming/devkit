@@ -1,9 +1,9 @@
-# FV04 (`QCS8550`) 与 FV01 (`QCS6490`) 硬件规格对照及引脚速查手册
+# FV04 / 犀牛派 X1 (`QCS8550`) 与 FV01 (`QCS6490`) 硬件规格对照及引脚速查手册
 
-本手册汇总 **FV04 (`A8550PF1` / `A8550BF1`)** 与 **FV01 (`A6490PF1` / `A6490BF1`)** 两款同源载板开发板的硬件参数差异、总线地址分配、关键控制 GPIO 以及原厂固件包结构，供编写设备树、扩展外设与硬件排障时查阅。
+本手册汇总 **FV04 / 犀牛派 X1 (`RhinoPi-X1` / `A8550PF1` / `A8550BF1`)** 与 **FV01 (`A6490PF1` / `A6490BF1`)** 同源载板开发板的硬件参数差异、总线地址分配、关键控制 GPIO 以及原厂固件包结构，供编写设备树、扩展外设与硬件排障时查阅。
 
 - FV01 构建与日常操作说明见 [`fv01/usage-guide.md`](fv01/usage-guide.md)
-- FV04 构建与日常操作说明见 [`fv04/usage-guide.md`](fv04/usage-guide.md)
+- FV04 / 犀牛派 X1 构建与日常操作说明见 [`fv04/usage-guide.md`](fv04/usage-guide.md)
 
 ---
 
@@ -11,12 +11,12 @@
 
 两款开发板共享相同的载板外围拓扑（`PCIe1` `TC9563` 交换机扩展 M.2 NVMe、`Renesas uPD720201` USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、`S-35390A` 外置 RTC 及 `WCD938x` 音频编解码器），核心模组与引脚连接差异如下：
 
-| 子系统 / 维度 | FV01 (`A6490PF1` / `A6490BF1`) | FV04 (`A8550PF1` / `A8550BF1`) | 开发与配置注意事项 |
+| 子系统 / 维度 | FV01 (`A6490PF1` / `A6490BF1`) | FV04 / 犀牛派 X1 (`RhinoPi-X1` / `A8550PF1` / `A8550BF1`) | 开发与配置注意事项 |
 | :--- | :--- | :--- | :--- |
 | **SoC 型号与主线基线** | Qualcomm `QCS6490` (`kodiak.dtsi`) | Qualcomm `QCS8550` (`sm8550.dtsi`) | 板级共性节点抽取于 `qcom-fv-common.dtsi` |
 | **SoC / Board ID** | `soc_id=498` (`0x1f2`, rev 1.0)<br>`board-id=<0x10120 0x0>` | `soc_id=603` (`0x25b`, rev 2.0)<br>`board-id=<0x1001f 0x0>` | 原厂 `abl_a` 匹配 DTB/DTBO 时校验上述 ID |
-| **CPU 架构与核心配置** | ARMv8.2 八核：<br>• `CPU0-3`：4× Cortex-A55 @ 1.96 GHz<br>• `CPU4-6`：3× Cortex-A78 @ 2.40 GHz<br>• `CPU7`：1× Cortex-A78 @ 2.71 GHz | ARMv9.0 八核：<br>• `CPU0-2`：3× Cortex-A510 @ 2.02 GHz<br>• `CPU3-4`：2× Cortex-A715 @ 2.80 GHz<br>• `CPU5-6`：2× Cortex-A710 @ 2.80 GHz<br>• `CPU7`：1× Cortex-X3 @ 3.19 GHz | FV04 支持 `bf16`、`i8mm`、`bti`；`CPU3-6` 共用同一调频域，其中仅 A710 支持 32 位 EL0 |
-| **内存 (RAM)** | 8 GiB LPDDR4X/5 | 16 GiB LPDDR5X | FV04 主线设备树已回收未使用的基带/Splash 预留区（可用约 `15.08 GiB`） |
+| **CPU 架构与核心配置** | ARMv8.2 八核：<br>• `CPU0-3`：4× Cortex-A55 @ 1.96 GHz<br>• `CPU4-6`：3× Cortex-A78 @ 2.40 GHz<br>• `CPU7`：1× Cortex-A78 @ 2.71 GHz | ARMv9.0 八核（或 6 核 Partial Goods 规格）：<br>• `CPU0-2`：3× Cortex-A510 @ 2.02 GHz<br>• `CPU3-4`：2× Cortex-A715 @ 2.80 GHz<br>• `CPU5-6`：2× Cortex-A710 @ 2.80 GHz<br>• `CPU7`：1× Cortex-X3 @ 3.19 GHz | 支持 `bf16`、`i8mm`、`bti`；开源 U-Boot 读取 SMEM `socinfo` 自动屏蔽熔断核并裁剪对应 GIC/PMU/温区 |
+| **内存 (RAM)** | 8 GiB LPDDR4X/5 | 16 GiB / 24 GiB LPDDR5X | 开源 U-Boot 从 SMEM `402` 动态解析实际内存容量，主线设备树已回收未使用的基带/Splash 预留区 |
 | **Hypervisor 与虚拟化** | 原厂 QHEE；开源引导下直入原生 **EL2 (`/dev/kvm`)** | 原厂签名 **Gunyah 1.0**（主线通过 `/dev/gunyah` 启动虚拟机） | FV04 量产芯片 `hyp_a` 受硬件信任根验签保护，保持原厂镜像不改 |
 | **原厂启动镜像格式** | Android Legacy `v0`（无独立 `uefi_a` 分区） | 独立 `uefi_a/b` (5 MiB) + Android Boot `v2`（Ubuntu/LE 包） | FV04 仅 Android 包使用 GKI `v4 + vendor_boot`，Ubuntu 包无 `vendor_boot` |
 | **预启动帧缓冲基址** | `0xE1000000` (`36 MiB`, `1920×1080`) | `0xB8000000` (`43 MiB`, `splash_region`) | 二级引导或 `SimpleDRM` 接管帧缓冲时需对应各自基址 |
@@ -84,6 +84,6 @@
 
 | 固件包类型 | 软件基线 | 启动镜像格式 | `LUN 0` 根存储布局与起步支持说明 |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu 原厂包** (`A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`；支持在线分区备份、固件提取、`/var/tmp/devkit-buildroot` 一键构建与免短接 9008 刷机 |
+| **Ubuntu 原厂包** (`RhinoPi-X1` / `A8550BF1-Ubuntu-*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | 单一 `sda4` `system` 分区（约 `106.9 GiB` `ext4`），`abl_a` 支持免签加载自定义 `boot.img`；支持在线分区备份、固件提取、`/var/tmp/devkit-buildroot` 一键构建与免短接 9008 刷机 |
 | **Linux LE 包** (`A8550BF1_LE_*`) | `QCS8550.LE.1.0` | Android Boot `v2`（无 `vendor_boot`） | Yocto（`qti-distro-rb-perf`）系统，底层签名固件与 Ubuntu 包同源，根分区拆分为小容量 `system_a/b`（约 `3.45 GiB`）+ 大容量 `userdata`（`/overlay`）且原厂 `abl` 强制验签；支持在线分区备份、固件提取、一键构建（自动切换 `/overlay/devkit-buildroot`）与免短接 9008 刷入开源引导 Ubuntu 26.04 |
 | **Android LA 包** (`T04_LA.*`) | `QCM8550.LA.1.0` | Android GKI `v4 + init_boot + vendor_boot` | Android 动态分区 `super` + `userdata`（`LUN 1..5` 底层几何与 Ubuntu/LE 一致，但受 Android SELinux 域切换限制不支持在线 `chroot` 构建起步；可直接进入 9008 刷入成品 9008 包） |

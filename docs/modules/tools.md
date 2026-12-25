@@ -1,6 +1,6 @@
 # 宿主机打包审计与板端调试工具指南 (`tools/`)
 
-仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**分区备份与静态校验工具（`audit/`）、引导器构建与镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}` 或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
+仓库 [`../../tools/`](../../tools/) 目录存放跨模块、跨板复用的**分区备份与静态校验工具（`audit/`）、引导器构建与镜像封装器（`bootimg/`）、固件提取与拓扑生成工具（`firmware/`）、根文件系统装机与脱敏工具（`rootfs/`）、定型产物归档工具（`release/`）以及宿主机串口控制与实机全量验收套件（`target/`）**，统一通过 `--board {fv01,fv04}`（其中 `fv04` 原生支持 FV04 与犀牛派 X1 `RhinoPi-X1`）或读取 [`../../boards/`](../../boards/) 下的板级 YAML 解耦硬件差异。
 
 宿主机侧可运行纯标准库脚本 [`../../tools/setup_env.py`](../../tools/setup_env.py) 一键初始化根目录 `.venv`、检查宿主机工具链（`git` / `adb` / `fastboot` / QPST）、自动开启 Windows NTFS 大小写敏感并检出 `kernel/linux` 与 `uefi/u-boot/src` 子仓。附加 `--prepare-board` 时，会在在线开发板的 `/var/tmp/devkit-buildroot` 下建立**与板端主系统完全隔离且持久保留的 Ubuntu 26.04 编译沙箱**（当目标板运行原厂 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区可用空间小于 `16 GiB` 的系统时，自动切换至大容量持久化分区 `/overlay/devkit-buildroot` 或 `/data/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`；按「`--buildroot-archive` 显式路径/URL → 本地 `release/shared/` 或 `resources/shared/` → GitHub Releases 最新预构建包 `devkit-buildroot-ubuntu26.04-arm64.tar.gz` → 官方 `ubuntu-base` + `apt-get`」顺序自动解析，使用预构建包时即使开发板未联网也能直接完成部署并启动内核与 U-Boot 编译；不修改开发板原有的 `/`、`apt/dpkg` 数据库或系统库，每次命令执行完毕仅自动卸载 `/proc`、`/sys`、`/dev` 临时挂载点，目录本身保留供后续复用；仅在显式传入 `--clean-board-buildroot` 时才会删除）：
 

@@ -1,6 +1,6 @@
 # 板载闭源固件提取与音频拓扑生成指南 (`firmware/`)
 
-仓库 [`../../firmware/`](../../firmware/) 目录存放 FV01 (`QCS6490`) 与 FV04 (`QCS8550`) **对称统一的暂存固件清单、原厂 DTBO 符号隔离表及生成的 `/lib/firmware/` 标准目录树**；配套的宿主机固件提取与音频拓扑构建工具位于 [`../../tools/firmware/`](../../tools/firmware/)，使 `kernel/linux` 主线源码仓完全不包含任何专有二进制文件。
+仓库 [`../../firmware/`](../../firmware/) 目录存放 FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) **对称统一的暂存固件清单、原厂 DTBO 符号隔离表及生成的 `/lib/firmware/` 标准目录树**；配套的宿主机固件提取与音频拓扑构建工具位于 [`../../tools/firmware/`](../../tools/firmware/)，使 `kernel/linux` 主线源码仓完全不包含任何专有二进制文件。
 
 > **合规说明**：本仓库 Git 源码树内不存储高通或板卡厂商的运行态闭源固件二进制，亦不分发完整商业刷机 ROM 镜像；`firmware/staging/` 已在 `.gitignore` 中忽略，由使用者从合法持有的原厂开发板或本地备份分区中运行脚本确定性提取生成。
 
