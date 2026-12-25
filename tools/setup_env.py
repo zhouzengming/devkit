@@ -252,19 +252,38 @@ def run_cmd(
     input_bytes: bytes | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    proc = subprocess.run(
+    with subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
-        input=input_bytes,
         env=env,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
-    if check and proc.returncode != 0:
-        out = (proc.stdout + b"\n" + proc.stderr).decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"Command failed (rc={proc.returncode}): {' '.join(cmd)}\n{out}")
-    return proc
+        stdin=subprocess.PIPE if input_bytes is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            out_b, err_b = proc.communicate(input=input_bytes, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=10.0,
+                    check=False,
+                )
+            else:
+                proc.kill()
+            try:
+                out_b, err_b = proc.communicate(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out_b, err_b = b"", b""
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out_b, stderr=err_b)
+        rc = proc.returncode if proc.returncode is not None else -1
+    res = subprocess.CompletedProcess(cmd, rc, out_b, err_b)
+    if check and res.returncode != 0:
+        out = (res.stdout + b"\n" + res.stderr).decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Command failed (rc={res.returncode}): {' '.join(cmd)}\n{out}")
+    return res
 
 
 def find_qpst_tool(binary_name: str, qpst_dir: Path | None = None) -> str | None:
@@ -1049,12 +1068,18 @@ def _git_ssl_backend_args() -> list[str]:
 
 
 def _git_proxy_prefix(git_proxy: str) -> list[str]:
-    ssl_args = _git_ssl_backend_args()
+    base_args = [
+        *_git_ssl_backend_args(),
+        "-c",
+        "http.lowSpeedLimit=1",
+        "-c",
+        "http.lowSpeedTime=90",
+    ]
     if not git_proxy:
-        return ["git", *ssl_args]
+        return ["git", *base_args]
     if git_proxy == "direct":
-        return ["git", *ssl_args, "-c", "http.proxy=", "-c", "https.proxy="]
-    return ["git", *ssl_args, "-c", f"http.proxy={git_proxy}", "-c", f"https.proxy={git_proxy}"]
+        return ["git", *base_args, "-c", "http.proxy=", "-c", "https.proxy="]
+    return ["git", *base_args, "-c", f"http.proxy={git_proxy}", "-c", f"https.proxy={git_proxy}"]
 
 
 def _subrepo_ready(dest: Path) -> bool:
@@ -1123,6 +1148,9 @@ def ensure_subrepo(
 
         if not git_dir.exists():
             run_cmd(["git", "-C", str(dest), "init"], timeout=15.0, check=True)
+        else:
+            for lk in ("shallow.lock", "index.lock"):
+                (git_dir / lk).unlink(missing_ok=True)
 
         run_cmd(["git", "-C", str(dest), "config", "core.autocrlf", "false"], timeout=10.0, check=True)
         run_cmd(["git", "-C", str(dest), "config", "core.eol", "lf"], timeout=10.0, check=True)
@@ -1135,18 +1163,38 @@ def ensure_subrepo(
         else:
             run_cmd(["git", "-C", str(dest), "remote", "add", "origin", repo_url], timeout=10.0, check=True)
 
-        fetch_cmd = [*git_prefix, "-C", str(dest), "fetch", "--prune"]
-        if not full_clone:
-            fetch_cmd.extend(["--depth", "1"])
-        fetch_cmd.extend(["origin", branch])
+        router = _ACTIVE_PROXY_ROUTER
+        repo_host = (urllib.parse.urlsplit(repo_url).hostname or "").lower()
+        alt_git_proxy = router.alternate_route_for(eff_git_proxy) if (router is not None and git_proxy != "direct") else ""
+        switched_route = False
+
+        def _build_fetch_cmd(px_prefix: list[str]) -> list[str]:
+            cmd_f = [*px_prefix, "-C", str(dest), "fetch", "--progress", "--prune"]
+            if not full_clone:
+                cmd_f.extend(["--depth", "1"])
+            cmd_f.extend(["origin", branch])
+            return cmd_f
+
+        fetch_cmd = _build_fetch_cmd(git_prefix)
         for attempt in range(1, 4):
             try:
                 with _HOST_NET_SEMAPHORE:
                     run_cmd(fetch_cmd, cwd=REPO_ROOT, timeout=900.0, check=True)
                 break
-            except RuntimeError as exc:
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 if attempt >= 3:
                     raise
+                for lk in ("shallow.lock", "index.lock"):
+                    (git_dir / lk).unlink(missing_ok=True)
+                if not switched_route and alt_git_proxy and alt_git_proxy != eff_git_proxy:
+                    eff_git_proxy = alt_git_proxy
+                    git_prefix = _git_proxy_prefix(eff_git_proxy)
+                    fetch_cmd = _build_fetch_cmd(git_prefix)
+                    switched_route = True
+                    if router is not None and repo_host:
+                        router.set_host_route(repo_host, eff_git_proxy)
+                    via_lbl = "direct" if eff_git_proxy == "direct" else f"proxy {eff_git_proxy}"
+                    print(f"[repo] [fallback] Switching {label} ({repo_host}) route to {via_lbl} after stall/error ...", flush=True)
                 wait_s = 2.0 * attempt
                 print(f"[repo] [retry {attempt}/3] Transient fetch error on {label}, retrying in {wait_s:.0f}s ...\n{exc}", flush=True)
                 time.sleep(wait_s)
@@ -1154,8 +1202,22 @@ def ensure_subrepo(
     else:
         if update_existing:
             print(f"[repo] Fetching latest updates for {rel} ...", flush=True)
-            with _HOST_NET_SEMAPHORE:
-                run_cmd([*git_prefix, "-C", str(dest), "fetch", "--prune", "origin", branch], timeout=300.0, check=True)
+            for lk in ("shallow.lock", "index.lock"):
+                (git_dir / lk).unlink(missing_ok=True)
+            try:
+                with _HOST_NET_SEMAPHORE:
+                    run_cmd([*git_prefix, "-C", str(dest), "fetch", "--progress", "--prune", "origin", branch], timeout=300.0, check=True)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                router = _ACTIVE_PROXY_ROUTER
+                alt_git_proxy = router.alternate_route_for(eff_git_proxy) if (router is not None and git_proxy != "direct") else ""
+                if not alt_git_proxy or alt_git_proxy == eff_git_proxy:
+                    raise
+                for lk in ("shallow.lock", "index.lock"):
+                    (git_dir / lk).unlink(missing_ok=True)
+                eff_git_proxy = alt_git_proxy
+                git_prefix = _git_proxy_prefix(eff_git_proxy)
+                with _HOST_NET_SEMAPHORE:
+                    run_cmd([*git_prefix, "-C", str(dest), "fetch", "--progress", "--prune", "origin", branch], timeout=300.0, check=True)
         else:
             print(f"[repo] [resume] Reusing existing {rel} checkout.", flush=True)
 
@@ -1217,17 +1279,26 @@ def ensure_host_git_repo(
         print(f"[repo] Fetching source {label} ({repo_url}{ref_desc}) -> {rel_disp} ...", flush=True)
         _rmtree_force(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        clone_cmd = [*git_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
-        if os.name == "nt":
-            clone_cmd.extend(["-c", "core.symlinks=false"])
-        clone_cmd.extend(["clone", "-q"])
-        if branch:
-            clone_cmd.extend(["--depth", "1", "--branch", branch])
-        elif commit:
-            clone_cmd.extend(["--filter=blob:none", "--no-checkout"])
-        else:
-            clone_cmd.extend(["--depth", "1"])
-        clone_cmd.extend([repo_url, str(dest)])
+        router = _ACTIVE_PROXY_ROUTER
+        repo_host = (urllib.parse.urlsplit(repo_url).hostname or "").lower()
+        alt_git_proxy = router.alternate_route_for(eff_git_proxy) if (router is not None and git_proxy != "direct") else ""
+        switched_route = False
+
+        def _build_clone_cmd(px_prefix: list[str]) -> list[str]:
+            cmd_c = [*px_prefix, "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
+            if os.name == "nt":
+                cmd_c.extend(["-c", "core.symlinks=false"])
+            cmd_c.extend(["clone", "-q"])
+            if branch:
+                cmd_c.extend(["--depth", "1", "--branch", branch])
+            elif commit:
+                cmd_c.extend(["--filter=blob:none", "--no-checkout"])
+            else:
+                cmd_c.extend(["--depth", "1"])
+            cmd_c.extend([repo_url, str(dest)])
+            return cmd_c
+
+        clone_cmd = _build_clone_cmd(git_prefix)
         for attempt in range(1, 4):
             if attempt > 1:
                 _rmtree_force(dest)
@@ -1236,9 +1307,18 @@ def ensure_host_git_repo(
                 with _HOST_NET_SEMAPHORE:
                     run_cmd(clone_cmd, cwd=REPO_ROOT, timeout=300.0, check=True)
                 break
-            except RuntimeError as exc:
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 if attempt >= 3:
                     raise
+                if not switched_route and alt_git_proxy and alt_git_proxy != eff_git_proxy:
+                    eff_git_proxy = alt_git_proxy
+                    git_prefix = _git_proxy_prefix(eff_git_proxy)
+                    clone_cmd = _build_clone_cmd(git_prefix)
+                    switched_route = True
+                    if router is not None and repo_host:
+                        router.set_host_route(repo_host, eff_git_proxy)
+                    via_lbl = "direct" if eff_git_proxy == "direct" else f"proxy {eff_git_proxy}"
+                    print(f"[repo] [fallback] Switching {label} ({repo_host}) route to {via_lbl} after stall/error ...", flush=True)
                 wait_s = 2.0 * attempt
                 print(f"[repo] [retry {attempt}/3] Transient clone error on {label}, retrying in {wait_s:.0f}s ...\n{exc}", flush=True)
                 time.sleep(wait_s)
@@ -1546,16 +1626,27 @@ def download_url_verified(
     base_dir_url = url.rsplit("/", 1)[0]
     fname = url.rsplit("/", 1)[-1]
     gh_match = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/latest/download/([^/?#]+)$", url)
-    gh_env = dict(os.environ)
-    if api_proxy == "direct" or not api_proxy:
-        if api_proxy == "direct":
-            for k in list(gh_env.keys()):
-                if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-                    gh_env.pop(k, None)
-    else:
-        gh_env["HTTPS_PROXY"] = api_proxy
-        gh_env["HTTP_PROXY"] = api_proxy
-        gh_env["ALL_PROXY"] = api_proxy
+    def _make_proxy_env(px: str) -> dict[str, str]:
+        env_d = dict(os.environ)
+        if px == "direct" or not px:
+            if px == "direct":
+                for k in list(env_d.keys()):
+                    if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                        env_d.pop(k, None)
+        else:
+            env_d["HTTPS_PROXY"] = px
+            env_d["HTTP_PROXY"] = px
+            env_d["ALL_PROXY"] = px
+        return env_d
+
+    gh_env = _make_proxy_env(api_proxy)
+    router_init = get_active_proxy_router()
+    gh_dl_proxy = (
+        router_init.configured_proxy
+        if (router_init is not None and router_init.has_working_proxy)
+        else (norm_proxy if (norm_proxy and norm_proxy != "direct") else api_proxy)
+    )
+    gh_dl_env = _make_proxy_env(gh_dl_proxy)
 
     used_gh_auth = False
     if not expected_sha:
@@ -1574,7 +1665,7 @@ def download_url_verified(
                     r_sum = subprocess.run(
                         ["gh", "release", "download", "-R", gh_match.group(1), "--pattern", "SHA256SUMS.txt", "--dir", tdir, "--clobber"],
                         capture_output=True,
-                        env=gh_env,
+                        env=gh_dl_env,
                         timeout=30,
                         check=False,
                     )
@@ -1607,50 +1698,59 @@ def download_url_verified(
 
     existing_bytes = tmp_dst.stat().st_size if tmp_dst.is_file() else 0
 
-    if used_gh_auth and gh_match and shutil.which("gh"):
-        repo_slug = gh_match.group(1)
+    def _try_gh_authenticated_download(repo_slug: str, *, dl_timeout_cap: int) -> Path | None:
         curl_bin_gh = shutil.which("curl")
         cdn_url = ""
         if curl_bin_gh:
-            try:
-                r_tok = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10, check=False)
-                r_rel = subprocess.run(["gh", "api", f"repos/{repo_slug}/releases/latest"], capture_output=True, text=True, env=gh_env, timeout=20, check=False)
-                tok = r_tok.stdout.strip() if r_tok.returncode == 0 else ""
-                if tok and r_rel.returncode == 0:
-                    rel_obj = json.loads(r_rel.stdout)
-                    api_asset_url = next((str(a.get("url", "")) for a in rel_obj.get("assets", []) if a.get("name") == fname), "")
-                    if api_asset_url:
-                        red_px = ["--noproxy", "*"] if api_proxy == "direct" else (["-x", api_proxy] if api_proxy else [])
-                        r_red = subprocess.run(
-                            [
-                                curl_bin_gh, "-fsS", *red_px,
-                                "-H", f"Authorization: Bearer {tok}",
-                                "-H", "Accept: application/octet-stream",
-                                "--connect-timeout", "8", "--max-time", "20",
-                                "-o", os.devnull, "-w", "%{redirect_url}",
-                                api_asset_url,
-                            ],
-                            capture_output=True, text=True, timeout=25, check=False,
-                        )
-                        if r_red.returncode == 0 and r_red.stdout.strip().startswith("https://"):
-                            cdn_url = r_red.stdout.strip()
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-                cdn_url = ""
+            for rel_px in dict.fromkeys([api_proxy, gh_dl_proxy]):
+                try:
+                    r_tok = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10, check=False)
+                    r_rel = subprocess.run(
+                        ["gh", "api", f"repos/{repo_slug}/releases/latest"],
+                        capture_output=True,
+                        text=True,
+                        env=_make_proxy_env(rel_px),
+                        timeout=20,
+                        check=False,
+                    )
+                    tok = r_tok.stdout.strip() if r_tok.returncode == 0 else ""
+                    if tok and r_rel.returncode == 0:
+                        rel_obj = json.loads(r_rel.stdout)
+                        api_asset_url = next((str(a.get("url", "")) for a in rel_obj.get("assets", []) if a.get("name") == fname), "")
+                        if api_asset_url:
+                            red_px = ["--noproxy", "*"] if rel_px == "direct" else (["-x", rel_px] if rel_px else [])
+                            r_red = subprocess.run(
+                                [
+                                    curl_bin_gh, "-fsS", *red_px,
+                                    "-H", f"Authorization: Bearer {tok}",
+                                    "-H", "Accept: application/octet-stream",
+                                    "--connect-timeout", "8", "--max-time", "20",
+                                    "-o", os.devnull, "-w", "%{redirect_url}",
+                                    api_asset_url,
+                                ],
+                                capture_output=True, text=True, timeout=25, check=False,
+                            )
+                            if r_red.returncode == 0 and r_red.stdout.strip().startswith("https://"):
+                                cdn_url = r_red.stdout.strip()
+                                break
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+                    cdn_url = ""
 
+        eff_gh_dl_env = gh_dl_env
         if cdn_url and curl_bin_gh:
             cdn_disp = cdn_url.split("?", 1)[0]
             router = get_active_proxy_router()
             if router is not None:
                 cdn_route = router.probe_and_cache_url(
                     cdn_url,
-                    range_bytes=1048576,
+                    range_bytes=min(1048576, max(65536, min_bytes)),
                     aliases=("release-assets.githubusercontent.com", "objects.githubusercontent.com"),
                 )
                 alt_route = router.alternate_route_for(cdn_route)
             else:
-                d_probe = probe_endpoint_once(cdn_url, via_proxy="direct", range_bytes=1048576)
+                d_probe = probe_endpoint_once(cdn_url, via_proxy="direct", range_bytes=min(1048576, max(65536, min_bytes)))
                 p_probe = (
-                    probe_endpoint_once(cdn_url, via_proxy=norm_proxy, range_bytes=1048576)
+                    probe_endpoint_once(cdn_url, via_proxy=norm_proxy, range_bytes=min(1048576, max(65536, min_bytes)))
                     if (norm_proxy and norm_proxy != "direct")
                     else None
                 )
@@ -1665,13 +1765,12 @@ def download_url_verified(
                     cdn_route = "direct"
                 alt_route = norm_proxy if (cdn_route == "direct" and norm_proxy and norm_proxy != "direct") else ("direct" if cdn_route != "direct" else "")
 
+            eff_gh_dl_env = _make_proxy_env(cdn_route if cdn_route != "direct" else gh_dl_proxy)
             route_candidates = [cdn_route, *([alt_route] if alt_route and alt_route != cdn_route else [])]
-            dl_timeout = max(int(timeout_s), 1200)
             for idx_rt, rt in enumerate(route_candidates):
                 mode_direct = (rt == "direct" or not rt)
                 px_args = ["--noproxy", "*"] if mode_direct else ["-x", rt]
                 via_lbl = "direct CDN" if mode_direct else f"proxy {rt}"
-                # If a backup route exists and this primary route throttles below 256 KiB/s for 20s on large files, fail over & resume!
                 has_fallback = (idx_rt == 0 and len(route_candidates) > 1 and min_bytes >= 20 * 1024 * 1024)
                 spd_lim = "262144" if has_fallback else "16384"
                 spd_tm = "20" if has_fallback else "30"
@@ -1680,21 +1779,20 @@ def download_url_verified(
                 for attempt in range(1, max_tries + 1):
                     if mode_direct:
                         r_cdl = subprocess.run(
-                            [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout), "-o", str(tmp_dst), cdn_url],
-                            capture_output=True, timeout=dl_timeout + 30, check=False,
+                            [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout_cap), "-o", str(tmp_dst), cdn_url],
+                            capture_output=True, timeout=dl_timeout_cap + 30, check=False,
                         )
                     else:
                         with _HOST_NET_SEMAPHORE:
                             r_cdl = subprocess.run(
-                                [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout), "-o", str(tmp_dst), cdn_url],
-                                capture_output=True, timeout=dl_timeout + 30, check=False,
+                                [curl_bin_gh, "-fL", "-C", "-", *px_args, "--speed-limit", spd_lim, "--speed-time", spd_tm, "--max-time", str(dl_timeout_cap), "-o", str(tmp_dst), cdn_url],
+                                capture_output=True, timeout=dl_timeout_cap + 30, check=False,
                             )
                     if r_cdl.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size >= min_bytes:
                         return _finalize(tmp_dst)
                     if attempt < max_tries:
                         time.sleep(2.0 * attempt)
 
-        dl_timeout = max(int(timeout_s), 1200)
         for attempt in range(1, 4):
             with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
                 print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
@@ -1703,8 +1801,8 @@ def download_url_verified(
                         ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
                         capture_output=True,
                         text=True,
-                        env=gh_env,
-                        timeout=dl_timeout,
+                        env=eff_gh_dl_env,
+                        timeout=dl_timeout_cap,
                         check=False,
                     )
                 gh_file = Path(tdir) / fname
@@ -1713,6 +1811,12 @@ def download_url_verified(
                     return _finalize(tmp_dst)
             if attempt < 3:
                 time.sleep(2.0 * attempt)
+        return None
+
+    if used_gh_auth and gh_match and shutil.which("gh"):
+        gh_hit = _try_gh_authenticated_download(gh_match.group(1), dl_timeout_cap=max(int(timeout_s), 1200))
+        if gh_hit is not None:
+            return gh_hit
 
     curl_bin = shutil.which("curl")
     if curl_bin and norm_proxy:
@@ -1748,22 +1852,9 @@ def download_url_verified(
             last_err = r_curl.stderr.decode("utf-8", errors="replace").strip()
 
         if gh_match and shutil.which("gh"):
-            repo_slug = gh_match.group(1)
-            with tempfile.TemporaryDirectory(prefix="dk-gh-dl-") as tdir:
-                print(f"[host] Fetching {fname} from GitHub Releases ({repo_slug}) via gh CLI ...", flush=True)
-                with _HOST_NET_SEMAPHORE:
-                    r_gh = subprocess.run(
-                        ["gh", "release", "download", "-R", repo_slug, "--pattern", fname, "--dir", tdir, "--clobber"],
-                        capture_output=True,
-                        text=True,
-                        env=gh_env,
-                        timeout=timeout_s,
-                        check=False,
-                    )
-                gh_file = Path(tdir) / fname
-                if r_gh.returncode == 0 and gh_file.is_file():
-                    shutil.copy2(gh_file, tmp_dst)
-                    return _finalize(tmp_dst)
+            gh_hit = _try_gh_authenticated_download(gh_match.group(1), dl_timeout_cap=max(int(timeout_s), 300))
+            if gh_hit is not None:
+                return gh_hit
         if allow_404:
             return None
         raise RuntimeError(f"curl download failed ({rt_list}) for {url}: {last_err}")
