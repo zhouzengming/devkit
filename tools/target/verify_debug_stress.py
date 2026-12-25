@@ -71,6 +71,33 @@ class BoardProfile:
     thermal_target_desc: str
 
 
+def resolve_qairt_sdk_root() -> str:
+    env_root = os.environ.get("QAIRT_SDK_ROOT", "").strip().rstrip("/")
+    if env_root and os.path.isdir(env_root):
+        return env_root
+    aistack_dir = Path("/opt/qcom/aistack/qairt")
+    if aistack_dir.is_dir():
+        candidates = [p for p in aistack_dir.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        if candidates:
+            def _ver_key(p: Path) -> tuple[tuple[int, int | str], ...]:
+                parts = re.split(r"(\d+)", p.name)
+                return tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in parts if tok)
+            return str(sorted(candidates, key=_ver_key)[-1])
+    return ""
+
+
+def build_adsp_library_path(profile: BoardProfile, qairt_root: str) -> str:
+    parts: list[str] = []
+    if qairt_root:
+        htp_dir = f"{qairt_root}/lib/hexagon-{profile.htp_arch}/unsigned"
+        if os.path.isdir(htp_dir):
+            parts.append(htp_dir)
+    for base_part in profile.adsp_library_path.split(";"):
+        if base_part and base_part not in parts:
+            parts.append(base_part)
+    return ";".join(parts)
+
+
 BOARD_PROFILES: dict[str, BoardProfile] = {
     "fv01": BoardProfile(
         board_id="fv01",
@@ -91,7 +118,7 @@ BOARD_PROFILES: dict[str, BoardProfile] = {
         gl_cl_gpu_token="FD643",
         vpu_label="Venus VPU 2.0",
         htp_arch="v68",
-        adsp_library_path="/opt/qairt/lib/hexagon-v68/unsigned;/dsp/cdsp;/usr/lib/dsp;/usr/local/share/fastrpc_test/v68;/dsp",
+        adsp_library_path="/dsp/cdsp;/usr/lib/dsp;/usr/local/share/fastrpc_test/v68;/dsp",
         virt_mode="kvm",
         fan_mode="fv01-fan",
         max_safe_temp_c=98.0,
@@ -116,7 +143,7 @@ BOARD_PROFILES: dict[str, BoardProfile] = {
         gl_cl_gpu_token="FD740",
         vpu_label="Iris VPU 3.0",
         htp_arch="v73",
-        adsp_library_path="/opt/qairt/lib/hexagon-v73/unsigned;/dsp/cdsp;/dsp",
+        adsp_library_path="/dsp/cdsp;/usr/lib/dsp;/dsp",
         virt_mode="gunyah",
         fan_mode="pwm-fan",
         max_safe_temp_c=100.0,
@@ -888,13 +915,16 @@ def main() -> int:
     )
 
     # B6. Hexagon ADSP/CDSP FastRPC + optional QAIRT HTP NPU
-    qnn_validator_bin = "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator"
-    snpe_validator_bin = "/opt/qairt/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator"
-    has_qairt = os.path.isfile(qnn_validator_bin) and os.path.isfile(snpe_validator_bin)
+    qairt_root = resolve_qairt_sdk_root()
+    adsp_lib_path = build_adsp_library_path(profile, qairt_root)
+    qnn_validator_bin = f"{qairt_root}/bin/aarch64-oe-linux-gcc11.2/qnn-platform-validator" if qairt_root else ""
+    snpe_validator_bin = f"{qairt_root}/bin/aarch64-oe-linux-gcc11.2/snpe-platform-validator" if qairt_root else ""
+    has_qairt = bool(qairt_root) and os.path.isfile(qnn_validator_bin) and os.path.isfile(snpe_validator_bin)
+    qairt_ld_path = f"{qairt_root}/lib/aarch64-oe-linux-gcc11.2:/usr/local/lib" if qairt_root else "/usr/local/lib"
     qairt_env = {
-        "LD_LIBRARY_PATH": "/opt/qairt/lib/aarch64-oe-linux-gcc11.2:/usr/local/lib",
-        "ADSP_LIBRARY_PATH": profile.adsp_library_path,
-        "DSP_LIBRARY_PATH": profile.adsp_library_path,
+        "LD_LIBRARY_PATH": qairt_ld_path,
+        "ADSP_LIBRARY_PATH": adsp_lib_path,
+        "DSP_LIBRARY_PATH": adsp_lib_path,
     }
     if has_qairt:
         qnn_work_dir = Path(f"/tmp/qnn-stress-work-{board}")
@@ -1024,11 +1054,8 @@ def main() -> int:
             "/run/udev:/run/udev:ro",
             "/dsp:/dsp:ro",
         ]
-        if os.path.exists("/opt/qairt"):
-            mounts.append("/opt/qairt:/opt/qairt:ro")
-            qairt_real = os.path.realpath("/opt/qairt")
-            if qairt_real != "/opt/qairt" and os.path.exists(qairt_real):
-                mounts.append(f"{qairt_real}:{qairt_real}:ro")
+        if qairt_root and os.path.isdir(qairt_root):
+            mounts.append(f"{qairt_root}:{qairt_root}:ro")
         if os.path.exists("/firmware"):
             mounts.append("/firmware:/firmware:ro")
         for mspec in mounts:
@@ -1042,11 +1069,11 @@ def main() -> int:
             "-e",
             "RUSTICL_ENABLE=freedreno",
             "-e",
-            "LD_LIBRARY_PATH=/opt/qairt/lib/aarch64-oe-linux-gcc11.2:/usr/local/lib",
+            f"LD_LIBRARY_PATH={qairt_ld_path}",
             "-e",
-            f"ADSP_LIBRARY_PATH={profile.adsp_library_path}",
+            f"ADSP_LIBRARY_PATH={adsp_lib_path}",
             "-e",
-            f"DSP_LIBRARY_PATH={profile.adsp_library_path}",
+            f"DSP_LIBRARY_PATH={adsp_lib_path}",
             docker_img,
             "/bin/bash",
             "-c",

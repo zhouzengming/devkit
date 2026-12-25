@@ -1968,7 +1968,7 @@ def main() -> int:
         help="Path to Ubuntu 26.04 ext4 image (output path when building Stage 4, or input path with --skip-rootfs)",
     )
     ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz to avoid downloading")
-    ap.add_argument("--qairt-src", type=Path, help="Optional host QAIRT SDK directory or .tar archive to bundle into /opt/qairt")
+    ap.add_argument("--qairt-src", type=Path, help="Optional host QAIRT SDK directory or .tar archive to bundle into /opt/qcom/aistack/qairt/<version>")
     ap.add_argument("--install-google-chrome", action="store_true", help="Install official Google Chrome Stable ARM64 in rootfs")
     ap.add_argument(
         "--install-ungoogled-chromium",
@@ -3051,7 +3051,7 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                         else:
                             qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
                             print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
-                            q_dirname = qsrc.name if qsrc.name.startswith("qairt") else f"qairt-{qsrc.name}"
+                            q_dirname = qsrc.name[len("qairt-"):] if qsrc.name.startswith("qairt-") else qsrc.name
                             with tarfile.open(qtar_local, mode="w") as tf:
                                 tf.add(str(qsrc), arcname=q_dirname)
                             try:

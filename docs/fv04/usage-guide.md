@@ -250,7 +250,7 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
 ### 5.6 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
 
 - **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示 8 核三丛集 CPU、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
-- **Adreno 740 GPU 与公开 FastRPC 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`/etc/environment.d/60-qcom-fv-gpu.conf` 设置 `RUSTICL_ENABLE=freedreno`）及 Adreno 740 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/65-fv04-gpu-flicker.conf`），同时默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接，安装 QAIRT SDK 至 `/opt/qairt` 后即可直接运行 Hexagon HTP `v73` 模型推理）：
+- **Adreno 740 GPU 与公开 FastRPC / QAIRT 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`/etc/environment.d/60-qcom-fv-gpu.conf` 设置 `RUSTICL_ENABLE=freedreno`）及 Adreno 740 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/65-fv04-gpu-flicker.conf`），默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接），并按高通官方 QPM3 标准路径 `/opt/qcom/aistack/qairt/<版本号>`（如 `/opt/qcom/aistack/qairt/2.52.0.261104`）自动加载 `QAIRT_SDK_ROOT`、`ADSP_LIBRARY_PATH` 与 `ldconfig` 运行库，开箱即可运行 Hexagon HTP `v73` 模型推理：
   ```bash
   vulkaninfo --summary                      # 验证 Turnip Adreno 740 Vulkan 1.4
   clinfo --list                             # 验证 RustiCL Adreno 740 OpenCL 3.0

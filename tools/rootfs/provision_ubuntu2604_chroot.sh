@@ -687,55 +687,79 @@ install -m 0644 "${OVERLAY_DIR}/profile.d/qcom-fv-gpu-opencl.sh" "${TARGET_ROOT}
 install -m 0644 "${OVERLAY_DIR}/drirc.d/10-qcom-fv-adreno.conf" "${TARGET_ROOT}/usr/share/drirc.d/10-qcom-fv-adreno.conf"
 install -m 0644 "${OVERLAY_DIR}/environment.d/60-qcom-fv-gpu.conf" "${TARGET_ROOT}/etc/environment.d/60-qcom-fv-gpu.conf"
 install -m 0644 "${OVERLAY_DIR}/tmpfiles.d/90-qcom-fv-mm-tune.conf" "${TARGET_ROOT}/etc/tmpfiles.d/90-qcom-fv-mm-tune.conf"
+QAIRT_AISTACK_ROOT="${TARGET_ROOT}/opt/qcom/aistack/qairt"
+rm -rf "${TARGET_ROOT}/opt/qairt"
 if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
-    mkdir -p "${TARGET_ROOT}/opt"
+    mkdir -p "${QAIRT_AISTACK_ROOT}"
     if [[ -d "${QAIRT_SRC}" ]]; then
-        qairt_base="$(basename "${QAIRT_SRC}")"
-        [[ "${qairt_base}" == qairt* ]] || qairt_base="qairt-${qairt_base}"
-        rm -rf "${TARGET_ROOT}/opt/${qairt_base}"
-        cp -a "${QAIRT_SRC}" "${TARGET_ROOT}/opt/${qairt_base}"
-        ln -snf "${qairt_base}" "${TARGET_ROOT}/opt/qairt"
+        qairt_ver="$(basename "${QAIRT_SRC}")"
+        qairt_ver="${qairt_ver#qairt-}"
+        rm -rf "${QAIRT_AISTACK_ROOT:?}/${qairt_ver}"
+        cp -a "${QAIRT_SRC}" "${QAIRT_AISTACK_ROOT}/${qairt_ver}"
     elif [[ -f "${QAIRT_SRC}" ]]; then
-        tar -xf "${QAIRT_SRC}" -C "${TARGET_ROOT}/opt"
-        for qd in "${TARGET_ROOT}/opt"/qairt-* "${TARGET_ROOT}/opt"/2.*; do
-            if [[ -d "${qd}" && ! -L "${qd}" ]]; then
-                ln -snf "$(basename "${qd}")" "${TARGET_ROOT}/opt/qairt"
-                break
-            fi
-        done
+        tmp_qairt_extract="${QAIRT_AISTACK_ROOT}/.extract.$$"
+        rm -rf "${tmp_qairt_extract}"
+        mkdir -p "${tmp_qairt_extract}"
+        tar -xf "${QAIRT_SRC}" -C "${tmp_qairt_extract}"
+        # Handle archives wrapped as <ver>/, qairt-<ver>/, or qairt/<ver>/
+        if [[ -d "${tmp_qairt_extract}/qairt" ]] && [[ ! -d "${tmp_qairt_extract}/qairt/lib" ]]; then
+            for qd in "${tmp_qairt_extract}/qairt"/*; do
+                [[ -d "${qd}" ]] || continue
+                qairt_ver="$(basename "${qd}")"
+                qairt_ver="${qairt_ver#qairt-}"
+                rm -rf "${QAIRT_AISTACK_ROOT:?}/${qairt_ver}"
+                mv "${qd}" "${QAIRT_AISTACK_ROOT}/${qairt_ver}"
+            done
+        else
+            for qd in "${tmp_qairt_extract}"/*; do
+                [[ -d "${qd}" ]] || continue
+                qairt_ver="$(basename "${qd}")"
+                qairt_ver="${qairt_ver#qairt-}"
+                rm -rf "${QAIRT_AISTACK_ROOT:?}/${qairt_ver}"
+                mv "${qd}" "${QAIRT_AISTACK_ROOT}/${qairt_ver}"
+            done
+        fi
+        rm -rf "${tmp_qairt_extract}"
     fi
 fi
-{
-    found_qairt_lib=0
-    for qlib_name in aarch64-oe-linux-gcc11.2 aarch64-ubuntu-gcc9.4 aarch64-oe-linux-gcc9.3; do
-        if [[ -d "${TARGET_ROOT}/opt/qairt/lib/${qlib_name}" ]]; then
-            printf '/opt/qairt/lib/%s\n' "${qlib_name}"
-            found_qairt_lib=1
+
+latest_qairt_dir=""
+if [[ -d "${QAIRT_AISTACK_ROOT}" ]]; then
+    latest_qairt_dir="$(
+        find "${QAIRT_AISTACK_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
+            | LC_ALL=C sort -V \
+            | tail -n 1
+    )"
+fi
+if [[ -n "${latest_qairt_dir}" && -d "${latest_qairt_dir}" ]]; then
+    latest_qairt_ver="$(basename "${latest_qairt_dir}")"
+    {
+        for qlib_name in aarch64-oe-linux-gcc11.2 aarch64-ubuntu-gcc9.4 aarch64-oe-linux-gcc9.3; do
+            if [[ -d "${latest_qairt_dir}/lib/${qlib_name}" ]]; then
+                printf '/opt/qcom/aistack/qairt/%s/lib/%s\n' "${latest_qairt_ver}" "${qlib_name}"
+            fi
+        done
+        for qlib in "${latest_qairt_dir}/lib"/aarch64-*linux* "${latest_qairt_dir}/lib"/aarch64-ubuntu*; do
+            [[ -d "${qlib}" ]] || continue
+            qlib_name="$(basename "${qlib}")"
+            case "${qlib_name}" in
+                aarch64-oe-linux-gcc11.2|aarch64-ubuntu-gcc9.4|aarch64-oe-linux-gcc9.3) continue ;;
+                *android*|*windows*) continue ;;
+            esac
+            printf '/opt/qcom/aistack/qairt/%s/lib/%s\n' "${latest_qairt_ver}" "${qlib_name}"
+        done
+    } > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf"
+    for qd in "${QAIRT_AISTACK_ROOT}"/*; do
+        [[ -d "${qd}" ]] || continue
+        chmod -R a+rX "${qd}"
+        if [[ -d "${qd}/bin" ]]; then
+            find -L "${qd}/bin" -type f -exec chmod 0755 {} +
         fi
     done
-    for qlib in "${TARGET_ROOT}/opt/qairt/lib"/aarch64-*linux* "${TARGET_ROOT}/opt/qairt/lib"/aarch64-ubuntu*; do
-        [[ -d "${qlib}" ]] || continue
-        qlib_name="$(basename "${qlib}")"
-        case "${qlib_name}" in
-            aarch64-oe-linux-gcc11.2|aarch64-ubuntu-gcc9.4|aarch64-oe-linux-gcc9.3) continue ;;
-            *android*|*windows*) continue ;;
-        esac
-        printf '/opt/qairt/lib/%s\n' "${qlib_name}"
-        found_qairt_lib=1
-    done
-    if [[ "${found_qairt_lib}" == "0" ]]; then
-        echo "/opt/qairt/lib/aarch64-oe-linux-gcc11.2"
-        echo "/opt/qairt/lib/aarch64-ubuntu-gcc9.4"
-    fi
-} > "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf"
-for qd in "${TARGET_ROOT}/opt"/qairt*; do
-    [[ -d "${qd}" ]] || continue
-    chmod -R a+rX "${qd}"
-    if [[ -d "${qd}/bin" ]]; then
-        find -L "${qd}/bin" -type f -exec chmod 0755 {} +
-    fi
-done
-chroot "${TARGET_ROOT}" ldconfig 2>/dev/null || true
+    chroot "${TARGET_ROOT}" ldconfig 2>/dev/null || true
+else
+    rm -f "${TARGET_ROOT}/etc/ld.so.conf.d/qairt.conf"
+fi
 
 # Do not pre-seed static developer monitors.xml; let Mutter negotiate native EDID preferred modes.
 rm -f "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/monitors.xml" \

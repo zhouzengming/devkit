@@ -243,10 +243,10 @@ def main() -> int:
         for kdir in mod_root.iterdir():
             if kdir.is_dir():
                 os.chmod(kdir, 0o755)
-    # Restore +x on /opt/qairt*/bin/** when QAIRT SDK archives were packed on Windows NTFS (mode 0644)
-    opt_root = root / "opt"
-    if opt_root.is_dir():
-        for qdir in opt_root.glob("qairt*"):
+    # Restore +x on /opt/qcom/aistack/qairt/*/bin/** when QAIRT SDK archives were packed on Windows NTFS (mode 0644)
+    qairt_parent = root / "opt" / "qcom" / "aistack" / "qairt"
+    if qairt_parent.is_dir():
+        for qdir in qairt_parent.iterdir():
             if qdir.is_dir() and not qdir.is_symlink() and (qdir / "bin").is_dir():
                 for dirpath, _dirnames, filenames in os.walk(qdir / "bin", followlinks=False):
                     dp = Path(dirpath)
