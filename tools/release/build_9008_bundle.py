@@ -59,6 +59,7 @@ from release.assemble_9008_package import (  # noqa: E402
 from setup_env import (  # noqa: E402
     BUILDROOT_ARCHIVE_NAME,
     DEFAULT_BOARD_BUILDROOT,
+    DEFAULT_QAIRT_DROPIN_REL,
     DOMESTIC_DIRECT_SUFFIXES,
     EndpointProbeSpec,
     EndpointProxyRouter,
@@ -75,10 +76,12 @@ from setup_env import (  # noqa: E402
     TFA_QCOM_REPO,
     _subrepo_ready,
     buildroot_shell_functions,
+    discover_local_qairt_source,
     download_url_verified,
     ensure_adb_root,
     ensure_host_git_repo,
     fetch_ubuntu_base_on_host,
+    infer_qairt_version_label,
     normalize_proxy_url,
     parse_simple_yaml,
     resolve_board_buildroot_dir,
@@ -1968,7 +1971,16 @@ def main() -> int:
         help="Path to Ubuntu 26.04 ext4 image (output path when building Stage 4, or input path with --skip-rootfs)",
     )
     ap.add_argument("--ubuntu-base-tar", type=Path, help="Optional local ubuntu-base-26.04-*-arm64.tar.gz to avoid downloading")
-    ap.add_argument("--qairt-src", type=Path, help="Optional host QAIRT SDK directory or .tar archive to bundle into /opt/qcom/aistack/qairt/<version>")
+    ap.add_argument(
+        "--qairt-src",
+        type=Path,
+        help=f"Optional host QAIRT SDK directory or .zip/.tar* archive to bundle into /opt/qcom/aistack/qairt/<version> (auto-discovers {DEFAULT_QAIRT_DROPIN_REL}/ if omitted)",
+    )
+    ap.add_argument(
+        "--no-qairt",
+        action="store_true",
+        help=f"Do not bundle a local QAIRT SDK even if one is present under {DEFAULT_QAIRT_DROPIN_REL}/",
+    )
     ap.add_argument("--install-google-chrome", action="store_true", help="Install official Google Chrome Stable ARM64 in rootfs")
     ap.add_argument(
         "--install-ungoogled-chromium",
@@ -2046,8 +2058,24 @@ def main() -> int:
         raise SystemExit(f"ERROR: --skip-rootfs specified, but rootfs image does not exist: {rootfs_img}")
     if args.programmer and not args.programmer.is_file():
         raise SystemExit(f"ERROR: --programmer file not found: {args.programmer}")
+    if args.qairt_src and args.no_qairt:
+        raise SystemExit("ERROR: --qairt-src and --no-qairt are mutually exclusive.")
     if args.qairt_src and not args.qairt_src.exists():
         raise SystemExit(f"ERROR: --qairt-src path does not exist: {args.qairt_src}")
+
+    effective_qairt_src: Path | None = None
+    qairt_origin = "none"
+    if args.no_qairt:
+        qairt_origin = "disabled (--no-qairt)"
+    elif args.qairt_src:
+        effective_qairt_src = args.qairt_src.resolve()
+        qairt_origin = "explicit (--qairt-src)"
+    else:
+        auto_qairt = discover_local_qairt_source(REPO_ROOT)
+        if auto_qairt is not None:
+            effective_qairt_src = auto_qairt
+            qairt_origin = f"auto-discovered ({DEFAULT_QAIRT_DROPIN_REL}/)"
+    effective_qairt_ver = infer_qairt_version_label(effective_qairt_src) if effective_qairt_src else None
     for deb in args.extra_deb:
         if not deb.is_file():
             raise SystemExit(f"ERROR: --extra-deb file not found: {deb}")
@@ -2130,7 +2158,11 @@ def main() -> int:
             *(["qcom-va-driver"] if need_qcom_va else []),
             *([f"resources (+{board})"] if need_resources else []),
         ],
-        "qairt_src": str(args.qairt_src.resolve()) if args.qairt_src else None,
+        "qairt_dropin_dir": DEFAULT_QAIRT_DROPIN_REL,
+        "qairt_origin": qairt_origin,
+        "qairt_src": str(effective_qairt_src) if effective_qairt_src else None,
+        "qairt_version": effective_qairt_ver,
+        "qairt_target_dir": f"/opt/qcom/aistack/qairt/{effective_qairt_ver}" if effective_qairt_ver else None,
         "install_google_chrome": bool(args.install_google_chrome),
         "install_ungoogled_chromium": bool(args.install_ungoogled_chromium),
         "stages": {
@@ -2153,6 +2185,21 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "plan": plan}, indent=2), flush=True)
         return 0
+
+    if not args.skip_rootfs:
+        if effective_qairt_src:
+            print(
+                f"[qairt] Bundling QAIRT SDK ({qairt_origin}): {effective_qairt_src} "
+                f"-> /opt/qcom/aistack/qairt/{effective_qairt_ver}",
+                flush=True,
+            )
+        elif not args.no_qairt:
+            print(
+                f"[qairt] Tip: No QAIRT SDK found in {DEFAULT_QAIRT_DROPIN_REL}/ (and --qairt-src not set); building image without QAIRT.\n"
+                f"[qairt]      To pre-install /opt/qcom/aistack/qairt/<version> and enable Hexagon HTP NPU tests, place the SDK\n"
+                f"[qairt]      (<version>/ folder or .zip/.tar* archive) into {DEFAULT_QAIRT_DROPIN_REL}/ before running.",
+                flush=True,
+            )
 
     fw_stage_dir_chk = REPO_ROOT / "firmware" / "staging" / board
     fw_clean_pre, _ = is_firmware_staged_cleanly(board, fw_stage_dir_chk)
@@ -2924,9 +2971,11 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
             )
 
             qairt_desc = ""
-            if args.qairt_src:
-                qsrc_r = args.qairt_src.resolve()
-                qairt_desc = f"{qsrc_r}:{qsrc_r.stat().st_mtime_ns}"
+            if effective_qairt_src:
+                qsrc_r = effective_qairt_src.resolve()
+                sdk_yml = qsrc_r / "sdk.yaml" if qsrc_r.is_dir() else None
+                yml_mt = sdk_yml.stat().st_mtime_ns if (sdk_yml and sdk_yml.is_file()) else 0
+                qairt_desc = f"{qsrc_r}:{effective_qairt_ver}:{qsrc_r.stat().st_mtime_ns}:{yml_mt}"
 
             rootfs_input_sha = hash_paths(
                 [
@@ -3043,17 +3092,32 @@ chmod -R a+rX scratch/{shlex.quote(board)}/images
                             transport.push_file_stream(local_ubase, f"{remote_work}/ubuntu-base-26.04-arm64.tar.gz", timeout_s=600)
 
                     chroot_qairt = ""
-                    if args.qairt_src:
-                        qsrc = args.qairt_src.resolve()
+                    if effective_qairt_src:
+                        qsrc = effective_qairt_src.resolve()
                         if qsrc.is_file():
                             transport.push_file_stream(qsrc, f"{remote_work}/{qsrc.name}", timeout_s=900)
                             chroot_qairt = f"/work/{qsrc.name}"
                         else:
                             qtar_local = scratch_img_dir / f".qairt-{board}-tmp.tar"
-                            print(f"      Packing local QAIRT directory {qsrc} -> temporary tar for upload...", flush=True)
-                            q_dirname = qsrc.name[len("qairt-"):] if qsrc.name.startswith("qairt-") else qsrc.name
-                            with tarfile.open(qtar_local, mode="w") as tf:
-                                tf.add(str(qsrc), arcname=q_dirname)
+                            qtar_local.unlink(missing_ok=True)
+                            q_dirname = effective_qairt_ver or infer_qairt_version_label(qsrc)
+                            print(
+                                f"      Packing local QAIRT directory {qsrc} (version {q_dirname}) -> temporary tar for upload...",
+                                flush=True,
+                            )
+                            host_tar_exe = shutil.which("tar")
+                            used_native_tar = False
+                            if host_tar_exe and qsrc.name == q_dirname:
+                                r_tar = subprocess.run(
+                                    [host_tar_exe, "-cf", str(qtar_local), "-C", str(qsrc.parent), qsrc.name],
+                                    capture_output=True,
+                                    timeout=600,
+                                )
+                                used_native_tar = r_tar.returncode == 0 and qtar_local.is_file()
+                            if not used_native_tar:
+                                qtar_local.unlink(missing_ok=True)
+                                with tarfile.open(qtar_local, mode="w") as tf:
+                                    tf.add(str(qsrc), arcname=q_dirname)
                             try:
                                 transport.push_file_stream(qtar_local, f"{remote_work}/qairt-bundle.tar", timeout_s=900)
                                 chroot_qairt = "/work/qairt-bundle.tar"
@@ -3362,6 +3426,14 @@ echo "ROOTFS_READY"
         shutil.rmtree(scratch_img_dir / tmp_sub, ignore_errors=True)
 
     print(asm_out, flush=True)
+    if effective_qairt_src and not args.skip_rootfs:
+        print(
+            f"[qairt] QAIRT {effective_qairt_ver} is bundled at /opt/qcom/aistack/qairt/{effective_qairt_ver}. "
+            f"After flashing, run:\n"
+            f"[qairt]   python tools/target/verify_debug_stress.py --board {board} --duration 60 --allow-production-kernel\n"
+            f"[qairt] to test Hexagon HTP NPU (QNN + SNPE + Docker pass-through) alongside full board hardware.",
+            flush=True,
+        )
     return 0
 
 

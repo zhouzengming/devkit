@@ -58,7 +58,7 @@ bash tools/rootfs/build_loop_trial_initramfs.sh \
 在开发板原生 `aarch64` 环境（或配置了 `qemu-user-static` 的 ARM64 `chroot` 主机）中：
 
 1. 将官方 Ubuntu 26.04 ARM64 `ubuntu-base` 解压至挂载的目标 `ext4` 分区（如 `/mnt/fv04-ubuntu2604`）。若直接在完整检出的仓库目录中运行构建脚本，脚本会自动定位 `rootfs/common/overlay-base/`、`rootfs/common/userspace-src/`、`rootfs/board-packages/<board>/`、`firmware/staging/<board>/` 与 `uefi/extlinux/<board>.conf`；若通过独立暂存目录 `STAGE_DIR` 运行，按子目录放入 `overlay-base/`、`fv01/`（或 `fv04/`）、`userspace-src/` 与提取好的 `firmware/` 即可；
-2. 执行统一装机脚本 [`../../tools/rootfs/provision_ubuntu2604_chroot.sh`](../../tools/rootfs/provision_ubuntu2604_chroot.sh)：
+2. 执行统一装机脚本 [`../../tools/rootfs/provision_ubuntu2604_chroot.sh`](../../tools/rootfs/provision_ubuntu2604_chroot.sh)（可选通过 `QAIRT_SRC` 传入 QAIRT 解压目录、`.zip` 或 `.tar*` 压缩包，自动预置至 `/opt/qcom/aistack/qairt/<版本号>`）：
    ```bash
    # FV04 (QCS8550)
    sudo TARGET_ROOT=/mnt/fv04-ubuntu2604 \

@@ -83,6 +83,91 @@ DEFAULT_BUILDROOT_EXPORT_PATH = REPO_ROOT / "release" / "shared" / BUILDROOT_ARC
 DEFAULT_BUILDROOT_RELEASE_URL = (
     f"https://github.com/zhouzengming/devkit/releases/latest/download/{BUILDROOT_ARCHIVE_NAME}"
 )
+DEFAULT_QAIRT_DROPIN_REL = "resources/shared/qairt"
+QAIRT_ARCHIVE_SUFFIXES = (".tar.gz", ".tar.xz", ".tar.zst", ".tgz", ".txz", ".tar", ".zip")
+
+
+def _natural_ver_sort_key(text: str) -> tuple[tuple[int, int | str], ...]:
+    parts = re.split(r"(\d+)", text)
+    return tuple((0, int(tok)) if tok.isdigit() else (1, tok.lower()) for tok in parts if tok)
+
+
+def infer_qairt_version_label(path: Path) -> str:
+    """Infer canonical QAIRT version string (e.g. '2.52.0.261104') from dirname/filename or sdk.yaml."""
+    raw_name = path.name
+    low_name = raw_name.lower()
+    for suf in QAIRT_ARCHIVE_SUFFIXES:
+        if low_name.endswith(suf):
+            raw_name = raw_name[: len(raw_name) - len(suf)]
+            break
+    m_ver = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9._-]+)?)", raw_name)
+    if m_ver:
+        ver_str = m_ver.group(1)
+        for trail in ("_qairt", "-qairt", "_sdk", "-sdk"):
+            if ver_str.lower().endswith(trail):
+                ver_str = ver_str[: -len(trail)]
+        return ver_str
+
+    if path.is_dir():
+        sdk_yaml = path / "sdk.yaml"
+        if sdk_yaml.is_file():
+            try:
+                ver_val = ""
+                bid_val = ""
+                for ln in sdk_yaml.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    m_v = re.match(r"^\s*version\s*:\s*['\"]?([0-9][0-9A-Za-z._-]*)['\"]?\s*$", ln)
+                    if m_v:
+                        ver_val = m_v.group(1)
+                    m_b = re.match(r"^\s*build_id\s*:\s*['\"]?([0-9]{6,})['\"]?\s*$", ln)
+                    if m_b:
+                        bid_val = m_b.group(1)[:6]
+                if ver_val:
+                    return f"{ver_val}.{bid_val}" if (bid_val and ver_val.count(".") < 3) else ver_val
+            except OSError:
+                pass
+
+    cleaned = re.sub(r"^(?:qairt[-_]?|v(?=\d))", "", raw_name, flags=re.IGNORECASE).strip("._- ")
+    return cleaned or "default"
+
+
+def discover_local_qairt_source(repo_root: Path = REPO_ROOT) -> Path | None:
+    """Auto-discover the highest-version QAIRT SDK directory or archive placed under resources/shared/qairt/."""
+    dropin = repo_root / DEFAULT_QAIRT_DROPIN_REL
+    if not dropin.is_dir():
+        return None
+    if (dropin / "lib").is_dir() and (dropin / "bin").is_dir():
+        return dropin.resolve()
+
+    candidates: list[Path] = []
+    scan_dirs = [dropin]
+    nested_qairt = dropin / "qairt"
+    if nested_qairt.is_dir() and not (nested_qairt / "lib").is_dir():
+        scan_dirs.append(nested_qairt)
+
+    for sdir in scan_dirs:
+        try:
+            entries = list(sdir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                if (entry / "lib").is_dir() and (entry / "bin").is_dir():
+                    candidates.append(entry.resolve())
+            elif entry.is_file():
+                low = entry.name.lower()
+                if any(low.endswith(suf) for suf in QAIRT_ARCHIVE_SUFFIXES):
+                    try:
+                        if entry.stat().st_size > 1024:
+                            candidates.append(entry.resolve())
+                    except OSError:
+                        pass
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: (_natural_ver_sort_key(infer_qairt_version_label(p)), 1 if p.is_dir() else 0))
+    return candidates[-1]
 
 BOARD_BUILD_APT_PACKAGES = (
     "build-essential",
@@ -2987,6 +3072,9 @@ def main() -> int:
     if os.name == "nt" and (not host_tools["qsaharaserver"] or not host_tools["fh_loader"]):
         warnings.append("Qualcomm QPST (`QSaharaServer.exe` / `fh_loader.exe`) not found (needed for 9008 flashing).")
 
+    detected_qairt = discover_local_qairt_source(REPO_ROOT)
+    detected_qairt_ver = infer_qairt_version_label(detected_qairt) if detected_qairt else None
+
     report: dict[str, Any] = {
         "mode": "check-only" if args.check_only else "setup",
         "boards": list(boards),
@@ -2996,11 +3084,32 @@ def main() -> int:
         "venv": venv_status,
         "subrepositories": subrepos,
         "board_build_env": board_prep,
+        "qairt_sdk": {
+            "dropin_dir": DEFAULT_QAIRT_DROPIN_REL,
+            "detected_source": str(detected_qairt) if detected_qairt else None,
+            "detected_version": detected_qairt_ver,
+        },
         "warnings": warnings,
     }
     if exported_buildroot is not None:
         report["exported_buildroot"] = exported_buildroot
     print(json.dumps(report, indent=2), flush=True)
+    if not args.check_only and not args.skip_venv:
+        if detected_qairt:
+            print(
+                f"[qairt] Detected local QAIRT SDK ({detected_qairt_ver}) at {detected_qairt}: "
+                f"build_9008_bundle.py will pre-install it to /opt/qcom/aistack/qairt/{detected_qairt_ver} automatically.",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print(
+                f"[qairt] Tip: Place a Qualcomm QAIRT SDK (<version>/ folder or .zip/.tar* archive) into "
+                f"{DEFAULT_QAIRT_DROPIN_REL}/ before running build_9008_bundle.py (or pass --qairt-src <path>) "
+                f"to bundle /opt/qcom/aistack/qairt/<version> into the image and run Hexagon HTP NPU tests.",
+                file=sys.stderr,
+                flush=True,
+            )
     return 0
 
 

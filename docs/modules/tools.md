@@ -161,13 +161,14 @@ python tools/setup_env.py --prepare-board
 脚本默认开启**自动断点续跑与输入指纹校验（`--resume`）**：内核、U-Boot 与用户态 `.deb` 每完成一阶段即落盘归档至 `release/<board>/`，板端源码目录按 Git 树指纹免重复推送，且板端 `/var/tmp/devkit-buildroot-cache/` 持久保留 `ubuntu-base`、APT `.deb` 包缓存（装机结束在生成最终镜像前自动卸载，不占根分区空间）、`google-chrome` 安装包及用户态源码仓库；宿主机侧 `setup_env.py` 与 `build_9008_bundle.py` 支持通过 `--proxy <[协议://][地址:]端口|none>`（例如 `--proxy 7890`、`--proxy 192.168.1.10:7890`、`--proxy socks5h://127.0.0.1:10808` 或强制直连 `--proxy none`）配合 `--proxy-mode {auto,force,off}`（默认 `auto`）在启动阶段按需对各目标域名**逐个串行**检测直连与代理的可达性、延迟和吞吐率（互不抢占带宽），为每个域名独立选定走直连或代理（国内镜像直连健康时固定走直连不消耗代理流量），并通过环境变量传递给子脚本 `stage_board_firmware.py`、`assemble_9008_package.py` 以及离线板卡的 `adb reverse` 临时桥接通道共享复用；同时 GitHub Releases 大文件下载支持 `.part` HTTP `Range` 断点续传、低速自动切路与未完成子仓原地 `git fetch` 续拉。中途因网络抖动或手动中断退出后，直接以原参数重新运行即可从中断阶段继续（如需忽略检查点强制全量重编可传 `--no-resume` 或 `--force-rebuild`；也可通过 `--skip-firmware`、`--skip-kernel`、`--skip-uboot`、`--skip-rootfs` 显式跳过指定阶段）：
 
 ```powershell
-# 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件）
+# 0. 离线预检并打印完整的 6 阶段执行计划（不改动任何文件或硬件；自动检测 resources/shared/qairt/ 下的 QAIRT SDK）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --dry-run
 
-# 1. 通过 USB ADB 一键从源码完整构建并产出 FV04 9008 刷机包（可选附带宿主机 --proxy、本地 QAIRT 与官方 Chrome）
+# 1. 通过 USB ADB 一键从源码完整构建并产出 FV04 9008 刷机包
+#    - 若运行前已将高通 QAIRT SDK（<版本号>/ 目录或 .zip/.tar* 压缩包）放入 resources/shared/qairt/，脚本会自动发现并预置至
+#      镜像内 /opt/qcom/aistack/qairt/<版本号>（多版本并存时自动选取最高版本；也可通过 --qairt-src 指定外部路径，或传 --no-qairt 跳过）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py `
   --board fv04 `
-  --qairt-src "C:\Qualcomm\AIStack\QAIRT\2.52.0.261104" `
   --install-google-chrome `
   --clean-temp-rootfs
 ```
@@ -202,7 +203,7 @@ python tools/setup_env.py --prepare-board
 
 ## 4. 板端全外设与并发压力测试（`tools/target/verify_debug_stress.py`）
 
-可在运行主线内核的 FV01 或 FV04 开发板上直接执行，或在宿主机侧通过 USB ADB 直接调用（Windows 下自动识别并推送至板端运行，Linux/macOS 宿主机附加 `--adb`；自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗、虚拟化与 Docker 容器并发测试）：
+可在运行主线内核的 FV01 或 FV04 开发板上直接执行，或在宿主机侧通过 USB ADB 直接调用（Windows 下自动识别并推送至板端运行，Linux/macOS 宿主机附加 `--adb`；自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗、虚拟化与 Docker 容器并发测试；当系统已安装 `/opt/qcom/aistack/qairt/<版本号>` 时，自动一并执行 QNN 与 SNPE 的 Hexagon HTP NPU 硬件单元测试及容器 NPU 直通测试）：
 
 ```powershell
 # 宿主机通过 USB ADB 直接触发 FV04 全板子系统 + Docker 并发烤机验收

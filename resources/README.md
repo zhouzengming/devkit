@@ -8,7 +8,8 @@
 
 ```text
 resources/
-├── shared/                    # 跨板共用芯片手册与公共源码压缩包
+├── shared/                    # 跨板共用芯片手册、公共离线归档与可选 QAIRT SDK 投放目录
+│   └── qairt/                 # （可选）放入高通 QAIRT <版本号>/ 目录或 .zip/.tar* 包，build_9008_bundle.py 自动打入系统
 ├── fv01/
 │   ├── baseline-dumps/        # 原厂系统运行态设备树 (factory-live-fdt.dts) 与固件基线快照
 │   ├── docs/                  # FV01 硬件手册、原理图与引脚表

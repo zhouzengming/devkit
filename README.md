@@ -121,6 +121,8 @@ python tools/setup_env.py --board fv04 --prepare-board
 
 # 2. 一键完成实机分区只读备份、固件提取、内核/U-Boot/用户态 .deb 隔离编译、Ubuntu 26.04 装机脱敏与 9008 组包校验
 #    （默认输出至 scratch/fv04/images/FV04_OpenFW_Ubuntu2604_9008，fv01 对应 FV01_OpenFW_Ubuntu2604_9008；
+#     若在运行前将高通 QAIRT SDK 解压版本目录或 .zip/.tar* 包放入 resources/shared/qairt/，脚本会自动将其预置至
+#     系统 /opt/qcom/aistack/qairt/<版本号>，也可通过 --qairt-src <路径> 显式指定或 --no-qairt 跳过；
 #     默认开启阶段断点续跑与本地包缓存，中断后重跑原命令即可续传；宿主机需代理时同样附加 --proxy <端口或地址>）
 .\.venv\Scripts\python.exe tools\release\build_9008_bundle.py --board fv04 --install-google-chrome --clean-temp-rootfs
 
@@ -131,7 +133,8 @@ python tools/setup_env.py --board fv04 --prepare-board
   --dry-run
 
 # 4. 纯 USB 自动提权切入 9008 EDL 模式并全量刷入（全程无需连接调试串口或手动短接按键）
-#    （注：fv01 若从原厂 Android / LE 系统首次切换，需额外附加 --provision 重划 UFS LUN 几何，详见 docs/fv01/usage-guide.md）
+#    （注：fv01 若从原厂 Android / LE 系统首次切换，需额外附加 --provision 重划 UFS LUN 几何，详见 docs/fv01/usage-guide.md；
+#     刷入启动后可运行 tools\target\verify_debug_stress.py --board fv04 --duration 60 --allow-production-kernel 一键验收全板外设与 Hexagon HTP NPU）
 .\.venv\Scripts\python.exe tools\release\flash_9008.py `
   --board fv04 `
   --pkg-dir scratch\fv04\images\FV04_OpenFW_Ubuntu2604_9008 `

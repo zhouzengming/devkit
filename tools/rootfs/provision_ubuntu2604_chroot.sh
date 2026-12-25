@@ -689,20 +689,53 @@ install -m 0644 "${OVERLAY_DIR}/environment.d/60-qcom-fv-gpu.conf" "${TARGET_ROO
 install -m 0644 "${OVERLAY_DIR}/tmpfiles.d/90-qcom-fv-mm-tune.conf" "${TARGET_ROOT}/etc/tmpfiles.d/90-qcom-fv-mm-tune.conf"
 QAIRT_AISTACK_ROOT="${TARGET_ROOT}/opt/qcom/aistack/qairt"
 rm -rf "${TARGET_ROOT}/opt/qairt"
+_parse_qairt_sdk_yaml_ver() {
+    local yml="$1" v="" b=""
+    [[ -f "${yml}" ]] || return 0
+    v="$(sed -n "s/^[[:space:]]*version[[:space:]]*:[[:space:]]*['\"]*\\([0-9][0-9A-Za-z._-]*\\)['\"]*[[:space:]]*$/\\1/p" "${yml}" | head -n 1)"
+    b="$(sed -n "s/^[[:space:]]*build_id[[:space:]]*:[[:space:]]*['\"]*\\([0-9]\\{6\\}\\)[0-9]*['\"]*[[:space:]]*$/\\1/p" "${yml}" | head -n 1)"
+    if [[ -n "${v}" && -n "${b}" && "${v}" != *.*.*.* ]]; then
+        printf '%s.%s\n' "${v}" "${b}"
+    elif [[ -n "${v}" ]]; then
+        printf '%s\n' "${v}"
+    fi
+}
+
 if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
     mkdir -p "${QAIRT_AISTACK_ROOT}"
     if [[ -d "${QAIRT_SRC}" ]]; then
         qairt_ver="$(basename "${QAIRT_SRC}")"
         qairt_ver="${qairt_ver#qairt-}"
+        if [[ ( "${qairt_ver}" == "qairt" || "${qairt_ver}" == "QAIRT" ) && -f "${QAIRT_SRC}/sdk.yaml" ]]; then
+            parsed_ver="$(_parse_qairt_sdk_yaml_ver "${QAIRT_SRC}/sdk.yaml")"
+            [[ -n "${parsed_ver}" ]] && qairt_ver="${parsed_ver}"
+        fi
         rm -rf "${QAIRT_AISTACK_ROOT:?}/${qairt_ver}"
         cp -a "${QAIRT_SRC}" "${QAIRT_AISTACK_ROOT}/${qairt_ver}"
     elif [[ -f "${QAIRT_SRC}" ]]; then
         tmp_qairt_extract="${QAIRT_AISTACK_ROOT}/.extract.$$"
         rm -rf "${tmp_qairt_extract}"
         mkdir -p "${tmp_qairt_extract}"
-        tar -xf "${QAIRT_SRC}" -C "${tmp_qairt_extract}"
-        # Handle archives wrapped as <ver>/, qairt-<ver>/, or qairt/<ver>/
-        if [[ -d "${tmp_qairt_extract}/qairt" ]] && [[ ! -d "${tmp_qairt_extract}/qairt/lib" ]]; then
+        case "${QAIRT_SRC,,}" in
+            *.zip)
+                python3 -m zipfile -e "${QAIRT_SRC}" "${tmp_qairt_extract}"
+                ;;
+            *)
+                tar -xf "${QAIRT_SRC}" -C "${tmp_qairt_extract}"
+                ;;
+        esac
+        # Handle archives wrapped as <ver>/, qairt-<ver>/, qairt/<ver>/, or flat top-level SDK contents
+        if [[ -d "${tmp_qairt_extract}/lib" && -d "${tmp_qairt_extract}/bin" ]]; then
+            qairt_ver="$(_parse_qairt_sdk_yaml_ver "${tmp_qairt_extract}/sdk.yaml")"
+            if [[ -z "${qairt_ver}" ]]; then
+                qairt_ver="$(basename "${QAIRT_SRC}")"
+                qairt_ver="${qairt_ver%.tar.gz}"; qairt_ver="${qairt_ver%.tar.xz}"; qairt_ver="${qairt_ver%.tar.zst}"
+                qairt_ver="${qairt_ver%.tgz}"; qairt_ver="${qairt_ver%.txz}"; qairt_ver="${qairt_ver%.tar}"; qairt_ver="${qairt_ver%.zip}"
+                qairt_ver="${qairt_ver#qairt-}"; qairt_ver="${qairt_ver#v}"
+            fi
+            rm -rf "${QAIRT_AISTACK_ROOT:?}/${qairt_ver}"
+            mv "${tmp_qairt_extract}" "${QAIRT_AISTACK_ROOT}/${qairt_ver}"
+        elif [[ -d "${tmp_qairt_extract}/qairt" ]] && [[ ! -d "${tmp_qairt_extract}/qairt/lib" ]]; then
             for qd in "${tmp_qairt_extract}/qairt"/*; do
                 [[ -d "${qd}" ]] || continue
                 qairt_ver="$(basename "${qd}")"
