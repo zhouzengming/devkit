@@ -622,7 +622,12 @@ def main() -> int:
     ap.add_argument(
         "--allow-no-nvme",
         action="store_true",
-        help="Treat M.2 NVMe slot as optional when testing a bare board without an M.2 SSD installed",
+        help="Compatibility flag (empty M.2 NVMe slot is auto-detected when no [0108] PCIe NVMe device is present)",
+    )
+    ap.add_argument(
+        "--require-nvme",
+        action="store_true",
+        help="Fail B1 if no M.2 NVMe SSD is installed in the PCIe1 M.2 slot",
     )
     ap.add_argument("--adb", action="store_true", help="Push and run this suite on an ADB-connected target board from the host PC")
     ap.add_argument("--adb-serial", default="", help="Explicit ADB device serial when running from the host PC")
@@ -655,6 +660,8 @@ def main() -> int:
             fwd_args.append("--allow-production-kernel")
         if args.allow_no_nvme:
             fwd_args.append("--allow-no-nvme")
+        if args.require_nvme:
+            fwd_args.append("--require-nvme")
         q_fwd = " ".join(shlex.quote(x) for x in fwd_args)
         t_limit = max(180, int(args.duration) + 180)
         remote_cmd = f"timeout {t_limit}s python3 -u {shlex.quote(remote_py)} {q_fwd}"
@@ -761,7 +768,10 @@ def main() -> int:
     # ------------------------------------------------------------------
     print("\n--- Phase B: Full-Board Hardware Functional Verification ---", flush=True)
 
-    # B1. UFS + M.2 NVMe Storage
+    # B1. UFS + PCIe1 M.2 NVMe Storage (auto-detect empty optional M.2 slot when no [0108] PCIe NVMe controller is populated)
+    _, lspci_out, _ = run_cmd(["lspci", "-nn"], timeout=10)
+    has_pcie1_switch = "1179:0623" in lspci_out or "1912:0014" in lspci_out
+    has_nvme_pci = "[0108]:" in lspci_out
     ufs_eol = read_text(f"/sys/bus/platform/devices/{profile.ufs_dev}/health_descriptor/eol_info")
     nvme_ok = os.path.exists("/dev/nvme0n1")
     nvme_model = read_text("/sys/class/nvme/nvme0/model")
@@ -772,15 +782,19 @@ def main() -> int:
             timeout=20,
         )
         nvme_read_ok = rc_nv == 0
-    nvme_gate = (nvme_ok and nvme_read_ok) if (nvme_ok or not args.allow_no_nvme) else True
+    if nvme_ok or has_nvme_pci or (args.require_nvme and not args.allow_no_nvme):
+        nvme_gate = nvme_ok and nvme_read_ok
+        nvme_desc = f"nvme_present={nvme_ok} ({nvme_model}), nvme_64MiB_odirect={nvme_read_ok}"
+    else:
+        nvme_gate = has_pcie1_switch
+        nvme_desc = f"nvme_present=False (M.2 slot empty; pcie1_switch={has_pcie1_switch})"
     record(
         "B1. UFS HS-G4 + PCIe1 M.2 NVMe O_DIRECT read",
         ufs_eol == "0x01" and nvme_gate,
-        f"ufs_eol={ufs_eol}, nvme_present={nvme_ok} ({nvme_model}), nvme_64MiB_odirect={nvme_read_ok}",
+        f"ufs_eol={ufs_eol}, {nvme_desc}",
     )
 
     # B2. PCIe0 Wi-Fi + BT + PCIe1 4xGbE DSA + Renesas USB3 + USB Gadget
-    _, lspci_out, _ = run_cmd(["lspci", "-nn"], timeout=10)
     wlan_exists = os.path.exists("/sys/class/net/wlan0") and os.path.exists("/sys/class/ieee80211/phy0")
     wlan_state = read_text("/sys/class/net/wlan0/operstate")
     wlan_scan_bss = 0
@@ -864,10 +878,19 @@ def main() -> int:
     rtc_time = f"rtc0={rtc0_dt}, rtc1={rtc1_dt}" if (rtc0_dt and rtc1_dt) else ""
     wdt_ok = os.path.exists("/dev/watchdog0")
     tz_cnt = len(glob.glob("/sys/class/thermal/thermal_zone*"))
+    fused_cpus = 0
+    for cpu_dt in glob.glob("/sys/firmware/devicetree/base/cpus/cpu@*"):
+        st_file = Path(cpu_dt) / "status"
+        if st_file.is_file():
+            st_val = st_file.read_bytes().rstrip(b"\x00").decode("ascii", errors="ignore").strip().lower()
+            if st_val and st_val not in ("okay", "ok"):
+                fused_cpus += 1
+    eff_min_tz = max(30, profile.min_thermal_zones - 4 * fused_cpus)
     max_t_idle, max_tz_idle = read_max_temp_c()
+    tz_extra = f", fused_cpus={fused_cpus}" if fused_cpus else ""
 
     record(
-        f"B3. DRM (HDMI+DP), CAMSS/LT6911C, ALSA ({profile.ucm_card}), SPI/RTC/WDT/{profile.min_thermal_zones}+Thermal",
+        f"B3. DRM (HDMI+DP), CAMSS/LT6911C, ALSA ({profile.ucm_card}), SPI/RTC/WDT/{eff_min_tz}+Thermal",
         len(drm_conns) >= 2
         and "lt6911" in media_out.lower()
         and profile.alsa_card_token in aplay_out
@@ -877,9 +900,9 @@ def main() -> int:
         and rtc_ok
         and bool(rtc_time)
         and wdt_ok
-        and tz_cnt >= profile.min_thermal_zones,
+        and tz_cnt >= eff_min_tz,
         f"drm={drm_conns}, lt6911={'lt6911' in media_out.lower()}, pcm_dma_rc={rc_pcm}, compr_ok={compr_ok}, "
-        f"spidev={spidev_desc}, {rtc_time}, tz={tz_cnt} (peak={max_t_idle:.1f}C@{max_tz_idle})",
+        f"spidev={spidev_desc}, {rtc_time}, tz={tz_cnt}>={eff_min_tz}{tz_extra} (peak={max_t_idle:.1f}C@{max_tz_idle})",
     )
 
     # B4. GPU (EGL/GLES + Turnip Vulkan + RustiCL OpenCL)

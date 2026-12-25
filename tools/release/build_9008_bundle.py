@@ -2707,6 +2707,7 @@ echo "KERNEL_RELEASE=$KREL"
         else (rel_board_dir / "kernel" / canon_dtb_name)
     )
     uboot_tree_id = ""
+    uboot_scmver = ""
     tfa_tree_id = ""
     optee_tree_id = ""
     uboot_fp = ""
@@ -2714,7 +2715,10 @@ echo "KERNEL_RELEASE=$KREL"
     optee_repo_dir: Path | None = None
     qtisec_lib_path: Path | None = None
     if not args.skip_uboot:
-        uboot_tree_id, _ = git_tree_fingerprint(REPO_ROOT / "uefi" / "u-boot" / "src")
+        uboot_tree_id, uboot_diff_bytes = git_tree_fingerprint(REPO_ROOT / "uefi" / "u-boot" / "src")
+        uboot_head_short = uboot_tree_id.split(":", 1)[0][:12]
+        if uboot_head_short:
+            uboot_scmver = f"-g{uboot_head_short}{'-dirty' if uboot_diff_bytes.strip() else ''}"
         hash_inputs: list[Path] = [
             REPO_ROOT / "boards" / f"{board}.yaml",
             REPO_ROOT / "firmware" / "manifests" / f"{board}-abl-dtbo-symbol-map.json",
@@ -2845,6 +2849,9 @@ for sdir in scratch/shared/trusted-firmware-a scratch/shared/optee_os; do
     fi
 done
 if [ ! -d uefi/u-boot/src/.git ]; then
+    if [ -n {shlex.quote(uboot_scmver)} ]; then
+        printf '%s\\n' {shlex.quote(uboot_scmver)} > uefi/u-boot/src/.scmversion
+    fi
     git -C uefi/u-boot/src init -q
     git -C uefi/u-boot/src config user.email "devkit@local"
     git -C uefi/u-boot/src config user.name "devkit"

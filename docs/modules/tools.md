@@ -222,7 +222,7 @@ python tools/setup_env.py --prepare-board
 ```
 
 ```bash
-# 或在开发板本机终端直接执行（生产内核附加 --allow-production-kernel，未插 NVMe 附加 --allow-no-nvme）
+# 或在开发板本机终端直接执行（生产内核附加 --allow-production-kernel；未插 M.2 NVMe 时自动识别空槽位，强制要求已插 NVMe 可附加 --require-nvme）
 sudo python3 tools/target/verify_debug_stress.py --board fv04 --duration 300 --allow-production-kernel
 
 # FV01 全板子系统验收

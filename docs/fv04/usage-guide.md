@@ -149,6 +149,17 @@ PBL (Boot ROM)
   4. **USB ADB（免密交互终端与文件传输）**：
      - 在电脑端执行 `adb devices` 查看在线设备，`adb shell` 免密进入板端 `root` 终端，`adb push <本地路径> <板端路径>` / `adb pull <板端路径> <本地路径>` 高速传输文件。
 - **开机状态指示灯**：系统启动后三色指示灯执行三次同步白灯呼吸（约 `6.7s`），随后保持低亮度绿灯常亮（`/sys/class/leds/green/brightness = 1`），关机时自动熄灭。
+- **四路高亮白光补光/闪光 LED（`white:flash-0..3`）**：核心板边缘（散热金属块风扇下方矩形镂空处）贴装有 4 颗由 `PM8550` `led-controller@ee00`（`FLED1..FLED4`，`leds-qcom-flash` 驱动）独立驱动的高亮白光 LED，开机默认保持关闭（`0`），支持常亮连续调光（`brightness` `0..255` 对应 `0..500 mA`）与硬件定时大电流频闪（`flash_brightness` 最高 `1500000` μA、`flash_timeout` 最长 `1280000` μs）：
+  ```bash
+  # 常亮调光（以低亮度 32 ≈ 62 mA 点亮第 0 路为例，写 0 关闭）
+  echo 32 | sudo tee /sys/class/leds/white:flash-0/brightness
+  echo 0  | sudo tee /sys/class/leds/white:flash-0/brightness
+
+  # 单次硬件定时频闪（以 1000 mA 持续 200 ms 为例，超时后由 PMIC 硬件自动关断）
+  echo 1000000 | sudo tee /sys/class/leds/white:flash-0/flash_brightness
+  echo 200000  | sudo tee /sys/class/leds/white:flash-0/flash_timeout
+  echo 1       | sudo tee /sys/class/leds/white:flash-0/flash_strobe
+  ```
 
 常用模式切换命令：
 ```bash
