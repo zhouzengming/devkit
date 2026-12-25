@@ -57,7 +57,7 @@ make ARCH=arm64 O=out/fv01-uefi -j$(nproc) Image dtbs modules
 ```
 
 主要构建产物路径：
-- **FV01**：`out/fv01/arch/arm64/boot/Image`、`out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01.dtb`（及 `fv01-*.dtso` 对应的 `.dtbo`）
+- **FV01**：`out/fv01/arch/arm64/boot/Image`、`out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01.dtb`（原厂 ABL 模式）、`out/fv01/arch/arm64/boot/dts/qcom/qcs6490-fv01-el2.dtb`（叠加 `kodiak-el2.dtbo` 的开源 EL2 `/dev/kvm` U-Boot 模式，以及 `fv01-*.dtso` 对应的 `.dtbo`）
 - **FV04**：`out/fv04/arch/arm64/boot/Image`、`out/fv04/arch/arm64/boot/dts/qcom/qcs8550-fv04.dtb`（及 `fv04-can-mcp2517fd.dtbo`）
 
 ---

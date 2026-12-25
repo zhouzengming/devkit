@@ -10,7 +10,10 @@
   - 公共基础配置：`configs/qcom_fv_defconfig`（基于 `qcom_defconfig`，统一开启 `18d1:d00d` USB Fastboot、`sysboot`、`CONFIG_SYS_FDT_PAD=0x10000` 64 KiB FDT 动态叠加预留空间、PSCI 复位与 Android Boot 镜像支持）；
   - 板级配置片段：`board/qualcomm/fv01.config`、`board/qualcomm/fv04.config`、`board/qualcomm/uefi-mbn.config`；
   - 板级环境与设备树：`board/qualcomm/{fv01,fv04}.env`、`dts/upstream/src/arm64/qcom/{qcs6490-fv01,qcs8550-fv04}.dts`、`arch/arm/dts/qcs6490-fv01-u-boot.dtsi`；
-  - 子系统驱动与修复：EL2 SMMU 旁路（`qcom-hyp-smmu.c`）、SMEM `402` 可用 RAM 分区表动态解析与 64 位保留内存映射保护及 SMEM `603`（`SMEM_DDR_INFO_ID`）颗粒类型/通道/最高频率导出（`dram.c`/`mem_map.c`/`board.c`）、`factory` 出厂校准分区只读解析（`sn.txt`/`phoneSN.txt`/`lanmac.txt`/`wifimac.txt`/`btmac.txt`/`board.txt`/`model.txt`，缺失 MAC 时按 SoC 身份哈希回退本地管理单播 MAC）与设备树 `local-mac-address`/`local-bd-address` 及 `/chosen/qcom,{msm-id,board-id,ddr-*}` 注入（`board.c`/`of_fixup.c`）、多板型 DTB/DTBO 动态选择（按 SMEM `socinfo` `soc_id` + `CDT` `board_id`/`subtype` 与 `factory` 板型标识自动检索 `/boot/dtb-*.dtb` 与 `/boot/overlays/{soc*,board*-sub*,variant-*}.dtbo`，并在 FIT 多 DTB 镜像缺少专有 `metadata` 时按 `DtSelectLib` 双级匹配 `qcom,msm-id` 与 `qcom,board-id`）、SMEM `137` (`socinfo`) 8 位小写十六进制单板唯一 `serial#` 与动态 SMBIOS Type 1/2/3 硬件信息（`sysinfo.c`，含确定性 UUIDv5、主板/机箱出厂序列号与资产标签、SoC/底板版本与 SKU）、强化版部分屏蔽核心与子系统（Partial Goods CPU `enable-method = "none"` + `/cpus/cpu-map` + GICv3 `ppi-partitions` 亲和性过滤与空簇 `pmu-*` 禁用、温区禁用、无头 SoC `600/601` 与 `nsubset_parts_array` 时钟/桥片/声卡失效 DAI-link 级联裁剪）及 `ramoops` 越界重定位（`of_fixup.c`）、高通 GPT A/B 激活槽位识别与根分区 `PARTUUID` 自动定位及 `bootargs` 槽位注入（同步 FDT 与 EFI `LoadOptions`）、跨 UFS 多 LUN（`scsi 0..5`）Fastboot 分区解析与单板校准分区写保护（`fb_block.c`/`fb_getvar.c`）、EL1 TrustZone `PAS_ID = 19` QUPv3 固件预载（`qcom_geni.c`）、PM8550B eUSB2 中继驱动（`phy-qcom-eusb2-repeater.c`）与 SM8550 UFS HS-G4 时钟/复位适配。
+  - 子系统驱动与平台适配：
+    - **内存、出厂校准与多板型识别**：SMEM `402` 可用 RAM 分区表动态解析、64 位保留内存映射保护与 SMEM `603`（`SMEM_DDR_INFO_ID`）颗粒类型/通道/最高频率导出（`dram.c`/`mem_map.c`/`board.c`）；`factory` 出厂校准分区只读解析（`sn.txt`/`phoneSN.txt`/`lanmac.txt`/`wifimac.txt`/`btmac.txt`/`board.txt`/`model.txt`，缺失 MAC 时按 SoC 身份哈希派生本地管理单播 MAC）并向设备树注入 `local-mac-address`、`local-bd-address` 与 `/chosen/qcom,{msm-id,board-id,ddr-*}`（`board.c`/`of_fixup.c`）；按 SMEM `socinfo` + `CDT` `board_id`/`subtype` 与 `factory` 板型标识动态检索 `/boot/dtb-*.dtb`、`/boot/overlays/*.dtbo` 及 FIT 多 DTB 镜像；导出 SMEM `137` 8 位小写十六进制芯片唯一 `serial#` 与动态 SMBIOS Type 1/2/3 硬件信息（`sysinfo.c`）；按 Partial Goods 屏蔽掩码动态裁剪未启用的 CPU 核心、GICv3 `ppi-partitions`、空簇 `pmu-*`、温区及无头子系统节点，并重定位越界 `ramoops`（`of_fixup.c`）；
+    - **槽位引导与跨 LUN Fastboot 保护**：高通 GPT A/B 激活槽位识别、根分区 `PARTUUID` 自动定位与 `bootargs` 槽位注入（同步 FDT 与 EFI `LoadOptions`）；跨 UFS 多 LUN（`scsi 0..5`）Fastboot 分区解析与单板校准分区写保护（`fb_block.c`/`fb_getvar.c`）；
+    - **底层总线与外设驱动**：FV01 EL2 SMMU 旁路（`qcom-hyp-smmu.c`）、FV04 EL1 TrustZone `PAS_ID = 19` QUPv3 固件预载（`qcom_geni.c`）、PM8550B eUSB2 中继驱动（`phy-qcom-eusb2-repeater.c`）与 SM8550 UFS HS-G4 时钟/复位适配。
 - `uefi/extlinux/{fv01,fv04}.conf`：部署于目标根分区 `/boot/extlinux/extlinux.conf` 的启动菜单模板。
 - `uefi/tfa-optee/`：FV01 原生 EL2（`/dev/kvm`）路线配套的上游 Trusted Firmware-A 与 OP-TEE OS 补丁。
 - `tools/bootimg/build_uboot.sh`：双板统一构建与镜像封装脚本（`--board {fv01,fv04}`）。
@@ -18,7 +21,7 @@
 
 ---
 
-## 2. 检出源码与一键构建（Linux / WSL2）
+## 2. 检出源码与一键构建（开发板原生环境 / Linux / WSL2）
 
 1. **首次检出 `zhouzengming/u-boot` 仓库**（需安装 `gcc-aarch64-linux-gnu`、`bison`、`flex`、`swig`、`dtc`、`xxd`、`python3-pyelftools`、`python3-cryptography`）：
    ```bash

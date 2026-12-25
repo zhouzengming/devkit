@@ -1,13 +1,17 @@
 # Ubuntu 26.04 根文件系统与用户态加速栈指南 (`rootfs/`)
 
-遵循主线 Linux **「机制在内核，策略在用户态」** 原则，[`../../rootfs/`](../../rootfs/) 目录纯正维护部署至开发板系统内的**跨板通用运行策略、板端开源用户态源码补丁与单板差异化配置**；配套的 `chroot` 镜像装机、离线脱敏清理与原厂系统双内核安装工具统一维护在 [`../../tools/rootfs/`](../../tools/rootfs/)。
+遵循主线 Linux **「机制在内核，策略在用户态」** 原则，[`../../rootfs/`](../../rootfs/) 目录集中存放部署至开发板系统内的**跨板通用运行策略、板端开源用户态源码补丁与单板差异化配置**；配套的 `chroot` 镜像装机、离线脱敏清理与原厂系统双内核安装工具统一维护在 [`../../tools/rootfs/`](../../tools/rootfs/)。
 
 ---
 
 ## 1. 目录结构与分层职责
 
 - `rootfs/common/`（**双板共用系统运行策略与板端开源用户态补丁**）：
-  - `overlay-base/`：**双板完全一致的系统运行策略覆盖层**，包括 HDMI/DP 热插拔与 `:3389` RDP 套接字按需唤醒、无物理屏时抑制/回收本地 `seat0` `gdm-greeter` 登录屏及注销空闲自动回收 GNOME 桌面服务（`qcom-fv-display-ondemand`、`72-qcom-fv-seat-headless.rules`、`qcom-fv-firstboot-grd`、`qcom-fv-rdp-proxy.{socket,service}`、`10-qcom-fv-reap-gdm.conf`）、电源键熄屏/双击切换桌面与紧凑触屏软键盘及 Mutter 分数缩放垫片（`qcom-fv-powerkey`、`qcom-fv-touch-osk@devkit`、`qcom-fv-mutter-scale.c`）、GDM 50 `gdm-session-worker` `fork()` 后 GObject 信号锁防死锁垫片（`qcom-fv-gdm-atfork.c`、`10-qcom-fv-gdm-atfork.conf`）、GDM 登录会话 `wireplumber -p video-only` 免抢占物理声卡与远程 RDP 虚拟音频通道（`RDP Remote Audio`）及无物理屏会话默认板载 `WCD9385` `Off` 防爆音策略（`10-qcom-fv-gdm-video-only.conf`、`50-qcom-fv-alsa-popfree.conf`、`qcom-fv-rdp-audio.lua`）、开机三次白灯呼吸转绿灯常亮服务（`qcom-fv-status-led`）、Type-C USB ConfigFS/UDC 守护与 `usb0` `172.16.42.1` DHCP 服务（`qcom-fv-usb-gadget-{setup,watch}`、`qcom-fv-usb-ncm-dhcp`）、基于 `/etc/fan-control.conf` 可热重载的纯 C 通用风扇温控曲线与音量双键切换守护服务（`fan-control.c` / `fan-control.service`）、`adbd` 交互式 `bash`、`adb reboot bootloader` 与 FunctionFS 断链自退出增强垫片（`qcom-fv-adbd-shell.c`）、GNOME Remote Desktop 智能硬件编码路由与 `RDPGFX -> Fast-Path SurfaceBits (NSCodec / RemoteFX)` 桥接垫片（`qcom-fv-grd-rdpgfx.c`，在预装 `qcom-va-driver` VA-API H.264 硬编的 FV01 / FV04 上对全部客户端默认直通零拷贝 Vulkan + Venus/Iris VPU H.264 硬编，在未装硬件编码器或显式配置 `QCOM_FV_GRD_MODE=bridge` 时自动切换至 `SurfaceBits` 桥接）、RDP 远程桌面会话标准桌面操作免重复密码弹窗授权规则（`polkit/40-qcom-fv-remote-desktop.rules`）与蓝牙 `/dev/rfkill` `netdev` 组读写权限规则（`62-qcom-fv-rfkill.rules`）、官方 Google Chrome `chrome-flags.conf` 自动加载 `dpkg-divert` 包装器与 APT 升级同步钩子（`qcom-fv-chrome-flags-sync`、`90qcom-fv-chrome-flags`）、单线重启脚本（`reboot_to_bootloader_clean`）、SD 卡安全弹出包装脚本、基于激活槽位（`androidboot.slot_suffix`）动态挂载 `/dsp`、`/firmware` 与 `/bt_firmware` 的 systemd 生成器（`qcom-fv-slot-mounts-generator`）、免挂载只读读取 `factory` 出厂校准 MAC/序列号辅助工具与早期四网口独立 MAC/Wi-Fi MAC 绑定规则（`qcom-fv-factory-id.py`、`70-qcom-fv-factory-mac.rules`）、多网口同网段接入双栈（IPv4/IPv6）严格物理端口隔离与按源 IP 绑定出口的策略路由同步钩子（`qcom-fv-dsa-policy-route.py`、`20-qcom-fv-dsa-policy-routing`）、同源底板 TC956x+QCA8337 通配 PCIe BDF 驱动参数（`qcom-fv-tc956x.conf`）、NetworkManager `swp*`/`usb0` 托管与断网遥测禁用策略、Adreno GPU OpenCL 环境变量与 `drirc`、VPU 编解码与 DRM Render 节点权限及固定符号链接规则（`61-qcom-vpu-dec.rules`）、GNOME 电源按键与自动休眠禁用 `dconf`、默认全局屏蔽 `gnome-initial-setup` 首次/升级欢迎向导、APT 自动更新与内核包锁定策略（`nokernel.pref`）、MGLRU 与透明大页内存调优（`tmpfiles.d/90-qcom-fv-mm-tune.conf`）以及通用 `sysctl` 参数。
+  - `overlay-base/`：**双板完全一致的系统运行策略覆盖层**，按功能划分为：
+    - **显示、远程桌面与音频策略**：HDMI/DP 热插拔与 `:3389` RDP 套接字按需唤醒、无物理屏时抑制本地 `seat0` `gdm-greeter` 登录屏及注销空闲自动回收 GNOME 桌面服务（`qcom-fv-display-ondemand`、`72-qcom-fv-seat-headless.rules`、`qcom-fv-firstboot-grd`、`qcom-fv-rdp-proxy.{socket,service}`、`10-qcom-fv-reap-gdm.conf`）；电源键熄屏/双击启停桌面、触屏紧凑软键盘与 Mutter 分数缩放垫片（`qcom-fv-powerkey`、`qcom-fv-touch-osk@devkit`、`qcom-fv-mutter-scale.c`）；GDM 50 `gdm-session-worker` `fork()` 后 GObject 信号锁防死锁垫片（`qcom-fv-gdm-atfork.c`、`10-qcom-fv-gdm-atfork.conf`）；GNOME Remote Desktop 零拷贝 Vulkan + Venus/Iris VPU H.264 硬编直通与 `Fast-Path SurfaceBits` 回退桥接垫片（`qcom-fv-grd-rdpgfx.c`）及远程会话 Polkit 免重复鉴权规则（`polkit/40-qcom-fv-remote-desktop.rules`）；GDM 登录会话 `wireplumber -p video-only` 免抢占声卡、RDP 虚拟音频通道（`RDP Remote Audio`）与板载 `WCD9385` 防爆音策略（`10-qcom-fv-gdm-video-only.conf`、`50-qcom-fv-alsa-popfree.conf`、`qcom-fv-rdp-audio.lua`）；
+    - **Type-C 复合接口与四网口网络策略**：Type-C USB ConfigFS/UDC 守护与 `usb0` `172.16.42.1` DHCP 服务（`qcom-fv-usb-gadget-{setup,watch}`、`qcom-fv-usb-ncm-dhcp`）；`adbd` 交互式 `bash`、`adb reboot bootloader` 与 FunctionFS 断链自退出垫片（`qcom-fv-adbd-shell.c`）；免挂载只读读取 `factory` 出厂校准 MAC/序列号工具与四网口独立 MAC/Wi-Fi MAC 绑定规则（`qcom-fv-factory-id.py`、`70-qcom-fv-factory-mac.rules`）；多网口同网段双栈（IPv4/IPv6）物理端口隔离与源地址策略路由钩子（`qcom-fv-dsa-policy-route.py`、`20-qcom-fv-dsa-policy-routing`）、`TC956x+QCA8337` 通配驱动参数（`qcom-fv-tc956x.conf`）、NetworkManager `swp*`/`usb0` 托管及蓝牙 `/dev/rfkill` `netdev` 组权限规则（`62-qcom-fv-rfkill.rules`）；
+    - **风扇温控、指示灯、重启与存储挂载**：基于 `/etc/fan-control.conf` 可热重载的纯 C 通用风扇温控曲线与音量双键切换守护服务（`fan-control.c` / `fan-control.service`）；开机三次白灯呼吸转低亮绿灯常亮服务（`qcom-fv-status-led`）；单线有序重启脚本（`reboot_to_bootloader_clean`）、SD 卡安全弹出包装脚本，以及按激活槽位（`androidboot.slot_suffix`）动态挂载 `/dsp`、`/firmware` 与 `/bt_firmware` 的 systemd 生成器（`qcom-fv-slot-mounts-generator`）；
+    - **GPU / VPU / 浏览器加速与系统维护策略**：官方 Google Chrome `chrome-flags.conf` 自动加载 `dpkg-divert` 包装器与 APT 升级同步钩子（`qcom-fv-chrome-flags-sync`、`90qcom-fv-chrome-flags`）；Adreno GPU OpenCL 环境变量与 `drirc`；VPU 编解码与 DRM Render 节点权限及固定符号链接规则（`61-qcom-vpu-dec.rules`）；HDMI-IN 热插拔桥接服务（`qcom-fv-hdmi-in-bridge`）；屏蔽 `gnome-initial-setup` 首次/升级欢迎向导、禁用自动休眠 `dconf`、关闭后台 APT 自动更新并锁定内核包（`nokernel.pref`），以及 MGLRU / 透明大页内存调优（`tmpfiles.d/90-qcom-fv-mm-tune.conf`）与通用 `sysctl` 参数。
   - `userspace-src/`：公开 `fastrpc` 补丁（`fastrpc-public-local.patch`，对应上游 [`qualcomm/fastrpc`](https://github.com/qualcomm/fastrpc) 提交 `a56e9d4`）、`qcom-va-driver` VPU 硬件编码与 GNOME Remote Desktop 兼容补丁（`qcom-va-driver-grd-enc.patch`）、Gunyah 轻量级用户态虚拟机监视器源码（`gunyah-vmm/`）、双板自适应 GNOME `Resources` 硬件监控补丁（`qcom-fv-resources-arm64.patch`）、Mesa Turnip 非零 `baseMipLevel` 图像视图最小 LOD 修复补丁（`mesa-turnip-view-min-lod.patch`）以及 Steam Link Wayland PipeWire 共享内存采集垫片源码（`steam-link-pipewire-shm.c`）。
 - `rootfs/board-packages/`（**仅存放与具体 SoC / 板型强绑定的差异化运行配置**）：
   - `fv01/`（QCS6490 专属）：40-Pin 动态设备树叠加层管理器（`fv01-dtoverlay`）、EUD/CoreSight 调试控制工具（`fv01-eud`）、Wi-Fi 6E 国家码与 2.4G 12-13 信道 / 6G 控制工具（`fv01-wifi-regdom`）、Type-C NCM+ADB+ACM 端点参数、Renesas USB3 固件服务、默认风扇传感器与曲线配置（`fan/fan-control.conf`）、Chrome/`qcom-venus` 零拷贝 VA-API 参数（`chrome/chrome-flags.conf`，启用原生局部重绘）、Kryo 670 `lscpu` 拓扑显示、QAIRT Hexagon `v68` DSP 路径、HDMI+DP+WCD9385 ALSA UCM2 与 `qcom-venus` 模块加载策略。
@@ -132,40 +136,18 @@ DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" dpkg-buildpackage -B -uc -us
 若需在板端手动重新编译并运行：
 
 ```bash
-gcc -O2 -Wall -Wextra -pthread rootfs/common/userspace-src/gunyah-vmm/gunyah_vmm.c -o /usr/local/bin/gunyah-vmm
+gcc -O2 -Wall -Wextra -pthread rootfs/common/userspace-src/gunyah-vmm/gunyah_vmm.c -o /tmp/gunyah-vmm
+sudo install -m 0755 /tmp/gunyah-vmm /usr/local/bin/gunyah-vmm
 sudo install -m 0755 rootfs/common/userspace-src/gunyah-vmm/gunyah_pack_vm.py /usr/local/bin/gunyah-pack-vm
 ```
 
 ### 4.4 按需一键安装零 Snap 原生 ARM64 Steam 与 FEX-Emu（`install_native_steam.py`）
 
-出厂 9008 分发包默认保持纯净且通过 `nosnap.pref` 禁用 `snapd`。如需在运行主线 Ubuntu 26.04 的开发板（满足 `4K` 页大小、`48-bit VA`、`/dev/ntsync` 与 Mesa `Turnip` Vulkan 1.3+，运行大型 x86 游戏前需为开发板配置 `>= 8 GiB` NVMe / 傲腾 Swap）上部署与 SteamOS ARM 同源的混合原生运行栈，可直接运行纯标准库脚本 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py)：
-- 自动配置官方 `FEX-Emu` APT 源并按 CPU 指令集安装 `fex-emu-armv8.2`、`fex-emu-binfmt{32,64}`、`fex-emu-wine` 及 `/etc/udev/rules.d/70-steam-uinput.rules`；
-- 下载 Ubuntu 24.04 多架构 SquashFS，检查镜像格式和 x86_64/i386 目录后，以桌面用户身份安装至 `~/.local/share/fex-emu/RootFS/fex-mesa`。重建时会在同级目录保留上一份 Guest RootFS。安装器合并现有 FEX 配置，并建立 `/usr/share/guestos/fex-mesa` 软链供容器访问。
-- 从 Valve CDN 获取 `steam_client_publicbeta_linuxarm64` 清单，逐包核对大小和 SHA-256 后以桌面用户身份解包。启动桥在宿主完成 Steam 自更新，再通过 Valve 的 `pv-run.sh` 启动 `SteamRT3c` 客户端。游戏封装通过宿主 launcher 运行 FEX 或 Proton，并转交外部 Steam 库的挂载路径。CEF 垫片为带 `V4L2VideoDecode` 参数的 `steamwebhelper` 添加 `V4L2FlatStatefulVideoDecoder`。
-- `--check` 在 Steam 容器里用 FEX Guest RootFS 的 x86_64 `vulkaninfo` 检查 Turnip。现有安装可用 `--repair-launchers` 刷新启动桥、SDK 链接和桌面入口，保留游戏、Guest RootFS 和用户设置。请在退出 Steam 后刷新启动器。
-
-需要用 Wayland 捕获桌面时，可在退出 Steam 后用 `~/.local/bin/steam -pipewire` 启动客户端。Steam Link 的捕获协商和编码器重配置由客户端负责。
-
-FV04 上，如果 HDMI 正常显示游戏而 Steam Link 卡在启动画面，可按需安装 **Steam（串流）** 入口。该入口让 Steam 的视频采集使用共享内存，并在客户端运行期间由 GNOME Shell 扩展关闭直接扫描输出。需要 GNOME Shell 50。使用普通 Steam 入口即可按原来的方式本机游玩。首次使用时，请在 GNOME 的提示中选择游戏所在的屏幕。需要平板操控时，在远程桌面提示中允许远程交互。
-
-```bash
-sudo apt-get install gcc pkg-config libpipewire-0.3-dev python3-gi
-python3 tools/rootfs/install_native_steam.py --repair-launchers
-python3 tools/rootfs/steam_link_wayland.py --install
-```
-
-请以桌面用户运行最后一条。首次安装扩展后，注销并重新登录一次，再从应用菜单打开 **Steam（串流）**。可以用 `python3 tools/rootfs/steam_link_wayland.py --uninstall` 恢复安装前的入口。卸载前先退出通过该入口打开的 Steam。
-
-平板端可先将串流设为 **HEVC、30 FPS、10 Mbit/s**，分辨率从 480p 开始验证。若 HDMI 和板端采集仍在更新而平板卡在旧画面，可只断开平板的 Steam Link 会话再重连，板上的游戏可以继续运行。
-
-在 GNOME Wayland 上无实体显示器时，可按需启用 [`steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py) 的用户服务。它维持一个最高 60 帧的 1920×1080 虚拟显示器，检测到实体屏后会释放虚拟屏。默认保留现有桌面布局。确实需要将 RDP 的虚拟屏与它镜像时，在安装命令追加 `--mirror-rdp`。
-
-```bash
-sudo apt-get install python3-dbus python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base
-python3 tools/rootfs/steam_headless_display.py --install
-systemctl --user status devkit-steam-headless-display.service
-python3 tools/rootfs/steam_headless_display.py --uninstall
-```
+9008 分发镜像默认不预装 Steam 组件，并通过 `nosnap.pref` 禁用 `snapd`。如需在运行主线 Ubuntu 26.04 的开发板（满足 `4K` 页大小、`48-bit VA`、`/dev/ntsync` 与 Mesa `Turnip` Vulkan 1.3+；运行大型 x86 游戏前需配置 `>= 8 GiB` NVMe / 傲腾 Swap）上部署与 SteamOS ARM 同源的混合运行栈，可直接运行纯标准库脚本 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py)：
+- 自动配置官方 `FEX-Emu` APT 源，按 CPU 指令集安装 `fex-emu-armv8.2`、`fex-emu-binfmt{32,64}`、`fex-emu-wine` 及 `/etc/udev/rules.d/70-steam-uinput.rules`；
+- 下载 Ubuntu 24.04 多架构 SquashFS，校验镜像结构与 `x86_64`/`i386` 运行库目录后，以桌面用户身份安装至 `~/.local/share/fex-emu/RootFS/fex-mesa`（强制重建时自动在同级目录保留上一份备份），合并现有 FEX 配置并建立 `/usr/share/guestos/fex-mesa` 软链接供容器挂载；
+- 从 Valve CDN 拉取 `steam_client_publicbeta_linuxarm64` 清单，逐包校验大小与 SHA-256 后解包至桌面用户目录：外层启动包装脚本先在宿主环境完成 Steam 客户端自更新，再通过 `pv-run.sh` 启动 `SteamRT3c` 容器；游戏启动包装器在宿主侧调用 FEX 或 Proton 并透传外部 Steam 库挂载路径，同时为启用 `V4L2VideoDecode` 的 `steamwebhelper` 注入 `V4L2FlatStatefulVideoDecoder`；
+- `--check` 会在 Steam 容器内调用 FEX Guest RootFS 的 `x86_64` `vulkaninfo` 核验 Turnip 驱动可用性；已有安装可在退出 Steam 后运行 `--repair-launchers` 单独刷新启动包装脚本、SDK 软链接与桌面入口（保留已下载游戏、Guest RootFS 与用户设置）。
 
 ```bash
 # 方式 A：在开发板本机终端直接一键安装、自检或干净卸载
@@ -179,3 +161,25 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall
 .\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --proxy 7890 --install
 .\.venv\Scripts\python.exe tools\rootfs\install_native_steam.py --board fv04 --adb --check
 ```
+
+#### Wayland 桌面 Steam Link 远程串流与无显示器虚拟屏（可选）
+
+- **PipeWire 桌面采集与 Steam（串流）专用入口（`steam_link_wayland.py`）**：
+  - 在 GNOME Wayland 会话下使用 Steam Link 捕获画面时，可在退出 Steam 后执行 `~/.local/bin/steam -pipewire` 启动客户端；
+  - 在 FV04 / 犀牛派 X1（GNOME Shell 50）上，若本机 HDMI 画面正常但远程 Steam Link 停留在启动帧，可安装 **Steam（串流）** 专用入口（在客户端运行期间将 Steam 视频采集切换为 PipeWire 共享内存缓冲，并由配套 GNOME Shell 扩展临时关闭直接扫描输出；本机游玩仍使用普通 **Steam** 入口即可）：
+    ```bash
+    sudo apt-get install gcc pkg-config libpipewire-0.3-dev python3-gi
+    # 以下两条命令请以桌面用户（ubuntu）身份在退出 Steam 后执行
+    python3 tools/rootfs/install_native_steam.py --repair-launchers
+    python3 tools/rootfs/steam_link_wayland.py --install
+    ```
+    首次安装扩展后需注销并重新登录一次 GNOME 会话，再从应用菜单打开 **Steam（串流）**，并在系统弹窗中选择游戏所在屏幕及允许远程输入控制（卸载恢复可执行 `python3 tools/rootfs/steam_link_wayland.py --uninstall`）。远程客户端可将串流参数设为 **HEVC、30 FPS、10 Mbit/s**；若板端画面仍在更新而客户端画面停滞，断开 Steam Link 会话后重连即可恢复（板端游戏无需退出）。
+- **无物理显示器按需虚拟屏服务（`steam_headless_display.py`）**：
+  - 开发板未连接实体显示器且运行在 GNOME Wayland 会话时，可启用 [`../../tools/rootfs/steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py) 用户级服务，自动维持一个 `1920×1080@60Hz` 虚拟显示器（接入物理显示器后自动释放，默认不改变现有多屏布局；如需与 RDP 虚拟屏镜像显示，可在安装时追加 `--mirror-rdp`）：
+    ```bash
+    sudo apt-get install python3-dbus python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base
+    python3 tools/rootfs/steam_headless_display.py --install
+    systemctl --user status devkit-steam-headless-display.service
+    # 卸载虚拟屏服务
+    python3 tools/rootfs/steam_headless_display.py --uninstall
+    ```
