@@ -496,6 +496,12 @@ def resolve_board_tag(probe: dict[str, Any]) -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+def has_valid_formal_license(probe: dict[str, Any]) -> bool:
+    """Return True only when at least one `.lic` file exists and `aid-lms` accepts it as active non-trial."""
+    lic_files = probe.get("lic_files") or []
+    return bool(lic_files) and (probe.get("is_active") is True) and (probe.get("is_trial") is False)
+
+
 def format_aidlux_restore_banner(
     result: dict[str, Any],
     *,
@@ -504,8 +510,14 @@ def format_aidlux_restore_banner(
 ) -> str:
     """Format a clear multi-line summary & restoration guide when AidLux license backup is present."""
     status = result.get("status", "")
-    if status in ("no_stack", "skipped", ""):
+    if status == "no_stack" or not status:
         return ""
+    if status == "no_valid_license":
+        return (
+            f"{prefix} Detected stock AidLux software stack without valid formal license "
+            f"(trial/unactivated); skipping AidLux license backup."
+        )
+
     bdir = result.get("backup_dir", "")
     try:
         rel_bdir = Path(bdir).resolve().relative_to(REPO_ROOT.resolve()).as_posix()
@@ -514,9 +526,13 @@ def format_aidlux_restore_banner(
 
     lic_names = result.get("license_files") or []
     is_perm = bool(result.get("is_active")) and (result.get("is_trial") is False) and (result.get("expired_date") == -1)
-    action_word = "Verified existing" if result.get("reused_existing") else "Archived"
+    action_word = (
+        "Valid AidLux activation detected (verified existing local backup)"
+        if result.get("reused_existing")
+        else "Valid AidLux activation detected and automatically backed up"
+    )
 
-    lines: list[str] = []
+    lines: list[str] = [f"{prefix} {action_word}:"]
     if lic_names:
         lic_desc = ", ".join(lic_names)
         state_desc = (
@@ -524,10 +540,7 @@ def format_aidlux_restore_banner(
             if is_perm
             else f"Active={result.get('is_active')}, Trial={result.get('is_trial')}, Expire={result.get('expired_date')}"
         )
-        lines.append(f"{prefix} {action_word} stock AidLux activation credentials before rootfs replacement:")
         lines.append(f"{prefix}   License file(s) : {lic_desc} [{state_desc}]")
-    else:
-        lines.append(f"{prefix} {action_word} stock AidLux configuration snapshot (no permanent .lic file detected on board):")
     lines.append(f"{prefix}   Backup location : {rel_bdir}")
     lines.append(
         f"{prefix}   Notice          : Stock AidLux stores activation files in the root partition (/etc/opt/aidlux & /mmkv),"
@@ -558,6 +571,16 @@ def backup_aidlux_license(
         raise RuntimeError(
             f"Target {ep.board} ({ep.label()}) does not have the stock AidLux software stack installed."
         )
+
+    if not has_valid_formal_license(probe):
+        if if_present:
+            return {"status": "no_valid_license", "board": ep.board, "probe": probe}
+        if not force:
+            raise RuntimeError(
+                f"Target {ep.board} ({ep.label()}) has the stock AidLux stack but no valid formal license "
+                f"(lic_files={lic_names}, Active={probe.get('is_active')}, Trial={probe.get('is_trial')}); "
+                "skipping backup (pass --force to archive configuration snapshot anyway)."
+            )
 
     archive_roots: list[str] = list(probe.get("archive_roots") or [])
     aidlux_roots = [r for r in archive_roots if r in ("etc/opt/aidlux", "mmkv", "etc/aidlux")]
@@ -915,8 +938,6 @@ def main() -> int:
             banner = format_aidlux_restore_banner(res, board=args.board)
             if banner:
                 print(banner, flush=True)
-            elif args.if_present:
-                print(f"[aidlux] Target {args.board} ({ep.label()}) is not running stock AidLux OS; skipping license backup.", flush=True)
         return 0
 
     if args.restore:
@@ -967,7 +988,9 @@ def main() -> int:
         f"Expire={probe.get('expired_date')} | Feature={probe.get('feature_code') or 'N/A'}",
         flush=True,
     )
-    if existing is not None:
+    if not has_valid_formal_license(probe):
+        print(f"[aidlux]   Local backup     : N/A (no valid formal license on board — backup skipped)", flush=True)
+    elif existing is not None:
         rel_ex = existing[0].resolve().relative_to(REPO_ROOT.resolve()).as_posix()
         print(f"[aidlux]   Local backup     : VERIFIED ({rel_ex})", flush=True)
     else:
