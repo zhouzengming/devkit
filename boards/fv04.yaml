@@ -1,8 +1,8 @@
 board_id: fv04
 vendor: AidLux / FAIOT
 models:
-  bare_board: A8550PF1
-  enclosure_box: A8550BF1
+  bare_board: A8550PF1 / RhinoPi-X1
+  enclosure_box: A8550BF1 / RhinoPi-X1
 soc:
   part_number: QCS8550
   codename: kalama
@@ -11,8 +11,8 @@ soc:
   qcom_board_id: 0x1001F
   upstream_dts_prefix: qcs8550
   base_dtsi: sm8550.dtsi
-  cpu_topology: 3x Cortex-A510 + 2x Cortex-A715 + 2x Cortex-A710 + 1x Cortex-X3 (ARMv9.0-A)
-  ram: 16 GiB LPDDR5X
+  cpu_topology: 3x Cortex-A510 + 2x Cortex-A715 + 2x Cortex-A710 + 1x Cortex-X3 (ARMv9.0-A) # U-Boot dynamically prunes Partial Goods 6-core SKUs via SMEM
+  ram: 16 GiB / 24 GiB LPDDR5X               # U-Boot dynamically maps installed DRAM size from SMEM 402
   gpu: Adreno 740 v2 (gen7_2_1 / a740)
   npu_htp_arch: v73
   video_codec_driver: qcom-iris

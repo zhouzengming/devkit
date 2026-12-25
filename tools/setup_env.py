@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""One-command workspace & isolated target-board buildroot setup for DevKit (FV01 & FV04).
+"""One-command workspace & isolated target-board buildroot setup for DevKit (FV01, FV04 & RhinoPi-X1).
 
 Uses only the Python standard library so it can be executed directly with a fresh
 system Python (`python tools/setup_env.py`) before `.venv` exists.
@@ -2682,7 +2682,12 @@ echo "REMOTE_SHA256=$REMOTE_SHA"
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", choices=("all", "fv01", "fv04"), default="all", help="Board config(s) to read (default: all)")
+    ap.add_argument(
+        "--board",
+        choices=("all", "fv01", "fv04"),
+        default="all",
+        help="Board config(s) to read (default: all; fv04 natively covers FV04 & RhinoPi-X1)",
+    )
     ap.add_argument("--check-only", action="store_true", help="Audit host tools, .venv, sub-repos, and board buildroot without modifying files")
     ap.add_argument("--skip-venv", action="store_true", help="Skip creating/updating .venv")
     ap.add_argument("--skip-kernel-repo", action="store_true", help="Skip cloning/checking kernel/linux")

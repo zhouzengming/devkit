@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""End-to-end 6-LUN 9008 flash bundle builder for FV01 (QCS6490) and FV04 (QCS8550).
+"""End-to-end 6-LUN 9008 flash bundle builder for FV01 (QCS6490) and FV04 / RhinoPi-X1 (QCS8550).
 
 Orchestrates the complete build pipeline from clean sources to an offline-verified
 Qualcomm Firehose 9008 package while executing all ARM64 compilation and chroot
@@ -1916,7 +1916,12 @@ def run_host_py(script_rel: str, args_list: list[str], *, timeout_s: int = 600) 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", required=True, choices=("fv01", "fv04"), help="Target board ID")
+    ap.add_argument(
+        "--board",
+        required=True,
+        choices=("fv01", "fv04"),
+        help="Target board ID (fv01: FV01 QCS6490; fv04: FV04 / RhinoPi-X1 QCS8550)",
+    )
     ap.add_argument(
         "--out-dir",
         type=Path,

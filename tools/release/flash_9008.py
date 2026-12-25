@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Unified Qualcomm 9008 (Sahara + Firehose) CLI flasher for FV01 (QCS6490) and FV04 (QCS8550).
+"""Unified Qualcomm 9008 (Sahara + Firehose) CLI flasher for FV01 (QCS6490) and FV04 / RhinoPi-X1 (QCS8550).
 
 Works both inside the DevKit repository (`tools/release/flash_9008.py --board {fv01,fv04} --pkg-dir <dir>`)
 and as a standalone `flash_9008.py` placed inside an assembled 9008 package directory.
@@ -453,7 +453,11 @@ def confirm_flash(board: str, port: str, pkg_dir: Path, mode_desc: str, assume_y
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", choices=("fv01", "fv04"), help="Target board ID (required unless inferable from --pkg-dir)")
+    ap.add_argument(
+        "--board",
+        choices=("fv01", "fv04"),
+        help="Target board ID (fv01 or fv04 [FV04 / RhinoPi-X1]; required unless inferable from --pkg-dir)",
+    )
     ap.add_argument(
         "--pkg-dir",
         type=Path,

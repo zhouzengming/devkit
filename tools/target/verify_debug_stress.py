@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Multi-Board (FV01 QCS6490 & FV04 QCS8550) Mainline Debug Kernel Full-Board & Docker Stress Suite.
+"""Multi-Board (FV01 QCS6490 & FV04 / RhinoPi-X1 QCS8550) Mainline Debug Kernel Full-Board & Docker Stress Suite.
 
-Runs natively on AidLux FV01 (QCS6490 / Kodiak) or FV04 (QCS8550 / KalamaP) and performs:
+Runs natively on AidLux FV01 (QCS6490 / Kodiak) or FV04 / RhinoPi-X1 (QCS8550 / KalamaP) and performs:
   Phase A: Debug kernel instrumentation & boot health audit (Lockdep, KFENCE, DMA-API, deferred, IRQs)
   Phase B: Full-board hardware functional checks:
            - UFS HS-G4 + PCIe1 M.2 NVMe O_DIRECT I/O
@@ -605,7 +605,12 @@ def detect_board() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mainline debug kernel full-board + Docker concurrent stress suite")
-    ap.add_argument("--board", choices=["auto", "fv01", "fv04"], default="auto", help="Target board profile")
+    ap.add_argument(
+        "--board",
+        choices=["auto", "fv01", "fv04"],
+        default="auto",
+        help="Target board profile (fv04 natively covers FV04 & RhinoPi-X1)",
+    )
     ap.add_argument("--duration", type=float, default=60.0, help="Concurrent Phase C stress duration in seconds")
     ap.add_argument("--report", type=str, default="", help="Override JSON report output path")
     ap.add_argument("--dmesg-log", type=str, default="", help="Override continuous dmesg log output path")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Unified proprietary & board-tailored firmware stager for FV01 (QCS6490) and FV04 (QCS8550).
+"""Unified proprietary & board-tailored firmware stager for FV01 (QCS6490) and FV04 / RhinoPi-X1 (QCS8550).
 
 Produces a clean, deterministic `/lib/firmware/` drop-in overlay under
 `firmware/staging/<board>/` and a matching SHA-256 manifest at
@@ -956,7 +956,12 @@ def default_backup_dir(board: str) -> Path:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--board", required=True, choices=("fv01", "fv04"), help="Target board ID")
+    ap.add_argument(
+        "--board",
+        required=True,
+        choices=("fv01", "fv04"),
+        help="Target board ID (fv01: FV01 QCS6490; fv04: FV04 / RhinoPi-X1 QCS8550)",
+    )
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--host", help="SSH host/IP of live board for read-only streaming extraction")
     mode.add_argument("--adb", action="store_true", help="Stream read-only from live board over USB ADB (`adb exec-out`)")

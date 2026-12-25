@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Assemble and offline-verify a calibration-safe 6-LUN Qualcomm 9008 Firehose flash package
-for FV01 (QCS6490) or FV04 (QCS8550) from pure-text manifests (`firmware/manifests/9008/<board>/`),
+for FV01 (QCS6490) or FV04 / RhinoPi-X1 (QCS8550) from pure-text manifests (`firmware/manifests/9008/<board>/`),
 a sanitized Ubuntu ext4 rootfs image, and local bootloader / firmware payloads.
 
 Capabilities:
