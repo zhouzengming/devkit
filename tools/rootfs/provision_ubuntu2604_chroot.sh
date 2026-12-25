@@ -547,6 +547,9 @@ install -m 0644 "${OVERLAY_DIR}/systemd/serial-getty@ttyGS0.service.d/10-qcom-fv
     "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf"
 install -m 0644 "${OVERLAY_DIR}/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" \
     "${TARGET_ROOT}/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
+install -d "${TARGET_ROOT}/etc/NetworkManager/dispatcher.d"
+install -o 0 -g 0 -m 0755 "${OVERLAY_DIR}/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing" \
+    "${TARGET_ROOT}/etc/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing"
 install -m 0644 "${OVERLAY_DIR}/systemd/logind.conf.d/90-qcom-fv-powerkey.conf" \
     "${TARGET_ROOT}/etc/systemd/logind.conf.d/90-qcom-fv-powerkey.conf"
 install -m 0644 "${OVERLAY_DIR}/polkit/40-qcom-fv-remote-desktop.rules" \
@@ -600,6 +603,8 @@ install -m 0755 "${OVERLAY_DIR}/systemd/generators/qcom-fv-slot-mounts-generator
     "${TARGET_ROOT}/usr/lib/systemd/system-generators/qcom-fv-slot-mounts-generator"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-factory-id.py" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-factory-id"
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-dsa-policy-route.py" \
+    "${TARGET_ROOT}/usr/local/sbin/qcom-fv-dsa-policy-route"
 install -m 0755 "${REPO_ROOT}/rootfs/board-packages/fv04/scripts/fv04-bt-ready.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-bt-ready.sh"
 install -d "${TARGET_ROOT}/etc/udev/rules.d"

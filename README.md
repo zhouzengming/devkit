@@ -37,7 +37,7 @@
 
 | 访问方式 | 连接地址 / 端口参数 | 操作说明 |
 | :--- | :--- | :--- |
-| **1. SSH 终端与文件传输** | • **USB 虚拟网卡**：`172.16.42.1:22`<br>• **有线 / Wi-Fi**：`<局域网IP>:22` | 开发板 `usb0` 固定地址为 `172.16.42.1/24` 并开启自动 DHCP，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1` 或 `scp` 传输文件（若旧款主机驱动未自动获取 IP，手动将该 USB 网卡设为 `172.16.42.2/24` 即可）；接入面板网口 `swp1..swp4` 或连接 `wlan0` 后亦可通过局域网 IP 访问。 |
+| **1. SSH 终端与文件传输** | • **USB 虚拟网卡**：`172.16.42.1:22`<br>• **有线 / Wi-Fi**：`<局域网IP>:22` | 开发板 `usb0` 固定地址为 `172.16.42.1/24` 并开启自动 DHCP，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1` 或 `scp` 传输文件（若旧款主机驱动未自动获取 IP，手动将该 USB 网卡设为 `172.16.42.2/24` 即可）；接入板载千兆网口 `swp1..swp4` 或连接 `wlan0` 后亦可通过局域网 IP 访问。 |
 | **2. RDP 远程图形桌面** | • **USB 虚拟网卡**：`172.16.42.1:3389`<br>• **有线 / Wi-Fi**：`<局域网IP>:3389` | 使用 Windows「远程桌面连接」（`mstsc.exe`）、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 输入 `172.16.42.1`（单线低延迟直连）或局域网 IP，凭据填 `ubuntu` / `password`。双板开机无显示器且无 RDP 连接时均不拉起 `gdm`（零桌面内存占用），客户端连入 `:3389` 时约 `0.3s` 自动拉起桌面并转发，注销且无物理显示器时自动停回无头态。 |
 | **3. USB 虚拟串口** | • **电脑端**：`COMx`（Windows）/ `/dev/ttyACM0`（Linux）<br>• **参数**：`115200 8N1` | Type-C 线接入电脑后免驱枚举出标准 CDC-ACM 串口（对应板端 `/dev/ttyGS0`），使用任意串口终端打开并输入 `ubuntu` / `password` 即可登录。该串口在 Linux 内核启动后生效；如需查看 U-Boot 引导菜单或早期启动日志，请连接板载硬件串口 `ttyMSM0`。 |
 | **4. USB ADB** | USB 直连（`adb devices`） | 电脑安装 Android Platform Tools 后执行 `adb shell` 免密直入板端 `root` 交互式 `bash`，支持 `adb push <本地> <板端>` 与 `adb pull <板端> <本地>` 高速传输文件。 |
@@ -49,6 +49,7 @@
 | 功能模块 | 双板共用特性（FV01 & FV04） | 单板专属特性 |
 | :--- | :--- | :--- |
 | **Type-C 单线复合运维** | 单根数据线同时提供 **USB ADB + `usb0` CDC-NCM 虚拟网卡（板端固定 `172.16.42.1/24` 并开启自动 DHCP）+ `/dev/ttyGS0` 虚拟串口**；支持命令行免短接切入 Fastboot 或 `9008` EDL | — |
+| **四路千兆网口独立网卡与硬件交换** | 裸板 4 个千兆 RJ45 网口（`swp1..swp4`）默认设为对称独立网卡，各自绑定确定性固定单播 MAC 与独立 DHCPv4/DHCPv6 客户端身份，内置 IPv4/IPv6 同网段严格端口隔离与源地址策略路由；亦可通过 `nmcli` 一键创建 `br0` 启用 `QCA8337N` 芯片级二层线速硬件交换卸载 | — |
 | **可热重载风扇温控与双键开关** | 直接编辑 `/etc/fan-control.conf` 自定义任意多点温度曲线、`step`/`linear` 调速、回差、默认 `25 kHz` PWM 频率及多传感器最高温联动，`sudo fan-control reload` 免重启热生效；同时按下**音量加 + 音量减**物理按键一键切换风扇开关并切断 5V 供电（跨重启保留） | • **FV01**：默认 `35°C` 起转（首档 `30%` 低噪转速，`<30°C` 停转断电）<br>• **FV04**：默认 `35°C` 起转（首档 `35%`），内核 `pwm-gpio` 定时器固定亲和 `CPU0` 能效核 |
 | **40-Pin 排针与扩展接口控制** | 原生暴露 `libgpiod` 字符设备（`gpiodetect` / `gpioget` / `gpioset`）、`i2c-dev`、`spidev` 与 `ttyHS*` 高速串口，预装 `i2c-tools`、`gpiod` 与 `can-utils` | • **FV01**：通过 `fv01-dtoverlay` 免重启热加载 / 卸载 RPi 40-Pin 与高通 40-Pin 的 I2C/SPI/UART 叠加包，或配置启动静态叠加（CAN / DSI / CSI）<br>• **FV04**：40-Pin 三路 I2C（`i2c-6..8`）、四路 UART（`ttyHS2..5`）与 `spidev0.0` 开机原生就绪，另附 `fv04-can-mcp2517fd.dtbo` CAN-FD 叠加包 |
 | **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver`（`qcom-iris`）支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-va-driver`（`qcom-venus`）支持 H.264/HEVC/VP9 零拷贝硬解及 H.264 / HEVC VA-API 硬编 |

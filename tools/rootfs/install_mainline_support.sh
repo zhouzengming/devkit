@@ -146,8 +146,10 @@ case "$MODE" in
             /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/manifest.json
         install -m 0644 "$OVERLAY/chrome/extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css" \
             /usr/share/qcom-fv-chrome-extensions/qcom-fv-fullscreen-fix/fullscreen-fix.css
-        mkdir -p /usr/local/bin /etc/xdg/autostart
-        install -m 0755 "$OVERLAY/scripts/qcom-fv-factory-id.py" /usr/local/bin/qcom-fv-factory-id
+        mkdir -p /usr/local/bin /usr/local/sbin /etc/xdg/autostart
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-factory-id.py" /usr/local/sbin/qcom-fv-factory-id
+        ln -snf ../sbin/qcom-fv-factory-id /usr/local/bin/qcom-fv-factory-id
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-dsa-policy-route.py" /usr/local/sbin/qcom-fv-dsa-policy-route
         install -m 0755 "$OVERLAY/scripts/qcom-fv-colord-srgb-sync" /usr/local/bin/qcom-fv-colord-srgb-sync
         install -m 0644 "$OVERLAY/autostart/qcom-fv-colord-srgb.desktop" /etc/xdg/autostart/qcom-fv-colord-srgb.desktop
         install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
@@ -221,8 +223,10 @@ case "$MODE" in
             usermod -aG fastrpc,render,video ubuntu 2>/dev/null || usermod -aG fastrpc ubuntu || true
         fi
         [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
-        mkdir -p /etc/NetworkManager/conf.d
+        mkdir -p /etc/NetworkManager/conf.d /etc/NetworkManager/dispatcher.d
         install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
+        install -o 0 -g 0 -m 0755 "$OVERLAY/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing" \
+            /etc/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing
         # Remove static 90-qcom-fv-unmanaged.conf on dual-kernel rootfs so factory 5.15.* eth0 WAN
         # stays managed by NetworkManager; fv04-network-loader.sh stages it in /run on mainline (!5.15.*).
         rm -f /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf
@@ -456,6 +460,9 @@ case "$MODE" in
               /usr/local/sbin/qcom-fv-chrome-flags-sync \
               /usr/local/sbin/qcom-fv-osk-ext-sync \
               /usr/local/bin/qcom-fv-factory-id \
+              /usr/local/sbin/qcom-fv-factory-id \
+              /usr/local/sbin/qcom-fv-dsa-policy-route \
+              /etc/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing \
               /usr/local/bin/qcom-fv-colord-srgb-sync \
               /etc/xdg/autostart/qcom-fv-colord-srgb.desktop \
               /usr/local/sbin/qcom-fv-hdmi-in-bridge \

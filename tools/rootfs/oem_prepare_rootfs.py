@@ -238,6 +238,14 @@ def main() -> int:
     # 7. Normalize system & module permissions (eliminate world-writable files/dirs)
     for sys_sub in ("boot", "etc", "usr/local", "opt", "lib/modules", "root"):
         fix_world_writable(root / sys_sub)
+    nm_disp = root / "etc" / "NetworkManager" / "dispatcher.d"
+    if nm_disp.is_dir() and not nm_disp.is_symlink():
+        os.chown(nm_disp, 0, 0)
+        os.chmod(nm_disp, 0o755)
+        for hook in nm_disp.iterdir():
+            if hook.is_file() and not hook.is_symlink():
+                os.chown(hook, 0, 0)
+                os.chmod(hook, 0o755)
     mod_root = root / "lib" / "modules"
     if mod_root.is_dir():
         for kdir in mod_root.iterdir():

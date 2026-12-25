@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# NetworkManager dispatcher hook: synchronize per-port source-based policy routing
+# whenever any network interface changes IPv4/IPv6 state so multiple ports on the
+# same subnet strictly send and receive traffic through their own physical port.
+set -eu
+
+case "$(uname -r)" in
+    5.15.*|5.4.*)
+        exit 0
+        ;;
+esac
+
+ACTION="${2:-}"
+case "$ACTION" in
+    up|down|dhcp4-change|dhcp6-change|connectivity-change|reapply)
+        if [ -x /usr/local/sbin/qcom-fv-dsa-policy-route ]; then
+            /usr/local/sbin/qcom-fv-dsa-policy-route || true
+        fi
+        ;;
+esac
+
+exit 0

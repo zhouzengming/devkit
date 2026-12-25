@@ -99,7 +99,7 @@ def sanitize_token(raw: str) -> str:
     return "".join(out) if (non_zero and len(out) >= 4) else ""
 
 
-def derive_chip_mac(role: str) -> bytes:
+def _read_soc_identity() -> tuple[int, int]:
     soc_id = 0
     serial_num = 0
     try:
@@ -114,10 +114,32 @@ def derive_chip_mac(role: str) -> bytes:
             serial_num = int(sn_txt) & 0xFFFFFFFF
     except OSError:
         pass
+    return soc_id, serial_num
+
+
+def derive_chip_mac(role: str) -> bytes:
+    soc_id, serial_num = _read_soc_identity()
     role_bytes = role.encode("ascii", errors="ignore")[:7].ljust(8, b"\x00")
     seed = QCOM_HW_UUID_NS + struct.pack("<II", soc_id, serial_num) + role_bytes
     digest = bytearray(hashlib.sha256(seed).digest()[:6])
     digest[0] = (digest[0] & 0xFE) | 0x02
+    return bytes(digest)
+
+
+def derive_dsa_port_mac(lan_mac: bytes, port_name: str, used: set[bytes] | None = None) -> bytes:
+    """Derive a permanent, board- and port-unique IEEE locally-administered unicast MAC for swp2..N."""
+    soc_id, serial_num = _read_soc_identity()
+    port_bytes = port_name.strip().lower().encode("ascii", errors="ignore")[:16]
+    seed = QCOM_HW_UUID_NS + struct.pack("<II", soc_id, serial_num) + lan_mac + port_bytes
+    digest = bytearray(hashlib.sha256(seed).digest()[:6])
+    digest[0] = (digest[0] & 0xFE) | 0x02
+    if not any(digest[1:]):
+        digest[5] = 0x01
+    if used is not None:
+        while bytes(digest) in used:
+            digest[5] = (digest[5] + 1) & 0xFF
+            if not any(digest[1:]):
+                digest[5] = 0x01
     return bytes(digest)
 
 
@@ -376,12 +398,18 @@ def read_dt_fallbacks() -> dict[str, bytes | str]:
     return out
 
 
+def _cache_is_complete(cached: dict[str, str]) -> bool:
+    return cached.get("FACTORY_CHECKED") == "1" and all(
+        k in cached for k in ("SWP1_MAC", "SWP2_MAC", "SWP3_MAC", "SWP4_MAC")
+    )
+
+
 def load_identity() -> dict[str, str]:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     if CACHE_JSON.is_file():
         try:
             cached = json.loads(CACHE_JSON.read_text(encoding="utf-8"))
-            if cached.get("FACTORY_CHECKED") == "1":
+            if _cache_is_complete(cached):
                 return cached
         except Exception:
             pass
@@ -391,7 +419,7 @@ def load_identity() -> dict[str, str]:
         if CACHE_JSON.is_file():
             try:
                 cached = json.loads(CACHE_JSON.read_text(encoding="utf-8"))
-                if cached.get("FACTORY_CHECKED") == "1":
+                if _cache_is_complete(cached):
                     return cached
             except Exception:
                 pass
@@ -449,6 +477,14 @@ def load_identity() -> dict[str, str]:
             bt_b = derive_chip_mac("bt")
             bt_src = "soc-efuse"
 
+        used_macs: set[bytes] = {lan_b, lan1_b, wifi_b, bt_b}
+        swp_macs: dict[str, str] = {"SWP1_MAC": fmt_mac(lan_b)}
+        for idx in (2, 3, 4):
+            pname = f"swp{idx}"
+            sb = derive_dsa_port_mac(lan_b, pname, used=used_macs)
+            used_macs.add(sb)
+            swp_macs[f"SWP{idx}_MAC"] = fmt_mac(sb)
+
         data = {
             "FACTORY_CHECKED": "1" if factory_checked else "0",
             "BOARD_SN": board_sn,
@@ -460,6 +496,7 @@ def load_identity() -> dict[str, str]:
             "SOC_ID": str(dtfb.get("soc_id", "")),
             "LAN_MAC": fmt_mac(lan_b),
             "LAN1_MAC": fmt_mac(lan1_b),
+            **swp_macs,
             "WIFI_MAC": fmt_mac(wifi_b),
             "BT_MAC": fmt_mac(bt_b, upper=True),
             "LAN_SOURCE": lan_src,
@@ -507,9 +544,17 @@ def apply_net_mac(ifname: str) -> int:
     if ifname.startswith(("wlan", "wl")):
         target_mac = ident["WIFI_MAC"]
         target_src = ident["WIFI_SOURCE"]
-    elif ifname.startswith("swp"):
-        target_mac = ident["LAN_MAC"]
+    elif ifname == "swp1":
+        target_mac = ident.get("SWP1_MAC", ident["LAN_MAC"])
         target_src = ident["LAN_SOURCE"]
+    elif ifname.startswith("swp"):
+        key = f"{ifname.upper()}_MAC"
+        if key in ident:
+            target_mac = ident[key]
+        else:
+            base_b = parse_mac_bytes(ident["LAN_MAC"]) or derive_chip_mac("lan0")
+            target_mac = fmt_mac(derive_dsa_port_mac(base_b, ifname))
+        target_src = "dsa-derived"
     elif ifname.startswith(("eth", "en")):
         if _is_secondary_lan_iface(ifname, net_dir):
             target_mac = ident.get("LAN1_MAC", ident["LAN_MAC"])
@@ -533,7 +578,7 @@ def apply_net_mac(ifname: str) -> int:
         return 0
 
     is_placeholder = cur_mac.startswith(GENERIC_PLACEHOLDER_PREFIXES) or assign_type == 1
-    if not is_placeholder and target_src not in ("factory", "dt"):
+    if target_src != "dsa-derived" and not is_placeholder and target_src not in ("factory", "dt"):
         return 0
 
     try:
@@ -559,6 +604,10 @@ def main() -> int:
     elif cmd in (
         "LAN_MAC",
         "LAN1_MAC",
+        "SWP1_MAC",
+        "SWP2_MAC",
+        "SWP3_MAC",
+        "SWP4_MAC",
         "WIFI_MAC",
         "BT_MAC",
         "BOARD_SN",

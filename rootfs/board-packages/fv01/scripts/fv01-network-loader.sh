@@ -100,6 +100,10 @@ EOF
         nm_changed=1
     fi
 
+    if [ "$has_dsa_conduit" -eq 1 ] && [ -w "/proc/sys/net/ipv6/conf/$conduit_if/disable_ipv6" ]; then
+        echo 1 > "/proc/sys/net/ipv6/conf/$conduit_if/disable_ipv6" 2>/dev/null || true
+    fi
+
     if [ -x /usr/bin/nmcli ] && systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
         if [ "$nm_changed" -eq 1 ]; then
             /usr/bin/nmcli general reload conf >/dev/null 2>&1 || true
@@ -181,6 +185,9 @@ for netp in /sys/class/net/eth* /sys/class/net/en* /sys/class/net/swp*; do
 done
 
 sync_nm_dsa_conduit_policy
+if [ -x /usr/local/sbin/qcom-fv-dsa-policy-route ]; then
+    /usr/local/sbin/qcom-fv-dsa-policy-route || true
+fi
 
 # Configure QCA8337 RJ45 LEDs in hardware-offloaded netdev mode (zero CPU overhead):
 #   - Right green LED (led@1): steady ON on 10/100/1000 Mbps link

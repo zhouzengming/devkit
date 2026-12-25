@@ -137,7 +137,7 @@ PBL (Boot ROM)
 - **四种连接与访问方式**：
   1. **SSH 终端访问（端口 `22`）**：
      - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
-     - **经千兆网口或 Wi-Fi 访问**：面板网口 `8`（WAN）对应 `swp1`，`9..11`（LAN）对应 `swp2..swp4`，无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
+     - **经千兆网口或 Wi-Fi 访问**：裸板 4 个千兆 RJ45 网口对应 `swp1..swp4`（四口功能对称、各自拥有独立固定 MAC，默认均为纯 DHCP 客户端，任意网口插入网线均可直接获取地址），无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
   2. **RDP 远程图形桌面（端口 `3389`）**：
      - 系统通过 `qcom-fv-rdp-proxy.socket` 默认监听 `:3389`（未接显示器且无 RDP 连接时不启动 `gdm`，连入 `:3389` 时约 `0.3s` 自动唤醒桌面并透明转发至内部 `127.0.0.1:3390`），支持使用 Windows `mstsc.exe`、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 连接 **`172.16.42.1:3389`**（走 USB 虚拟网卡高带宽单线直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
   3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
@@ -247,7 +247,47 @@ sudo fv04-wifi-regdom cn                    # 切回 CN 默认合规模式并关
 sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regdom 开机持久化并立即应用
 ```
 
-### 5.6 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
+### 5.6 四路千兆网口（`swp1..swp4`）独立网卡与硬件交换桥接配置
+
+裸板无外壳与 `WAN`/`LAN` 丝印，板载 4 个千兆 RJ45 网口由 `TC956x`（内部 DSA 主通道 `eth0`，系统自动保持无三层 IP 承载态并关闭冗余链路本地路由）与 `QCA8337N` 千兆交换芯片（`port@1/2/4/5` 对应 `swp1..swp4`）驱动：
+
+- **出厂默认策略（四口对称独立网卡 + 同网段双栈隔离）**：
+  - **无预设角色与独立 DHCP 客户端**：`swp1..swp4` 四口地位完全对称，默认不绑定固定 `WAN`/`LAN` 角色，亦不在任何有线网口上启动 DHCP 服务端（仅 Type-C `usb0` 运行本地单线直连 DHCP 服务）。任意网口插入网线后均自动通过 DHCPv4 与 IPv6 SLAAC/DHCPv6 获取地址；可执行 `nmcli dev status` 或 `ip -br link` 根据 `connected` / `UP` 状态定位物理网口对应的 `swpN` 名称。
+  - **每口独立固定 MAC 与 DHCP 身份**：`swp1` 使用单板 `factory` 分区校准 `LAN_MAC`（缺失时由 SoC 硬件序列号派生），`swp2..swp4` 基于单板 `soc_id`、芯片序列号与 `LAN_MAC` 确定性派生出唯一的本地管理单播 MAC（跨重启与重刷 9008 固件保持恒定）；NetworkManager 默认对 `swp*` 启用 `cloned-mac-address=preserve`、`ipv4.dhcp-client-id=mac` 与 `ipv6.dhcp-duid=ll`，使上游路由器将四个网口识别为四台独立主机。
+  - **多口同网段双栈（IPv4 + IPv6）严格物理端口绑定**：系统默认启用 `arp_ignore=1`、`arp_announce=2`、`arp_filter=1`（配合内核 IPv6 NDP 原生接口严格匹配）及 `qcom-fv-dsa-policy-route` 三层源地址策略路由钩子。四个网口既可分别接入不同网段，也可**同时接入同一交换机 / 同一子网**——外部访问某一网口 IPv4/IPv6 地址的流量与该 IP 发出的流量严格绑定在对应物理网口收发，同时保持 `usb0`、`wlan0` 与 `docker0` 正常互通（本机主动发起连接时亦可通过 `ping -I swp2`、`curl --interface swp3` 或 `SO_BINDTODEVICE` 指定出口）。
+- **按需切换 QCA8337 硬件二层交换桥接（免占用 CPU 带宽）**：
+  `QCA8337N` 支持硬件二层线速交换（无三层硬件 NAT 引擎）。当两个或以上 `swp*` 网口加入同一 Linux 网桥（如 `br0`）时，内核 `qca8k` 驱动自动启用硬件桥接卸载（`offload`）：桥内物理网口之间的**同网段二层流量直接在交换芯片内部线速转发**，不经过 `SGMII` 总线与主控 CPU；跨网段三层路由与 NAT 转发仍由主控 CPU 内核网络栈处理。
+  1. **硬件二层交换 + 保留开发板自身网络连通**（外部设备互访走芯片线速转发，同时通过 `br0` 与开发板互通；以下以桥接 `swp3`、`swp4` 为例，其余 `swp1`、`swp2` 保持独立网卡，四口全桥接同理追加 `swp1`、`swp2` 即可）：
+     ```bash
+     # 创建网桥 br0（关闭软件 STP 以避免阻塞硬件快速转发；默认由 br0 通过 DHCP 获取开发板 IP）
+     sudo nmcli con add type bridge ifname br0 con-name br0 bridge.stp no
+     # 如需改为开发板静态 IP：
+     # sudo nmcli con mod br0 ipv4.addresses 192.168.1.10/24 ipv4.gateway 192.168.1.1 ipv4.dns "223.5.5.5" ipv4.method manual
+     # 如需将 br0 作为下游局域网网关（自动在 br0 提供 DHCP 与 NAT，下游设备互访仍走硬件交换）：
+     # sudo nmcli con mod br0 ipv4.addresses 192.168.50.1/24 ipv4.method shared
+
+     # 将物理网口加入 br0（优先级高于默认有线连接，跨重启自动生效）
+     sudo nmcli con add type ethernet ifname swp3 master br0 con-name br0-swp3 connection.autoconnect-priority 10
+     sudo nmcli con add type ethernet ifname swp4 master br0 con-name br0-swp4 connection.autoconnect-priority 10
+     sudo nmcli con up br0
+     sudo nmcli con up br0-swp3
+     sudo nmcli con up br0-swp4
+
+     # 确认端口出现 master br0 与 offload 硬件卸载标志，并查看开发板 br0 地址
+     bridge -d link show
+     ip -br addr show br0
+     ```
+  2. **纯透明二层硬件交换**（桥接端口仅做线速交换透传，不对开发板本机暴露三层 IP）：
+     ```bash
+     sudo nmcli con mod br0 ipv4.method disabled ipv6.method disabled
+     sudo nmcli con up br0
+     ```
+  3. **一键恢复出厂四口独立网卡模式**：
+     ```bash
+     sudo nmcli con delete br0-swp3 br0-swp4 br0
+     ```
+
+### 5.7 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
 
 - **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示 8 核三丛集 CPU、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
 - **Adreno 740 GPU 与公开 FastRPC / QAIRT 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`/etc/environment.d/60-qcom-fv-gpu.conf` 设置 `RUSTICL_ENABLE=freedreno`）及 Adreno 740 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/65-fv04-gpu-flicker.conf`），默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接），并按高通官方 QPM3 标准路径 `/opt/qcom/aistack/qairt/<版本号>`（如 `/opt/qcom/aistack/qairt/2.52.0.261104`）自动加载 `QAIRT_SDK_ROOT`、`ADSP_LIBRARY_PATH` 与 `ldconfig` 运行库，开箱即可运行 Hexagon HTP `v73` 模型推理：
@@ -269,7 +309,7 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
   ```
 - **静默运行与包锁定保护**：系统默认已禁用 `apt-daily`、`unattended-upgrades` 等全部后台自动更新定时器，并通过 `/etc/apt/preferences.d/nokernel.pref` 与 `apt-mark hold` 锁定主线内核、`qcom-va-driver` 及定制版 `resources` 软件包，日常执行 `sudo apt update && sudo apt upgrade` 不会覆盖板级内核与硬件加速驱动。
 
-### 5.7 运行 Gunyah 多核 Linux 虚拟机（`/dev/gunyah`）
+### 5.8 运行 Gunyah 多核 Linux 虚拟机（`/dev/gunyah`）
 
 板端可使用 [`../../rootfs/common/userspace-src/gunyah-vmm/`](../../rootfs/common/userspace-src/gunyah-vmm/) 提供的轻量级 VMM 在 `/dev/gunyah` 上启动多核 Secondary Linux 虚拟机（编译与打包参数见 [`../modules/rootfs.md`](../modules/rootfs.md)）：
 
@@ -283,7 +323,7 @@ gunyah-vmm \
   --mem-mib 64
 ```
 
-### 5.8 按需一键部署零 Snap 原生 ARM64 Steam 与 FEX-Emu
+### 5.9 按需一键部署零 Snap 原生 ARM64 Steam 与 FEX-Emu
 
 FV04 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简纯净；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前需先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
 
