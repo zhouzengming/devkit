@@ -8,7 +8,7 @@
 
 ## 1. 启动链路与硬件安全边界说明
 
-FV04 完成开源引导链切换后的标准启动流程如下：
+FV04 / 犀牛派 X1 完成开源引导链切换后的标准启动流程如下：
 
 ```text
 PBL (Boot ROM)
@@ -16,7 +16,7 @@ PBL (Boot ROM)
       └─► QSEE TrustZone (tz_a) + TME-L 硬件信任根验签
            └─► Gunyah EL2 Hypervisor (hyp_a，保持原厂签名镜像不动)
                 └─► LUN4 uefi_a/uefi_b：开源 U-Boot 2026.10 (@ 0xa7000000，EL1 Host)
-                     ├─ 从 SMEM 动态读取可用 RAM 表、8 位十六进制芯片序列号、SMBIOS 属性与芯片体质掩码
+                     ├─ 从 SMEM 动态读取可用 RAM 表、8 位十六进制芯片序列号、SMBIOS 属性与 Partial Goods 核心/子系统屏蔽掩码
                      ├─ 自动识别 A/B 激活槽位，通过 TrustZone PAS_ID = 19 预载对应槽位 qupfw
                      ├─ 读取 PMK8550 SDAM2 重启标志，支持单线进入 USB Fastboot（跨 LUN 解析 + 校准分区写保护）/ 9008 EDL
                      └─ 按 GPT 分区名动态定位根分区（system -> /dev/sda4）读取 /boot/extlinux/extlinux.conf
@@ -49,7 +49,7 @@ PBL (Boot ROM)
 
 若希望保留原厂 `uefi_a`、`abl_a`、`boot_a` 与 Ubuntu 22.04 根分区不变，仅通过内存加载测试主线 Linux 内核：
 
-1. **编译主线内核、设备树与模块**（详见 [`../modules/kernel.md`](../modules/kernel.md)；若在刚刷入的公版 `A8550BF1-Ubuntu-2025112013` 原厂系统上首次使用 `apt` 安装编译依赖，请先执行一次 `sudo dpkg --configure -a` 处理出厂镜像残留触发器）：
+1. **编译主线内核、设备树与模块**（详见 [`../modules/kernel.md`](../modules/kernel.md)；若在刚刷入的公版 `A8550BF1-Ubuntu-2025112013` 原厂系统上首次使用 `apt` 安装编译依赖，请先执行一次 `sudo dpkg --configure -a` 处理原厂镜像未完成的 `dpkg` 触发器）：
    ```bash
    cd kernel/linux
    make ARCH=arm64 O=out/fv04 qcom_fv_defconfig fv04.config
@@ -92,18 +92,18 @@ PBL (Boot ROM)
 
 ### 4.2 构建 Ubuntu 26.04 LTS 系统与 9008 整包刷写
 
-- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，启动即校验端口连通性并由宿主机完成全部海外资源预拉取，板端保持境内直连或离线不变）即可自动完成实机全量分区只读备份（自动提权原厂非 root `adbd`）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统，自动切换至大容量 `userdata` 挂载点 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层自动现编 `qcom-va-driver` 视频编解码驱动与定制版 `resources` 监视器（`release/<board>/packages/` 中的 `ungoogled-chromium` 归档包默认不装，仅在显式传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动从 `release/shared/` 或 GitHub Releases 获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包（无需准备原厂 9008 ROM 包且全程无需连接调试串口；默认开启 `--resume` 断点续跑与 `*-cache/` 软件包/源码缓存，中断后重跑原命令即可继续；详见 [`../modules/tools.md`](../modules/tools.md)）。
+- **一键全链路构建 9008 刷机包**：开发板运行原厂 Ubuntu、原厂 Qualcomm Linux（`LE`）或主线 Ubuntu 并通过 USB ADB / SSH 在线时，直接运行 [`../../tools/release/build_9008_bundle.py`](../../tools/release/build_9008_bundle.py) `--board fv04 --install-google-chrome`（宿主机需走代理访问海外站点时可附加 `--proxy 7890` 或 `--proxy <IP:端口>`，由宿主机预拉取海外资源，板端保持境内直连或离线不变）。脚本会自动串行完成：实机全量分区只读备份（原厂非 root `adbd` 下自动通过内置 `su` 获取读取权限）、固件提取、板端持久化隔离沙箱部署（默认 `/var/tmp/devkit-buildroot`；若 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 则自动切换至 `/overlay/devkit-buildroot` 并重挂载为 `rw,exec,suid,dev`，同时自动从本地 `release/shared/` 或 GitHub Releases 拉取预构建沙箱包并校验 SHA-256）、主线内核与 U-Boot 编译（检测到公版旧款 `2025-07-25` `devcfg.mbn` 时自动在运行态 DTB 中禁用未映射的 40-pin QUPv3 节点防止 XPU 中止）、临时 `overlayfs` 层现编 `qcom-va-driver` 与定制版 `resources` 监视器（`ungoogled-chromium` 默认不装，仅在传入 `--install-ungoogled-chromium` 时打入）、Ubuntu 26.04 `ext4` 装机脱敏、`release/fv04/` 归档，以及自动获取 `xbl_s_devprg_ns.melf` 签名编程器并组装校验 6-LUN 9008 刷机包。默认开启 `--resume` 断点续跑与 `*-cache/` 缓存，中断后重跑原命令即可继续（详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **分步从零构建根文件系统**：按 [`../modules/rootfs.md`](../modules/rootfs.md) 运行 `bash tools/rootfs/provision_ubuntu2604_chroot.sh --board fv04`，默认管理员账户为 `ubuntu` / `password`（首次登录后请及时修改密码）；离线打包分发前运行 `python3 tools/rootfs/oem_prepare_rootfs.py --root <mountpoint> --board fv04` 清理机器标识与缓存，随后可通过 [`../../tools/release/assemble_9008_package.py`](../../tools/release/assemble_9008_package.py) 结合 [`../../firmware/manifests/9008/fv04/`](../../firmware/manifests/9008/fv04/) 仅依靠实机备份目录 `resources/fv04/recovery/device-backup-*` 组装不覆盖单板校准分区的 6-LUN 9008 刷机包（脚本自动从实机备份裁切全部 LUN 1..4 签名固件、从 `release/shared/` 或 GitHub Releases 校验获取 `xbl_s_devprg_ns.melf` 编程器，并校验 `devcfg.mbn` 的 40-pin QUPv3 总线权限表；详见 [`../modules/tools.md`](../modules/tools.md)）。
 - **进入 9008 模式的两种方式**：
   - **系统在线免短接切入**：当开发板处于原厂 5.15 或主线 `7.3.1-kalama` 系统且 ADB 在线时，直接在宿主机调用 `flash_9008.py --auto-edl`（或在板端执行 `sudo systemctl --reboot-argument=edl reboot`），系统会自动保持 USB 中继供电并切入 `9008` 端口完成烧录。
   - **关机冷态按键切入（系统无法启动时）**：若从已加载过 `SHRM` 的引导阶段（如 U-Boot/UEFI）热复位进 `9008`，原厂签名编程器（`xbl_s_devprg_ns.melf`）初始化 DDR 时会自动硬复位退出；手工救砖时请先执行关机（`sudo poweroff`）或断开电源，再**按住板载 `EDL` 键的同时点按电源键（或上电）**进入冷态 `9008` 端口。
 - **命令行一键烧录（Windows 宿主机安装 QPST 后执行）**：
-  FV04 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；6-LUN 整包刷写时脚本默认动态清零 `ddr` 分区前 5 扇区（`20 KiB`）触发 XBL 首启重新训练内存以适配不同批次颗粒与跨固件迁移（传入 `--keep-ddr-training` 可保留原训练缓存，`--system-only` 默认不触碰 `ddr`）；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
+  FV04 / 犀牛派 X1 原厂 Ubuntu、Android（`T04_LA`）与 Linux（`LE`）固件共享一致的 `LUN 4 = 4 GiB`（`1,048,576` 个 4K 扇区）UFS 3.1 分区几何，常规机器无需执行 `Provision` 即可直接刷写；6-LUN 整包刷写时脚本默认动态清零 `ddr` 分区前 5 扇区（`20 KiB`）触发 XBL 首启重新训练内存以适配不同批次颗粒与跨固件迁移（传入 `--keep-ddr-training` 可保留原训练缓存，`--system-only` 默认不触碰 `ddr`）；若更换空白 UFS 颗粒需附带 `--provision`，脚本会自动在提交 `provision_ufs31.xml` 前清零 `LUN 1/2` XBL 首部魔数，使硬复位后直接回落冷态 `9008` 完成无缝续刷：
   ```powershell
   # 先做离线包完整性与工具检查（不触碰硬件）
   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --dry-run
 
-  # 系统 ADB 在线时：自动提权切入 9008、校验 LUN4 容量并全量刷入 LUN 0..5
+  # 系统 ADB 在线时：免短接自动切入 9008、校验 LUN4 容量并全量刷入 LUN 0..5
   .\.venv\Scripts\python.exe tools\release\flash_9008.py --board fv04 --pkg-dir <9008-pkg-dir> --auto-edl
 
   # 已手工进入冷态 9008 模式后：直接校验 LUN4 容量并全量刷入 LUN 0..5
@@ -128,7 +128,7 @@ PBL (Boot ROM)
 ### 5.1 默认凭据、四种连接访问方式与单线模式切换
 
 > [!IMPORTANT]
-> **Type-C 接口三合一复合功能提示**：FV04 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可使用下述全部四种方式访问开发板。
+> **Type-C 接口三合一复合功能提示**：FV04 / 犀牛派 X1 的 **Type-C 口**通过单根数据线连接电脑后，会自动枚举为同时包含 **USB ADB + USB 虚拟网卡（`usb0`）+ USB 虚拟串口（`/dev/ttyGS0`）** 的复合设备。无需接入网线、显示器或硬件调试串口，仅凭一根 USB 线即可使用下述全部四种方式访问开发板。
 
 - **系统默认账户与登录凭据**（默认主机名 **`kalama-ubuntu`**）：
   - **本地桌面 / SSH / 串口终端 / `sudo`**：默认用户名 **`ubuntu`**，初始密码 **`password`**（登录后执行 `passwd` 修改系统密码）；
@@ -137,7 +137,7 @@ PBL (Boot ROM)
 - **四种连接与访问方式**：
   1. **SSH 终端访问（端口 `22`）**：
      - **经 USB 虚拟网卡单线直连**：板端 `usb0` 固定地址为 `172.16.42.1/24` 并内置自动 DHCP 服务，电脑接上 Type-C 线后自动获取 `172.16.42.x` 地址，直接执行 `ssh ubuntu@172.16.42.1`（若个别旧版网卡驱动未自动获取地址，手动为该 USB 网卡配置 `172.16.42.2/24` 即可）；
-     - **经千兆网口或 Wi-Fi 访问**：裸板 4 个千兆 RJ45 网口对应 `swp1..swp4`（四口功能对称、各自拥有独立固定 MAC，默认均为纯 DHCP 客户端，任意网口插入网线均可直接获取地址），无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
+     - **经千兆网口或 Wi-Fi 访问**：板载 4 个千兆 RJ45 网口对应 `swp1..swp4`（四口功能对称、各自拥有独立固定 MAC，默认均为纯 DHCP 客户端，任意网口插入网线均可直接获取地址），无线网卡为 `wlan0`，接入局域网后执行 `ssh ubuntu@<局域网IP>`。
   2. **RDP 远程图形桌面（端口 `3389`）**：
      - 系统通过 `qcom-fv-rdp-proxy.socket` 默认监听 `:3389`（未接显示器且无 RDP 连接时不启动 `gdm`，连入 `:3389` 时约 `0.3s` 自动唤醒桌面并透明转发至内部 `127.0.0.1:3390`），支持使用 Windows `mstsc.exe`、macOS / iOS `Windows App` 或 Linux `Remmina` / `xfreerdp3` 连接 **`172.16.42.1:3389`**（走 USB 虚拟网卡高带宽单线直连）或 **`<局域网IP>:3389`**，登录凭据为 `ubuntu` / `password`。
   3. **USB 虚拟串口（CDC-ACM，`115200 8N1`）**：
@@ -168,7 +168,7 @@ sudo poweroff
   - `hysteresis_c` / `stop_hysteresis_c`：档位降温回差（默认 `2.0 °C`）与最低档停转回差（默认 `5.0 °C`）；
   - `pwm_freq_hz`：PWM 频率（范围 `100..100000` Hz，默认 `25000` Hz；填 `default` 保持设备树周期）；
   - `sensors`：逗号分隔的温度传感器通配列表（每轮取峰值温度驱动风扇，默认 `cpu-thermal, cpuss*-thermal` 以兼容部分核心屏蔽的 6 核板型，支持扩展为 `cpu*-thermal, cpuss*-thermal, cpu*-bottom-thermal, gpuss-*-thermal, nspss-*-thermal, usb-thermal, nvme`）。
-- **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键（约 `0.6s`），可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
+- **命令行与物理组合键控制**：同时按下板载 **音量加 + 音量减** 按键，可在「强制关闭风扇并切断 5V 供电（`off`）」与「恢复自定义曲线自动温控（`auto`）」之间切换，状态跨重启持久化于 `/var/lib/fan-control/state`：
   ```bash
   sudo fan-control status   # 查看当前温控曲线、峰值传感器温度、PWM 占空比与频率
   fan-control check-config  # 修改 /etc/fan-control.conf 后做语法与参数范围校验
@@ -180,7 +180,7 @@ sudo poweroff
 
 ### 5.3 40-Pin 排针功能控制（I2C / SPI / UART / GPIO / CAN-FD）
 
-在搭载标准 `devcfg.mbn` 的 FV04 主线系统下，40-Pin 扩展排针的 I2C、SPI 与高速 UART 总线开机原生就绪（注：若底板运行公版 `2025112013` 旧款 `2025-07-25` `devcfg.mbn`，构建与打包工具会自动隔离未开放权限的 QUPv3 节点以防 XPU 异常）：
+在搭载标准 `devcfg.mbn` 的 FV04 / 犀牛派 X1 主线系统下，40-Pin 扩展排针的 I2C、SPI 与高速 UART 总线开机原生就绪（注：若底板运行公版 `2025112013` 旧款 `2025-07-25` `devcfg.mbn`，构建与打包工具会自动隔离未开放权限的 QUPv3 节点以防 XPU 异常）：
 
 | 接口类型 | 系统设备节点 | 控制器基址（QUP 引擎） | 对应 TLMM 引脚 | 默认速率 / 说明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -249,9 +249,9 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
 
 ### 5.6 四路千兆网口（`swp1..swp4`）独立网卡与硬件交换桥接配置
 
-裸板无外壳与 `WAN`/`LAN` 丝印，板载 4 个千兆 RJ45 网口由 `TC956x`（内部 DSA 主通道 `eth0`，系统自动保持无三层 IP 承载态并关闭冗余链路本地路由）与 `QCA8337N` 千兆交换芯片（`port@1/2/4/5` 对应 `swp1..swp4`）驱动：
+为兼顾无外壳丝印的裸板形态，板载 4 个千兆 RJ45 网口不预设固定 `WAN`/`LAN` 角色，由 `TC956x`（内部 DSA 主通道 `eth0`，系统自动保持无三层 IP 承载态并关闭冗余链路本地路由）与 `QCA8337N` 千兆交换芯片（`port@1/2/4/5` 对应 `swp1..swp4`）驱动：
 
-- **出厂默认策略（四口对称独立网卡 + 同网段双栈隔离）**：
+- **系统默认策略（四口对称独立网卡 + 同网段双栈隔离）**：
   - **无预设角色与独立 DHCP 客户端**：`swp1..swp4` 四口地位完全对称，默认不绑定固定 `WAN`/`LAN` 角色，亦不在任何有线网口上启动 DHCP 服务端（仅 Type-C `usb0` 运行本地单线直连 DHCP 服务）。任意网口插入网线后均自动通过 DHCPv4 与 IPv6 SLAAC/DHCPv6 获取地址；可执行 `nmcli dev status` 或 `ip -br link` 根据 `connected` / `UP` 状态定位物理网口对应的 `swpN` 名称。
   - **每口独立固定 MAC 与 DHCP 身份**：`swp1` 使用单板 `factory` 分区校准 `LAN_MAC`（缺失时由 SoC 硬件序列号派生），`swp2..swp4` 基于单板 `soc_id`、芯片序列号与 `LAN_MAC` 确定性派生出唯一的本地管理单播 MAC（跨重启与重刷 9008 固件保持恒定）；NetworkManager 默认对 `swp*` 启用 `cloned-mac-address=preserve`、`ipv4.dhcp-client-id=mac` 与 `ipv6.dhcp-duid=ll`，使上游路由器将四个网口识别为四台独立主机。
   - **多口同网段双栈（IPv4 + IPv6）严格物理端口绑定**：系统默认启用 `arp_ignore=1`、`arp_announce=2`、`arp_filter=1`（配合内核 IPv6 NDP 原生接口严格匹配）及 `qcom-fv-dsa-policy-route` 三层源地址策略路由钩子。四个网口既可分别接入不同网段，也可**同时接入同一交换机 / 同一子网**——外部访问某一网口 IPv4/IPv6 地址的流量与该 IP 发出的流量严格绑定在对应物理网口收发，同时保持 `usb0`、`wlan0` 与 `docker0` 正常互通（本机主动发起连接时亦可通过 `ping -I swp2`、`curl --interface swp3` 或 `SO_BINDTODEVICE` 指定出口）。
@@ -282,14 +282,14 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
      sudo nmcli con mod br0 ipv4.method disabled ipv6.method disabled
      sudo nmcli con up br0
      ```
-  3. **一键恢复出厂四口独立网卡模式**：
+  3. **一键恢复默认四口独立网卡模式**：
      ```bash
      sudo nmcli con delete br0-swp3 br0-swp4 br0
      ```
 
 ### 5.7 GPU / Hexagon NPU 加速、Docker 容器直通与系统维护策略
 
-- **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示 8 核三丛集 CPU、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
+- **定制版 GNOME `Resources` 硬件监控**：桌面预装打入高通 ARM64 补丁的 `resources`（`1.10.2-0ubuntu3.1+fv04`），图形化实时显示各 CPU 核心簇、**Adreno 740 GPU 频率与占用率、Iris VPU 视频引擎、Hexagon CDSP/NPU 状态**、NVMe/UFS 吞吐及板载热敏温区。
 - **Adreno 740 GPU 与公开 FastRPC / QAIRT 环境**：系统全局预置 `Freedreno` OpenGL 4.6 / GLES 3.2、`Turnip` Vulkan 1.4、`RustiCL` OpenCL 3.0（`/etc/environment.d/60-qcom-fv-gpu.conf` 设置 `RUSTICL_ENABLE=freedreno`）及 Adreno 740 GTK4/Mutter 防局部重绘闪烁环境变量（`/etc/environment.d/65-fv04-gpu-flicker.conf`），默认运行 `adsprpcd` 与 `cdsprpcd` 守护进程（暴露 `/dev/fastrpc-adsp`、`/dev/fastrpc-cdsp`、`/dev/fastrpc-cdsp-secure` 与 `/usr/lib/dsp` 符号链接），并按高通官方 QPM3 标准路径 `/opt/qcom/aistack/qairt/<版本号>`（如 `/opt/qcom/aistack/qairt/2.52.0.261104`）自动加载 `QAIRT_SDK_ROOT`、`ADSP_LIBRARY_PATH` 与 `ldconfig` 运行库，开箱即可运行 Hexagon HTP `v73` 模型推理：
   ```bash
   vulkaninfo --summary                      # 验证 Turnip Adreno 740 Vulkan 1.4
@@ -302,8 +302,9 @@ sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regd
     --device /dev/dri \
     --device /dev/video17 --device /dev/video18 \
     --device /dev/dma_heap/system \
-    --device /dev/fastrpc-cdsp --device /dev/fastrpc-cdsp-secure \
+    --device /dev/fastrpc-cdsp --device /dev/fastrpc-cdsp-secure --device /dev/fastrpc-adsp \
     -v /dsp:/dsp:ro -v /usr/local/lib:/usr/local/lib:ro \
+    -e LD_LIBRARY_PATH=/usr/local/lib \
     -e RUSTICL_ENABLE=freedreno -e LIBVA_DRIVER_NAME=qcom \
     ubuntu:26.04 bash
   ```
@@ -325,10 +326,10 @@ gunyah-vmm \
 
 ### 5.9 按需一键部署零 Snap 原生 ARM64 Steam 与 FEX-Emu
 
-FV04 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简纯净；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前需先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
+FV04 / 犀牛派 X1 主线内核已默认启用 `4K` 页大小、`48-bit` 虚拟地址空间、`CONFIG_NTSYNC=y`（`/dev/ntsync`）与 Adreno 740 `Turnip` Vulkan 1.4 驱动。系统默认不预装 Steam 以保持分发镜像精简；需要部署时无需启用 `snapd`，可直接调用 [`../../tools/rootfs/install_native_steam.py`](../../tools/rootfs/install_native_steam.py) 一键安装 Valve 官方 `steam_client_publicbeta_linuxarm64` 原生客户端、`FEX-Emu`（`fex-emu-armv8.2` + `binfmt32/64` + `wine`）与映射到 `/usr/share/guestos/fex-mesa` 的多架构 Guest RootFS（运行大型 x86/Proton 游戏前需先配置 `>= 8 GiB` NVMe / 傲腾 Swap，根分区需预留至少 `5.5 GiB` 可用空间）：
 
 ```bash
-# 方式一：在 FV04 板端终端直接运行（国内 Valve CDN 直连 + 官方 FEX PPA）
+# 方式一：在开发板终端直接运行（国内 Valve CDN 直连 + 官方 FEX PPA）
 sudo python3 tools/rootfs/install_native_steam.py --install
 python3 tools/rootfs/install_native_steam.py --check
 sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净卸载并恢复原状
@@ -342,11 +343,11 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall   # 一键干净�
 
 安装完成后可直接在 GNOME 应用列表点击 **Steam**（或桌面终端运行 `~/.local/bin/steam`）启动客户端，在 Steam `Settings -> Compatibility` 中勾选 `Enable Steam Play for all other titles` 即可结合 Proton 与 FEX 运行游戏；如需在 GNOME Wayland 下启用平板/远程 Steam Link 串流（[`../../tools/rootfs/steam_link_wayland.py`](../../tools/rootfs/steam_link_wayland.py)）或无实体显示器虚拟屏服务（[`../../tools/rootfs/steam_headless_display.py`](../../tools/rootfs/steam_headless_display.py)），详见 [`../modules/rootfs.md`](../modules/rootfs.md)。
 
-#### CS2 地图表面大面积渲染成黑色
+#### FEX `x86_64` Turnip 补丁驱动构建与 CS2 渲染修复
 
-FV04 的 Adreno 740 可通过 FEX 运行 x86_64 Turnip。部分 Mesa 版本会把非零 `baseMipLevel` 图像视图的默认最小 LOD 打包成错误的无符号值，导致着色器对对应 mip 的读取返回零。[最低 LOD 补丁](../../rootfs/common/userspace-src/mesa-turnip-view-min-lod.patch) 修正了 Mesa 26.3.2 中这一行为。
+在 Adreno 740 上通过 FEX 运行 `x86_64` Mesa Turnip 时，部分上游 Mesa 版本会将非零 `baseMipLevel` 图像视图的默认最小 LOD（`min_lod`）打包为错误的无符号值，导致着色器采样对应 mip 层级时返回全零（表现为 CS2 地图背光墙面与地面大面积黑块）。仓库提供的 [最小 LOD 补丁](../../rootfs/common/userspace-src/mesa-turnip-view-min-lod.patch) 针对 Mesa `26.3.2` 修正了该问题。
 
-从工作区根目录在 ARM64 WSL2 中构建。容器通过 Ubuntu 24.04 的 amd64 工具链和库匹配 FEX Guest RootFS。构建脚本核对 Mesa 源码归档的 SHA-256 并生成驱动清单。
+可在开发板本机 Docker 环境或 ARM64 Linux / WSL2 主机（`x86_64` Linux / WSL2 主机需先启用 Docker `binfmt` / QEMU `linux/arm64` 支持）中从仓库根目录构建补丁版 `x86_64` Turnip 驱动（容器基于 Ubuntu 24.04 `amd64` 交叉工具链与依赖库对齐 FEX Guest RootFS，并自动校验源码包 SHA-256 与输出驱动清单）：
 
 ```bash
 out=scratch/fv04/images/fex-turnip-26.3.2
@@ -361,15 +362,15 @@ timeout 1200s docker run --rm --user "$(id -u):$(id -g)" \
   /src/tools/rootfs/fex-turnip-x86_64.cross
 ```
 
-将产物 `libvulkan_freedreno.so` 和 `SHA256SUMS.txt` 放在板端同一个目录，退出 Steam 游戏，再以桌面用户身份安装。工具只替换 FEX Guest RootFS 的 x86_64 Turnip 库，首次安装会保存原驱动。手工安装过相同补丁时，可在首次接管时用 `--original` 指定之前保存的原驱动。
+将构建产出的 `libvulkan_freedreno.so` 与 `SHA256SUMS.txt` 放入板端同一目录，退出正在运行的 Steam 游戏后，以桌面用户身份执行 [`../../tools/rootfs/manage_fex_turnip.py`](../../tools/rootfs/manage_fex_turnip.py) 安装（脚本仅替换 FEX Guest RootFS 内的 `x86_64` Turnip 库并在首次安装时自动备份原驱动；若此前手动替换过该文件，首次接管时可通过 `--original` 指定原驱动备份路径）：
 
 ```bash
 python3 tools/rootfs/manage_fex_turnip.py --install /var/tmp/fex-turnip-26.3.2
 python3 tools/rootfs/manage_fex_turnip.py --check
-# 退出游戏后回退
+# 退出游戏后可随时回退至原始驱动
 python3 tools/rootfs/manage_fex_turnip.py --rollback
 ```
 
-启动 Dust II 离线对局验证背光墙面和地面。Steam 安装器的 `--force` 会重建 Guest RootFS 并保留旧目录，换根文件系统后需重新应用对应的驱动包。
-
-在 GNOME Wayland 会话下，如果地图已正常但第一人称枪械或手臂仍显示为黑色，在 Steam 的 CS2 属性中将启动选项设为 `SDL_VIDEO_DRIVER=wayland %command%`。这会让游戏直接使用 Wayland。该设置已在 FV04 的 Dust II 离线对局中验证。
+> **提示**：
+> - 使用 `install_native_steam.py --force` 重建 FEX Guest RootFS 后，需重新执行一次 `manage_fex_turnip.py --install` 应用补丁驱动；
+> - 在 GNOME Wayland 会话下运行 CS2 时，若地图光照已恢复正常但第一人称持枪模型或手臂仍显示为黑色，可在 Steam 的 CS2「属性 -> 启动选项」中填入 `SDL_VIDEO_DRIVER=wayland %command%` 启用原生 Wayland 渲染。

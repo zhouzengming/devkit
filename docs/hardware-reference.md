@@ -9,7 +9,7 @@
 
 ## 1. 双板全维度硬件规格对照表
 
-两款开发板共享相同的载板外围拓扑（`PCIe1` `TC9563` 交换机扩展 M.2 NVMe、`Renesas uPD720201` USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、`S-35390A` 外置 RTC 及 `WCD938x` 音频编解码器），核心模组与引脚连接差异如下：
+两套硬件平台（QCS6490 / QCS8550）共享相同的载板外围拓扑（`PCIe1` `TC9563` 交换机扩展 M.2 NVMe、`Renesas uPD720201` USB 3.0 与 `TC956x + QCA8337` 千兆交换网口；`LT9611` HDMI-OUT、`LT6911C` HDMI-IN、`S-35390A` 外置 RTC 及 `WCD938x` 音频编解码器），核心模组与引脚连接差异如下：
 
 | 子系统 / 维度 | FV01 (`A6490PF1` / `A6490BF1`) | FV04 / 犀牛派 X1 (`RhinoPi-X1` / `A8550PF1` / `A8550BF1`) | 开发与配置注意事项 |
 | :--- | :--- | :--- | :--- |
@@ -22,18 +22,18 @@
 | **预启动帧缓冲基址** | `0xE1000000` (`36 MiB`, `1920×1080`) | `0xB8000000` (`43 MiB`, `splash_region`) | 二级引导或 `SimpleDRM` 接管帧缓冲时需对应各自基址 |
 | **UFS 主存储** | 128 GB（6 个 LUN `sda..sdf`，根分区 `sda9`） | 128 GB UFS 3.1（8 个 LUN `sda..sdh`，根分区 `sda4`） | FV04 UFS 硬件复位脚为 `tlmm gpio210`（低有效），支持 `qcom-ice` |
 | **microSD 卡槽** | `sdhci@8804000`，`cd-gpios = <&tlmm 91>` | `sdhci@8804000`，`cd-gpios = <&pm8550_gpios 12>` | FV04 卡检测脚改接在 PM8550 GPIO12 |
-| **PMIC 电源管理芯片** | `PMK8350@0` + `PM7325@1` + `PM8350C@2` + `PM7250B@3` | `PMK8550@0` + `PM8550@1` + `PM8550VS@2,3,4,6` + `PM8550VE@5` + `PM8550B@7` | 公版 DT 中的 `PMR735A/D`、`PM8008`、`PM8010` 在两块板上均未贴装 |
+| **PMIC 电源管理芯片** | `PMK8350@0` + `PM7325@1` + `PM8350C@2` + `PM7250B@3` | `PMK8550@0` + `PM8550@1` + `PM8550VS@2,3,4,6` + `PM8550VE@5` + `PM8550B@7` | 公版 DT 中的 `PMR735A/D`、`PM8008`、`PM8010` 在各板上均未贴装 |
 | **GPU / VPU / NPU** | • GPU：Adreno 643 (`a660`)<br>• VPU：Venus (`qcom/vpu-2.0/venus.mbn`)<br>• NPU：Hexagon HTP `v68` (12 TOPS) | • GPU：Adreno 740 (`a740`)<br>• VPU：Iris 3 (`qcom/qcs8550/vpu30_4v.mbn`)<br>• NPU：Hexagon HTP `v73` (48 TOPS) | FV04 的 `qcom_q6v5_pas` 加载 ADSP/CDSP 时除主 `.mbn` 外还需配套 `adsp_dtb.mbn` / `cdsp_dtb.mbn` |
 | **Wi-Fi 与蓝牙** | `PCIe0` `WCN6855` (`17cb:1103`, `ath11k`) + BT `uart7` (`gpio28..31`, `en=84/85`) | `PCIe0` `WCN7850` (`17cb:1107`, `ath12k`) + BT `uart@898000` (`gpio76..79`, `en=80/81`) | FV04 需将板级 `bdwlan.e*` 校准表合并入 `ath12k/WCN7850/hw2.0/board-2.bin` |
-| **PCIe1 交换与网口** | `PCIe1` -> `TC9563` (`i2c-1` `0x77`) -> NVMe + Renesas USB3 + `TC956x/QCA8337` (`swp1..4`) | `PCIe1` -> `TC9563` (`i2c-0` `0x77`) -> NVMe + Renesas USB3 + `TC956x/QCA8337` (`swp1..4`) | 两板均禁用未引出的 QCA8337 `port@3`，4 个板载千兆 RJ45 网口统一映射为 `swp1..swp4`（默认四口对称独立网卡，支持按需桥接启用硬件二层交换） |
+| **PCIe1 交换与网口** | `PCIe1` -> `TC9563` (`i2c-1` `0x77`) -> NVMe + Renesas USB3 + `TC956x/QCA8337` (`swp1..4`) | `PCIe1` -> `TC9563` (`i2c-0` `0x77`) -> NVMe + Renesas USB3 + `TC956x/QCA8337` (`swp1..4`) | 各板均禁用未引出的 QCA8337 `port@3`，4 个板载千兆 RJ45 网口统一映射为 `swp1..swp4`（默认四口对称独立网卡，支持按需桥接启用硬件二层交换） |
 | **原生 USB 与 Type-C** | 双控制器：`a600000` (Type-C, 3.3V QUSB2 + GPIO mux `pi3usb102`) + `8c00000` (Host) | 单控制器：`a600000` (Type-C, 1.2V SNPS eUSB2 + `pm8550b` repeater + I2C `fsa4480@42`) | FV04 在 U-Boot 与 Linux 中均需启用 `pm8550b` eUSB2 电平中继器驱动 |
 | **HDMI 输出与输入** | • HDMI-OUT：**`DSI-0`** -> `LT9611` (`1-0039`)<br>• HDMI-IN：`LT6911C` (`1-002b`) | • HDMI-OUT：**`DSI-1`** (`ae96000`) -> `LT9611` (`0-0039`)<br>• HDMI-IN：`LT6911C` (`0-002b`) | FV04 的 `LT9611` 接在 `DSI-1`（而非 `DSI-0`），音频走 `SECONDARY_MI2S_RX` (`gpio121..124`) |
-| **调试串口** | `uart5` @ `0x00994000` (`gpio22/23`) | `qupv3_1` SE7 `uart@00a9c000` (`gpio26/27`) | 配置 `earlycon` 时切勿混用两板串口基址 |
-| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | 两板风扇默认均运行在 `25 kHz`（FV04 `pwm-gpio` 固定绑定 `CPU0`） |
+| **调试串口** | `uart5` @ `0x00994000` (`gpio22/23`) | `qupv3_1` SE7 `uart@00a9c000` (`gpio26/27`) | 配置 `earlycon` 时切勿混用两套平台的串口基址 |
+| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | 各板风扇默认均运行在 `25 kHz`（FV04 / 犀牛派 X1 的 `pwm-gpio` 固定绑定 `CPU0`） |
 
 ---
 
-## 2. FV04 板级总线与引脚速查表
+## 2. FV04 / 犀牛派 X1 板级总线与引脚速查表
 
 ### 2.1 I2C 外设地址表（QUPv3 I2C Hub SE2：`i2c@988000`，`SDA=gpio20` / `SCL=gpio21`）
 
@@ -61,7 +61,7 @@
 | `0x00888000` | `qupv3_2` SE2 | `/dev/spidev0.0` | `gpio64` (MISO), `gpio65` (MOSI), `gpio66` (CLK), `gpio67` (CS) | 40-Pin 排针用户态 SPI（最高 `12 MHz`） |
 | `0x00a98000` | `qupv3_1` SE6 | `can0`（叠加包） | `gpio48` (MISO), `gpio49` (MOSI), `gpio50` (CLK), `gpio51` (CS) | SPI-CAN 扩展子卡接口（`mcp2517fd`，`irq=gpio17`，叠加 `fv04-can-mcp2517fd.dtbo`） |
 
-### 2.3 关键电源与复位 GPIO 速查表（FV04）
+### 2.3 关键电源与复位 GPIO 速查表（FV04 / 犀牛派 X1）
 
 | 引脚 | 有效电平 | 功能说明 |
 | :--- | :---: | :--- |
@@ -78,7 +78,7 @@
 
 ---
 
-## 3. FV04 三类原厂固件包结构对照
+## 3. FV04 / 犀牛派 X1 三类原厂固件包结构对照
 
 使用官方固件包提取底层固件或救砖恢复时，请注意区分三种包型的分区与启动头差异：
 
