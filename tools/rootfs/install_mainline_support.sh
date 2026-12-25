@@ -155,8 +155,8 @@ case "$MODE" in
         install -m 0755 "$OVERLAY/scripts/reboot_to_bootloader_clean" /usr/local/sbin/reboot_to_bootloader_clean
         install -m 0755 "$BP/scripts/fv04-usb-gadget-setup.sh" /usr/local/sbin/qcom-fv-usb-gadget-setup.sh
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/qcom-fv-usb-gadget-watch.sh
-        install -m 0755 "$BP/scripts/fv04-bt-ready.sh" /usr/local/sbin/fv04-bt-ready.sh
-        ln -snf fv04-bt-ready.sh /usr/local/sbin/qcom-fv-bt-ready.sh
+        install -m 0755 "$OVERLAY/scripts/qcom-fv-bt-ready.sh" /usr/local/sbin/qcom-fv-bt-ready.sh
+        ln -snf qcom-fv-bt-ready.sh /usr/local/sbin/fv04-bt-ready.sh
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "$OVERLAY/src/fan-control.c"

@@ -605,7 +605,7 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-factory-id.py" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-factory-id"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-dsa-policy-route.py" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-dsa-policy-route"
-install -m 0755 "${REPO_ROOT}/rootfs/board-packages/fv04/scripts/fv04-bt-ready.sh" \
+install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-bt-ready.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-bt-ready.sh"
 install -d "${TARGET_ROOT}/etc/udev/rules.d"
 install -m 0644 "${OVERLAY_DIR}/udev/70-qcom-fv-factory-mac.rules" \

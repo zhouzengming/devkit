@@ -54,13 +54,20 @@ def resolve_target_bdaddr() -> tuple[bytes, str]:
         except Exception:
             pass
 
+    model = ""
+    dt_model = pathlib.Path("/sys/firmware/devicetree/base/model")
+    if dt_model.is_file():
+        model = dt_model.read_text(encoding="utf-8", errors="ignore").lower()
+    oui1 = 0x64 if ("6490" in model or "fv01" in model) else 0x85
+    oui2 = 0x90 if oui1 == 0x64 else 0x50
+
     soc_sn = pathlib.Path("/sys/devices/soc0/serial_number")
     if soc_sn.is_file():
         raw = soc_sn.read_text(encoding="utf-8", errors="ignore").strip()
         if raw.isdigit():
             val = int(raw) & 0xFFFFFFFF
-            return bytes([0x02, 0x85]) + val.to_bytes(4, "big"), "soc-efuse"
-    return bytes([0x02, 0x85, 0x50, 0x00, 0x00, 0x01]), "fallback"
+            return bytes([0x02, oui1]) + val.to_bytes(4, "big"), "soc-efuse"
+    return bytes([0x02, oui1, oui2, 0x00, 0x00, 0x01]), "fallback"
 
 
 def hci_dev_down(idx: int) -> None:
