@@ -707,11 +707,21 @@ if [[ -n "${QAIRT_SRC:-}" && -e "${QAIRT_SRC}" ]]; then
 fi
 {
     found_qairt_lib=0
-    for qlib in "${TARGET_ROOT}/opt/qairt/lib"/aarch64-*; do
-        if [[ -d "${qlib}" ]]; then
-            printf '/opt/qairt/lib/%s\n' "$(basename "${qlib}")"
+    for qlib_name in aarch64-oe-linux-gcc11.2 aarch64-ubuntu-gcc9.4 aarch64-oe-linux-gcc9.3; do
+        if [[ -d "${TARGET_ROOT}/opt/qairt/lib/${qlib_name}" ]]; then
+            printf '/opt/qairt/lib/%s\n' "${qlib_name}"
             found_qairt_lib=1
         fi
+    done
+    for qlib in "${TARGET_ROOT}/opt/qairt/lib"/aarch64-*linux* "${TARGET_ROOT}/opt/qairt/lib"/aarch64-ubuntu*; do
+        [[ -d "${qlib}" ]] || continue
+        qlib_name="$(basename "${qlib}")"
+        case "${qlib_name}" in
+            aarch64-oe-linux-gcc11.2|aarch64-ubuntu-gcc9.4|aarch64-oe-linux-gcc9.3) continue ;;
+            *android*|*windows*) continue ;;
+        esac
+        printf '/opt/qairt/lib/%s\n' "${qlib_name}"
+        found_qairt_lib=1
     done
     if [[ "${found_qairt_lib}" == "0" ]]; then
         echo "/opt/qairt/lib/aarch64-oe-linux-gcc11.2"
@@ -725,6 +735,7 @@ for qd in "${TARGET_ROOT}/opt"/qairt*; do
         find -L "${qd}/bin" -type f -exec chmod 0755 {} +
     fi
 done
+chroot "${TARGET_ROOT}" ldconfig 2>/dev/null || true
 
 # Do not pre-seed static developer monitors.xml; let Mutter negotiate native EDID preferred modes.
 rm -f "${TARGET_ROOT}/home/${DEFAULT_USER}/.config/monitors.xml" \

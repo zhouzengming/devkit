@@ -2,6 +2,7 @@
 # Qualcomm FV01 / FV04 / Multi-SKU Dynamic QAIRT / QNN / FastRPC DSP Environment
 export QNN_SDK_ROOT=/opt/qairt
 export QAIRT_SDK_ROOT=/opt/qairt
+export SNPE_ROOT=/opt/qairt
 
 _qcom_fv_htp_ver=""
 if [ -r /sys/devices/soc0/soc_id ]; then
@@ -47,11 +48,31 @@ fi
 export ADSP_LIBRARY_PATH="$_qcom_fv_dsp_path"
 export DSP_LIBRARY_PATH="$_qcom_fv_dsp_path"
 
-for _qbin in /opt/qairt/bin/aarch64-*; do
+if [ -d /opt/qairt/lib/python ]; then
+    case ":${PYTHONPATH:-}:" in
+        *":/opt/qairt/lib/python:"*) ;;
+        *) export PYTHONPATH="/opt/qairt/lib/python${PYTHONPATH:+:$PYTHONPATH}" ;;
+    esac
+fi
+
+for _qbin in /opt/qairt/bin/aarch64-oe-linux-gcc9* \
+             /opt/qairt/bin/aarch64-ubuntu* \
+             /opt/qairt/bin/aarch64-oe-linux-gcc1[1-9]*; do
     if [ -d "$_qbin" ]; then
         case ":$PATH:" in
             *":${_qbin}:"*) ;;
             *) export PATH="${_qbin}:$PATH" ;;
+        esac
+    fi
+done
+for _qbin in /opt/qairt/bin/aarch64-*linux* /opt/qairt/bin/aarch64-ubuntu*; do
+    if [ -d "$_qbin" ]; then
+        case "$_qbin" in
+            *android*|*windows*) continue ;;
+        esac
+        case ":$PATH:" in
+            *":${_qbin}:"*) ;;
+            *) export PATH="$PATH:${_qbin}" ;;
         esac
     fi
 done
