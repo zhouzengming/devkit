@@ -1,6 +1,6 @@
 # Ubuntu 26.04 根文件系统与板级策略目录 (`rootfs/`)
 
-本目录遵循 **「机制在内核，策略在用户态」** 原则，纯正维护部署至 FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) 目标系统内的**跨板通用运行策略层、板端开源用户态源码补丁及单板专属运行配置**；配套的 `chroot` 装机、离线脱敏清理与双内核安装脚本统一位于 [`../tools/rootfs/`](../tools/rootfs/)。
+本目录遵循 **「机制在内核，策略在用户态」** 原则，集中存放部署至 FV01 (`QCS6490`) 与 FV04 / 犀牛派 X1 (`QCS8550`) 目标系统内的**跨板通用运行策略层、板端开源用户态源码补丁及单板专属运行配置**；配套的 `chroot` 装机、离线脱敏清理与双内核安装脚本统一位于 [`../tools/rootfs/`](../tools/rootfs/)。
 
 ---
 
@@ -50,4 +50,4 @@ python3 tools/rootfs/oem_prepare_rootfs.py --root /mnt/fv04-ubuntu2604 --board f
 
 ## 3. 详细说明
 
-公开 FastRPC、独立子仓 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) 硬件视频解码 `.deb` 构建与 Gunyah 虚拟机编译运行步骤请参阅 [`../docs/modules/rootfs.md`](../docs/modules/rootfs.md)。
+公开 FastRPC、`qcom-va-driver`、独立子仓 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) 硬件视频解码 `.deb` 构建、Gunyah 虚拟机编译及按需部署原生 ARM64 Steam / FEX-Emu 的操作步骤请参阅 [`../docs/modules/rootfs.md`](../docs/modules/rootfs.md)。

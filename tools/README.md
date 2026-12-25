@@ -49,7 +49,9 @@ tools/
 
 ## 2. 快速使用方法
 
-首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（宿主机需走代理拉取海外资源时可加 `--proxy 7890` 或 `--proxy <IP:端口>`，板端保持境内直连或离线不变；板端在线时加 `--prepare-board` 可在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境，遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统时自动切换至 `/overlay/devkit-buildroot`；子仓拉取与 Release 大体积归档下载均支持中断后原地续传）。`build_9008_bundle.py` 默认启用断点续跑与指纹校验（`--resume`，强制全量重编可传 `--no-resume`），并在板端 `*-cache/` 目录持久化缓存 APT `.deb` 归档与上游源码以避免失败重试时的重复网络拉取。随后按需调用（任何工具均可加 `--help` 查看完整参数）：
+首次克隆后运行 `python tools/setup_env.py` 一键初始化宿主机 `.venv` 与 `kernel/linux`、`uefi/u-boot/src` 子仓（宿主机访问海外资源需走代理时可加 `--proxy 7890` 或 `--proxy <IP:端口>`，板端保持境内直连或离线不变；子仓拉取与 Release 大体积归档下载均支持中断后原地续传）。当开发板在线时，附加 `--prepare-board` 可在 `/var/tmp/devkit-buildroot` 建立与主系统隔离且持久保留的 Ubuntu 26.04 编译环境（遇到 Qualcomm Linux 等 `/var/tmp` 为 `tmpfs` 或根分区小于 `16 GiB` 的系统时自动切换至 `/overlay/devkit-buildroot`）。
+
+`build_9008_bundle.py` 默认启用断点续跑与指纹校验（`--resume`，强制全量重编可传 `--no-resume`），并在板端 `*-cache/` 目录持久化缓存 APT `.deb` 归档与上游源码以避免失败重试时的重复网络拉取。随后按需调用（任何工具均可加 `--help` 查看完整参数）：
 
 ```powershell
 # 0. 一键检查、初始化或脱敏导出开发板持久化隔离编译沙箱（支持从 release/shared/ 或 GitHub Releases 直接加载预构建沙箱包；可选 --proxy <端口或地址:端口>）

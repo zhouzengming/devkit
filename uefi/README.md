@@ -1,6 +1,6 @@
 # 开源引导加载器与 UEFI 目录 (`uefi/`)
 
-本目录作为双板共用的 **开源 U-Boot `2026.10` 子仓挂载位置**（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)，分支 `qcom-fv/2026.10`），并集中维护根分区 `/boot/extlinux/extlinux.conf` 启动菜单模板、FV01 原生 EL2 配套 `TF-A` / `OP-TEE` 补丁及一份待实机验证的 FV01 Project Mu UEFI 离线草案。
+本目录作为双板共用的 **开源 U-Boot `2026.10` 子仓检出目录**（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)，分支 `qcom-fv/2026.10`），并集中维护根分区 `/boot/extlinux/extlinux.conf` 启动菜单模板、FV01 原生 EL2 配套 `TF-A` / `OP-TEE` 补丁及一份待实机验证的 FV01 Project Mu UEFI 离线草案。
 
 ---
 
@@ -8,7 +8,7 @@
 
 ```text
 uefi/
-├── u-boot/                        # U-Boot 挂载目录（保留 u-boot/README.md，源码检出至 u-boot/src/）
+├── u-boot/                        # U-Boot 子仓目录（保留 u-boot/README.md，源码检出至 u-boot/src/）
 ├── extlinux/                      # 根分区 /boot/extlinux/extlinux.conf 启动菜单模板（均含 .bak 回退启动项）
 │   ├── fv01.conf                  # FV01 原生 EL2 (/dev/kvm) 主线内核与 .bak 回退菜单模板
 │   └── fv04.conf                  # FV04 UFS 主线内核与 .bak 回退启动菜单模板
@@ -39,7 +39,7 @@ uefi/
   git -c core.autocrlf=false -c core.symlinks=false clone -b qcom-fv/2026.10 https://github.com/zhouzengming/u-boot.git uefi/u-boot/src
   ```
 
-### 第 2 步：构建双板开源 U-Boot 镜像（Linux / WSL2）
+### 第 2 步：构建双板开源 U-Boot 镜像（开发板原生环境 / Linux / WSL2）
 
 统一构建与镜像封装脚本位于 [`../tools/bootimg/build_uboot.sh`](../tools/bootimg/build_uboot.sh)：
 
@@ -52,13 +52,13 @@ bash tools/bootimg/build_uboot.sh --board fv04
 bash tools/bootimg/build_uboot.sh --board fv01
 ```
 
-也可直接在 `uefi/u-boot/src` 源码树中按与 `kernel/linux` 一致的 Kbuild 配置片段方式编译：
+也可直接在 `uefi/u-boot/src` 源码树中按与 `kernel/linux` 一致的 Kbuild 配置片段方式编译（x86_64 交叉编译时追加 `CROSS_COMPILE=aarch64-linux-gnu-`）：
 
 ```bash
 cd uefi/u-boot/src
-make O=out/fv01 qcom_fv_defconfig fv01.config
-make O=out/fv04-chainload qcom_fv_defconfig fv04.config
-make O=out/fv04-uefi qcom_fv_defconfig fv04.config uefi-mbn.config
+make O=out/fv01 qcom_fv_defconfig fv01.config && make O=out/fv01 -j$(nproc)
+make O=out/fv04-chainload qcom_fv_defconfig fv04.config && make O=out/fv04-chainload -j$(nproc)
+make O=out/fv04-uefi qcom_fv_defconfig fv04.config uefi-mbn.config && make O=out/fv04-uefi -j$(nproc) && make O=out/fv04-uefi u-boot.mbn
 ```
 
 > **安全提醒**：测试新构建的引导镜像时，请先使用 `fastboot boot` 在内存中零刷写验证；完成 [`../tools/audit/backup_board.py`](../tools/audit/backup_board.py) 全盘备份后再按单板指南做持久化部署。

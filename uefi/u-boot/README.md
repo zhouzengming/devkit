@@ -1,6 +1,6 @@
 # 开源 U-Boot 工作目录 (`uefi/u-boot/`)
 
-本目录作为共用开源 U-Boot 源码仓（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)）的本地挂载位置，在同一套代码中同时维护 **FV01 (`QCS6490` / `kodiak`)** 与 **FV04 / 犀牛派 X1 (`QCS8550` / `kalama`)** 的引导支持。
+本目录作为共用开源 U-Boot 源码仓（[`zhouzengming/u-boot`](https://github.com/zhouzengming/u-boot)）的本地检出目录，在同一套代码中同时维护 **FV01 (`QCS6490` / `kodiak`)** 与 **FV04 / 犀牛派 X1 (`QCS8550` / `kalama`)** 的引导支持。
 
 ---
 
@@ -38,7 +38,7 @@ bash tools/bootimg/build_uboot.sh --board fv01
 bash tools/bootimg/build_uboot.sh --board fv04
 ```
 
-也可进入 `uefi/u-boot/src` 按 Kbuild 配置片段手动编译：
+也可进入 `uefi/u-boot/src` 按 Kbuild 配置片段手动编译（x86_64 交叉编译时追加 `CROSS_COMPILE=aarch64-linux-gnu-`）：
 
 ```bash
 cd uefi/u-boot/src
