@@ -214,7 +214,7 @@ python tools/setup_env.py --prepare-board
 
 ## 4. 板端全外设与并发压力测试（`tools/target/verify_debug_stress.py`）
 
-可在运行主线内核的 FV01 或 FV04 开发板上直接执行，或在宿主机侧通过 USB ADB 直接调用（Windows 下自动识别并推送至板端运行，Linux/macOS 宿主机附加 `--adb`；自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗、虚拟化与 Docker 容器并发测试；当系统已安装 `/opt/qcom/aistack/qairt/<版本号>` 时，自动一并执行 QNN 与 SNPE 的 Hexagon HTP NPU 硬件单元测试及容器 NPU 直通测试）：
+可在运行主线内核的 FV01 或 FV04 开发板上直接执行，或在宿主机侧通过 USB ADB 直接调用（Windows 下自动识别并推送至板端通过独立 `systemd-run` 单元运行、支持 USB 瞬时重连自动续读日志，Linux/macOS 宿主机附加 `--adb`；自动涵盖存储、DSA 千兆网口、Wi-Fi/蓝牙、GPU/NPU/VPU、音频、温控、看门狗、虚拟化与 Docker 容器并发测试；当系统已安装 `/opt/qcom/aistack/qairt/<版本号>` 时，自动一并执行 QNN 与 SNPE 的 Hexagon HTP NPU 硬件单元测试及容器 NPU 直通测试）：
 
 ```powershell
 # 宿主机通过 USB ADB 直接触发 FV04 全板子系统 + Docker 并发烤机验收

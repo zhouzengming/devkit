@@ -652,8 +652,13 @@ def main() -> int:
             subprocess.run(["adb", "-s", serial, "root"], capture_output=True, timeout=15, check=False)
             subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=15, check=False)
 
-        remote_py = f"/tmp/.dk_verify_debug_stress_{os.getpid()}.py"
-        remote_rep = f"/tmp/.dk_stress_report_{os.getpid()}.json"
+        pid_tag = f"{os.getpid()}_{int(time.time())}"
+        unit_name = f"dk-verify-stress-{pid_tag}"
+        remote_py = f"/tmp/.dk_verify_debug_stress_{pid_tag}.py"
+        remote_rep = f"/tmp/.dk_stress_report_{pid_tag}.json"
+        remote_log = f"/tmp/.dk_stress_log_{pid_tag}.txt"
+        remote_rc = f"/tmp/.dk_stress_rc_{pid_tag}.txt"
+        remote_pid = f"/tmp/.dk_stress_pid_{pid_tag}.txt"
         subprocess.run(["adb", "-s", serial, "push", str(Path(__file__).resolve()), remote_py], capture_output=True, timeout=20, check=True)
         fwd_args = ["--board", args.board, "--duration", str(args.duration), "--report", remote_rep]
         if args.allow_production_kernel:
@@ -664,21 +669,135 @@ def main() -> int:
             fwd_args.append("--require-nvme")
         q_fwd = " ".join(shlex.quote(x) for x in fwd_args)
         t_limit = max(180, int(args.duration) + 180)
-        remote_cmd = f"timeout {t_limit}s python3 -u {shlex.quote(remote_py)} {q_fwd}"
+        inner_job = (
+            f"timeout {t_limit}s python3 -u {shlex.quote(remote_py)} {q_fwd} "
+            f">{shlex.quote(remote_log)} 2>&1; printf '%s\\n' \"$?\" >{shlex.quote(remote_rc)}"
+        )
+        # Launch outside adbd.service's cgroup via systemd-run (with setsid/nohup fallback)
+        # so any transient USB3 link re-enumeration / adbd restart neither kills the running
+        # stress suite nor truncates host log streaming.
+        launch_script = (
+            f"rm -f {shlex.quote(remote_log)} {shlex.quote(remote_rc)} {shlex.quote(remote_rep)} {shlex.quote(remote_pid)}; "
+            f": >{shlex.quote(remote_log)}; "
+            f"if command -v systemd-run >/dev/null 2>&1 && "
+            f"systemd-run --unit={shlex.quote(unit_name)} --collect /bin/sh -c {shlex.quote(inner_job)} >/dev/null 2>&1; then "
+            f"echo SYSTEMD; "
+            f"else "
+            f"setsid nohup /bin/sh -c {shlex.quote(inner_job)} </dev/null >/dev/null 2>&1 & "
+            f"printf '%s\\n' \"$!\" >{shlex.quote(remote_pid)}; echo NOHUP; "
+            f"fi"
+        )
+        poll_py = (
+            "import json, os, subprocess, sys, time\n"
+            "log_p, rc_p, pid_p, unit, off = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])\n"
+            "rc_val = None\n"
+            "dead = False\n"
+            "if os.path.exists(rc_p):\n"
+            "    txt = open(rc_p, 'r', encoding='utf-8', errors='ignore').read().strip()\n"
+            "    if txt:\n"
+            "        rc_val = int(txt) if txt.lstrip('-').isdigit() else 1\n"
+            "if rc_val is None:\n"
+            "    alive = False\n"
+            "    if os.path.exists(pid_p):\n"
+            "        ptxt = open(pid_p, 'r', encoding='utf-8', errors='ignore').read().strip()\n"
+            "        if ptxt.isdigit():\n"
+            "            try:\n"
+            "                os.kill(int(ptxt), 0)\n"
+            "                alive = True\n"
+            "            except OSError:\n"
+            "                alive = False\n"
+            "    else:\n"
+            "        r = subprocess.run(['systemctl', 'is-active', unit + '.service'], capture_output=True, text=True)\n"
+            "        alive = r.stdout.strip() in ('active', 'activating')\n"
+            "    if not alive:\n"
+            "        time.sleep(0.2)\n"
+            "        if os.path.exists(rc_p):\n"
+            "            txt = open(rc_p, 'r', encoding='utf-8', errors='ignore').read().strip()\n"
+            "            if txt:\n"
+            "                rc_val = int(txt) if txt.lstrip('-').isdigit() else 1\n"
+            "        if rc_val is None:\n"
+            "            dead = True\n"
+            "chunk = b''\n"
+            "next_off = off\n"
+            "if os.path.exists(log_p):\n"
+            "    with open(log_p, 'rb') as f:\n"
+            "        f.seek(off)\n"
+            "        chunk = f.read(131072)\n"
+            "        next_off = f.tell()\n"
+            "print(json.dumps({'next_off': next_off, 'text': chunk.decode('utf-8', 'replace'), 'rc': rc_val, 'dead': dead}))\n"
+        )
+        final_rc = 1
+        deadline = time.monotonic() + t_limit + 60.0
         try:
-            proc = subprocess.run(["adb", "-s", serial, "shell", remote_cmd], timeout=t_limit + 30, check=False)
+            subprocess.run(["adb", "-s", serial, "shell", launch_script], capture_output=True, text=True, timeout=20, check=True)
+            offset = 0
+            while time.monotonic() < deadline:
+                rem = max(5.0, deadline - time.monotonic())
+                poll_cmd = (
+                    f"python3 -c {shlex.quote(poll_py)} "
+                    f"{shlex.quote(remote_log)} {shlex.quote(remote_rc)} "
+                    f"{shlex.quote(remote_pid)} {shlex.quote(unit_name)} {offset}"
+                )
+                try:
+                    pr = subprocess.run(
+                        ["adb", "-s", serial, "shell", poll_cmd],
+                        capture_output=True,
+                        text=True,
+                        timeout=min(15.0, rem),
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    pr = None
+
+                if pr is None or pr.returncode != 0 or not pr.stdout.strip():
+                    wait_rem = max(3.0, min(30.0, deadline - time.monotonic()))
+                    subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=wait_rem, check=False)
+                    time.sleep(0.4)
+                    continue
+
+                last_line = [ln for ln in pr.stdout.splitlines() if ln.strip()][-1]
+                try:
+                    pkt = json.loads(last_line)
+                except ValueError:
+                    time.sleep(0.5)
+                    continue
+
+                text_chunk = pkt.get("text", "")
+                if text_chunk:
+                    sys.stdout.write(text_chunk)
+                    sys.stdout.flush()
+                next_off = int(pkt.get("next_off", offset))
+                has_more = next_off > offset and len(text_chunk) >= 65536
+                offset = next_off
+
+                if pkt.get("rc") is not None and not has_more:
+                    final_rc = int(pkt["rc"])
+                    break
+                if pkt.get("dead") and not has_more:
+                    sys.stderr.write(f"\nERROR: Remote stress runner ({unit_name}) terminated unexpectedly without exit status.\n")
+                    final_rc = 1
+                    break
+                time.sleep(0.1 if has_more else 1.0)
+            else:
+                sys.stderr.write(f"\nERROR: Timed out after {t_limit + 60}s waiting for remote stress suite.\n")
+                final_rc = 124
+
             if args.report:
                 out_rep = Path(args.report).resolve()
                 out_rep.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=20, check=False)
                 subprocess.run(["adb", "-s", serial, "pull", remote_rep, str(out_rep)], capture_output=True, timeout=20, check=False)
-            return proc.returncode
+            return final_rc
         finally:
-            subprocess.run(
-                ["adb", "-s", serial, "shell", f"rm -f {shlex.quote(remote_py)} {shlex.quote(remote_rep)}"],
-                capture_output=True,
-                timeout=15,
-                check=False,
+            cleanup_cmd = (
+                f"systemctl stop {shlex.quote(unit_name + '.service')} >/dev/null 2>&1 || true; "
+                f"systemctl reset-failed {shlex.quote(unit_name + '.service')} >/dev/null 2>&1 || true; "
+                f"if [ -f {shlex.quote(remote_pid)} ]; then kill $(cat {shlex.quote(remote_pid)}) >/dev/null 2>&1 || true; fi; "
+                f"rm -f {shlex.quote(remote_py)} {shlex.quote(remote_rep)} "
+                f"{shlex.quote(remote_log)} {shlex.quote(remote_rc)} {shlex.quote(remote_pid)}"
             )
+            subprocess.run(["adb", "-s", serial, "wait-for-device"], capture_output=True, timeout=15, check=False)
+            subprocess.run(["adb", "-s", serial, "shell", cleanup_cmd], capture_output=True, timeout=15, check=False)
 
     board = detect_board() if args.board == "auto" else args.board
     profile = BOARD_PROFILES[board]

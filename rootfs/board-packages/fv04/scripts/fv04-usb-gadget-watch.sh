@@ -90,6 +90,28 @@ def discover_udc():
     return "", ""
 
 
+def steer_dwc3_irq_off_cpu0() -> None:
+    """Keep dwc3 USB3 Gen2 IRQs off CPU0 (pinned 25 kHz pwm-gpio fan hrtimer core)."""
+    sibs = [
+        tok
+        for tok in read_text("/sys/devices/system/cpu/cpufreq/policy0/related_cpus").split()
+        if tok.isdigit() and int(tok) > 0
+    ]
+    if not sibs:
+        for cpu_idx in (1, 2):
+            if os.path.isdir(f"/sys/devices/system/cpu/cpu{cpu_idx}"):
+                sibs.append(str(cpu_idx))
+    if not sibs:
+        return
+    target_spec = ",".join(sibs)
+    for act_dir in glob.glob("/proc/irq/*/dwc3"):
+        irq_dir = os.path.dirname(act_dir)
+        eff = read_text(os.path.join(irq_dir, "effective_affinity_list"))
+        cur = read_text(os.path.join(irq_dir, "smp_affinity_list"))
+        if eff == "0" or cur.startswith("0"):
+            write_text(os.path.join(irq_dir, "smp_affinity_list"), f"{target_spec}\n")
+
+
 def read_active_usb_role(udc_name: str = "") -> str:
     if udc_name:
         cand = f"/sys/class/usb_role/{udc_name}-role-switch/role"
@@ -167,7 +189,11 @@ class UsbGadgetWatcher:
         if os.access(GADGET_MAX_SPEED, os.W_OK) and os.access(max_spd_src, os.R_OK):
             udc_max = read_text(max_spd_src) or "high-speed"
             write_text(GADGET_MAX_SPEED, f"{udc_max}\n")
-        return write_text(GADGET_UDC, f"{self.udc_name}\n")
+        ok = write_text(GADGET_UDC, f"{self.udc_name}\n")
+        if ok:
+            # dwc3_gadget_start() requests its IRQ during GADGET_UDC bind; steer it off CPU0 immediately.
+            steer_dwc3_irq_off_cpu0()
+        return ok
 
     def wait_configured(self) -> bool:
         deadline = time.monotonic() + 7.0
@@ -224,6 +250,7 @@ class UsbGadgetWatcher:
             return ACTIVE_POLL_SEC
 
         if state == "configured":
+            steer_dwc3_irq_off_cpu0()
             self.reset_recovery_latch()
             self.not_attached_since = None
             self.boot_phy_reinit_done = True
@@ -371,6 +398,7 @@ def main() -> int:
 
     watcher = UsbGadgetWatcher()
     watcher.udc_name, watcher.state_path = discover_udc()
+    steer_dwc3_irq_off_cpu0()
     watcher.ensure_usb0_ip()
 
     uevent_sock = None
