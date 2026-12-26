@@ -90,17 +90,37 @@ def discover_udc():
     return "", ""
 
 
-def steer_dwc3_irq_off_cpu0() -> None:
-    """Keep dwc3 USB3 Gen2 IRQs off CPU0 (pinned 25 kHz pwm-gpio fan hrtimer core)."""
-    sibs = [
+def detect_pwm_fan_cpu(policy0_cpus: list[str]) -> str:
+    try:
+        cur_cpu = ""
+        with open("/proc/timer_list", "r", encoding="utf-8", errors="ignore") as fh:
+            for ln in fh:
+                if ln.startswith("cpu: "):
+                    parts = ln.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        cur_cpu = parts[1]
+                elif "pwm_gpio_timer" in ln and cur_cpu:
+                    return cur_cpu
+    except OSError:
+        pass
+    return policy0_cpus[-1] if policy0_cpus else "2"
+
+
+def steer_dwc3_irq_off_pwm_cpu() -> None:
+    """Keep dwc3 USB3 Gen2 IRQs off the pinned 25 kHz pwm-gpio little core (and boot CPU0 when possible)."""
+    p0 = [
         tok
         for tok in read_text("/sys/devices/system/cpu/cpufreq/policy0/related_cpus").split()
-        if tok.isdigit() and int(tok) > 0
+        if tok.isdigit()
     ]
+    if not p0:
+        p0 = [str(c) for c in (0, 1, 2) if os.path.isdir(f"/sys/devices/system/cpu/cpu{c}")]
+    if len(p0) < 2:
+        return
+    pwm_cpu = detect_pwm_fan_cpu(p0)
+    sibs = [c for c in p0 if c != pwm_cpu and c != "0"]
     if not sibs:
-        for cpu_idx in (1, 2):
-            if os.path.isdir(f"/sys/devices/system/cpu/cpu{cpu_idx}"):
-                sibs.append(str(cpu_idx))
+        sibs = [c for c in p0 if c != pwm_cpu]
     if not sibs:
         return
     target_spec = ",".join(sibs)
@@ -108,7 +128,7 @@ def steer_dwc3_irq_off_cpu0() -> None:
         irq_dir = os.path.dirname(act_dir)
         eff = read_text(os.path.join(irq_dir, "effective_affinity_list"))
         cur = read_text(os.path.join(irq_dir, "smp_affinity_list"))
-        if eff == "0" or cur.startswith("0"):
+        if eff in (pwm_cpu, "0") or cur != target_spec:
             write_text(os.path.join(irq_dir, "smp_affinity_list"), f"{target_spec}\n")
 
 
@@ -250,7 +270,7 @@ class UsbGadgetWatcher:
             return ACTIVE_POLL_SEC
 
         if state == "configured":
-            steer_dwc3_irq_off_cpu0()
+            steer_dwc3_irq_off_pwm_cpu()
             self.reset_recovery_latch()
             self.not_attached_since = None
             self.boot_phy_reinit_done = True

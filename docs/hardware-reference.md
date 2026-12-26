@@ -29,7 +29,7 @@
 | **原生 USB 与 Type-C** | 双控制器：`a600000` (Type-C, 3.3V QUSB2 + GPIO mux `pi3usb102`) + `8c00000` (Host) | 单控制器：`a600000` (Type-C, 1.2V SNPS eUSB2 + `pm8550b` repeater + I2C `fsa4480@42`) | FV04 在 U-Boot 与 Linux 中均需启用 `pm8550b` eUSB2 电平中继器驱动 |
 | **HDMI 输出与输入** | • HDMI-OUT：**`DSI-0`** -> `LT9611` (`1-0039`)<br>• HDMI-IN：`LT6911C` (`1-002b`) | • HDMI-OUT：**`DSI-1`** (`ae96000`) -> `LT9611` (`0-0039`)<br>• HDMI-IN：`LT6911C` (`0-002b`) | FV04 的 `LT9611` 接在 `DSI-1`（而非 `DSI-0`），音频走 `SECONDARY_MI2S_RX` (`gpio121..124`) |
 | **调试串口** | `uart5` @ `0x00994000` (`gpio22/23`) | `qupv3_1` SE7 `uart@00a9c000` (`gpio26/27`) | 配置 `earlycon` 时切勿混用两套平台的串口基址 |
-| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 指示灯：`pm8350c` LPG 三色状态灯<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 指示灯：`pm8550` LPG 三色状态灯 + `pm8550_flash`（`0xee00`，`FLED1..4`）4 路高亮白光 LED（`white:flash-0..3`）<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | 各板风扇默认均运行在 `25 kHz`（FV04 / 犀牛派 X1 的 `pwm-gpio` 固定绑定 `CPU0`）；4 路白光 LED 支持常亮调光（上限 `500 mA`/路）与硬件定时频闪（上限 `1500 mA`/路） |
+| **风扇、指示灯与按键** | • 风扇：`pm8350c` LPG PWM + `gpio82` 供电<br>• 指示灯：`pm8350c` LPG 三色状态灯<br>• 按键：`pwrkey` + `resin` + `pm7325_gpio6` | • 风扇：`tlmm gpio9` (`pwm-gpio`) + `gpio43` 供电<br>• 指示灯：`pm8550` LPG 三色状态灯 + `pm8550_flash`（`0xee00`，`FLED1..4`）4 路高亮白光 LED（`white:flash-0..3`）<br>• 按键：`pwrkey` + `resin` + `pm8550_gpio6` | 各板风扇默认均运行在 `25 kHz`（FV04 / 犀牛派 X1 的 `pwm-gpio` 固定绑定末位能效核 `CPU2`）；4 路白光 LED 支持常亮调光（上限 `500 mA`/路）与硬件定时频闪（上限 `1500 mA`/路） |
 
 ---
 

@@ -10,6 +10,44 @@ case "$(uname -r)" in
         ;;
 esac
 
+# Detect the highest-numbered little CPU in policy0 (pinned 25 kHz pwm-gpio fan
+# core, e.g. CPU2 on 6/8-core QCS8550) and run network bring-up + unbound
+# power-efficient workqueues (phylib 1 Hz phy_state_machine) off that core.
+detect_pwm_fan_cpu() {
+    pwm_cpu=""
+    if [ -r /proc/timer_list ]; then
+        for _t in 1 2 3 4 5; do
+            pwm_cpu="$(awk '/^cpu: [0-9]+/{c=$2} /pwm_gpio_timer/{print c; exit}' /proc/timer_list 2>/dev/null || true)"
+            [ -n "$pwm_cpu" ] && break
+        done
+    fi
+    if [ -z "$pwm_cpu" ] && [ -r /sys/devices/system/cpu/cpufreq/policy0/related_cpus ]; then
+        for c in $(cat /sys/devices/system/cpu/cpufreq/policy0/related_cpus 2>/dev/null || true); do
+            [ -r "/sys/devices/system/cpu/cpu$c/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null || echo 1)" = "0" ] && continue
+            pwm_cpu="$c"
+        done
+    fi
+    printf '%s\n' "${pwm_cpu:-2}"
+}
+
+PWM_FAN_CPU="$(detect_pwm_fan_cpu)"
+if [ "${FV04_NET_AFFINITY_SET:-0}" != "1" ] && command -v taskset >/dev/null 2>&1; then
+    NON_PWM_CPUS=""
+    for cd in /sys/devices/system/cpu/cpu[0-9]*; do
+        [ -d "$cd" ] || continue
+        cn="${cd#/sys/devices/system/cpu/cpu}"
+        [ "$cn" = "$PWM_FAN_CPU" ] && continue
+        if [ -r "$cd/online" ] && [ "$(cat "$cd/online" 2>/dev/null || echo 1)" = "0" ]; then
+            continue
+        fi
+        NON_PWM_CPUS="${NON_PWM_CPUS:+$NON_PWM_CPUS,}$cn"
+    done
+    if [ -n "$NON_PWM_CPUS" ]; then
+        export FV04_NET_AFFINITY_SET=1
+        exec taskset -c "$NON_PWM_CPUS" "$0" "$@"
+    fi
+fi
+
 KREL="$(uname -r)"
 MODDIR="/lib/modules/$KREL"
 
@@ -221,6 +259,60 @@ for netp in /sys/class/net/eth* /sys/class/net/en* /sys/class/net/swp*; do
     fi
     ip link set dev "$port" up || true
 done
+
+# Exclude the pinned 25 kHz pwm-gpio little core (PWM_FAN_CPU) from unbound /
+# power-efficient workqueues (phylib 1 Hz phy_state_machine) and steer high-rate
+# PCIe/USB/UFS/RPMh IRQs onto the remaining little cores so NO_HZ timer
+# migration never funnels 1 Hz MDIO polling onto the software-PWM core.
+PWM_FAN_CPU="$(detect_pwm_fan_cpu)"
+WQ_HEX_MASK="$(awk -v excl="$PWM_FAN_CPU" '
+    function bitval(b,    v, k) {
+        v = 1;
+        for (k = 0; k < b; k++) v *= 2;
+        return v;
+    }
+    BEGIN { mask = 0 }
+    {
+        n = split($0, parts, ",");
+        for (i = 1; i <= n; i++) {
+            if (parts[i] ~ /-/) {
+                split(parts[i], r, "-");
+                for (c = r[1] + 0; c <= r[2] + 0; c++)
+                    if (c != excl + 0 && c < 32) mask += bitval(c);
+            } else if (parts[i] != "") {
+                c = parts[i] + 0;
+                if (c != excl + 0 && c < 32) mask += bitval(c);
+            }
+        }
+    }
+    END { if (mask > 0) printf "%x\n", mask }
+' /sys/devices/system/cpu/possible 2>/dev/null || true)"
+if [ -n "$WQ_HEX_MASK" ]; then
+    for wqf in /sys/devices/virtual/workqueue/cpumask /sys/bus/workqueue/devices/*/cpumask; do
+        [ -w "$wqf" ] && printf '%s\n' "$WQ_HEX_MASK" > "$wqf" 2>/dev/null || true
+    done
+fi
+
+SIB_CPUS=""
+if [ -r /sys/devices/system/cpu/cpufreq/policy0/related_cpus ]; then
+    for c in $(cat /sys/devices/system/cpu/cpufreq/policy0/related_cpus 2>/dev/null || true); do
+        [ "$c" != "$PWM_FAN_CPU" ] && SIB_CPUS="${SIB_CPUS:+$SIB_CPUS,}$c"
+    done
+fi
+if [ -z "$SIB_CPUS" ]; then
+    for c in 0 1; do
+        [ "$c" != "$PWM_FAN_CPU" ] && [ -d "/sys/devices/system/cpu/cpu$c" ] && SIB_CPUS="${SIB_CPUS:+$SIB_CPUS,}$c"
+    done
+fi
+if [ -n "$SIB_CPUS" ]; then
+    for act in /proc/irq/*/eth* /proc/irq/*/*tc956x* /proc/irq/*/dwc3* /proc/irq/*/ufshcd* /proc/irq/*/apps_rsc*; do
+        [ -e "$act" ] || continue
+        irqd="$(dirname "$act")"
+        if [ -w "$irqd/smp_affinity_list" ]; then
+            printf '%s\n' "$SIB_CPUS" > "$irqd/smp_affinity_list" 2>/dev/null || true
+        fi
+    done
+fi
 
 sync_nm_dsa_conduit_policy
 if [ -x /usr/local/sbin/qcom-fv-dsa-policy-route ]; then

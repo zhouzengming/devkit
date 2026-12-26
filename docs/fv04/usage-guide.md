@@ -175,7 +175,7 @@ sudo poweroff
 
 ### 5.2 散热风扇温控曲线编辑、调频与快捷键控制
 
-- **系统内直接编辑温控曲线（免改设备树）**：风扇运行策略由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv04/fan/fan-control.conf`](../../rootfs/board-packages/fv04/fan/fan-control.conf)）控制，`qcs8550-fv04.dts` 中的阶梯参数仅作早期启动与守护服务退出时的内核级防过热兜底。内核 `pwm-gpio` 高精度定时器默认绑定在最小能效核 `CPU0`（Cortex-A510）上运行，`0%` 停转（自动切断 `GPIO43` 5V 供电）与 `100%` 满速时均自动停表输出固定电平、不产生定时器中断。
+- **系统内直接编辑温控曲线（免改设备树）**：风扇运行策略由 `/etc/fan-control.conf`（模板见 [`../../rootfs/board-packages/fv04/fan/fan-control.conf`](../../rootfs/board-packages/fv04/fan/fan-control.conf)）控制，`qcs8550-fv04.dts` 中的阶梯参数仅作早期启动与守护服务退出时的内核级防过热兜底。内核 `pwm-gpio` 高精度定时器默认绑定在末位最小能效核 `CPU2`（Cortex-A510，带一阶 ΔΣ 闭环脉宽补偿并与 unbound 工作队列隔离）上运行，`0%` 停转（自动切断 `GPIO43` 5V 供电）与 `100%` 满速时均自动停表输出固定电平、不产生定时器中断。
 - **`/etc/fan-control.conf` 核心配置项**：
   - `control`：`userspace`（默认，由守护进程按自定义曲线控制）或 `kernel`（交由内核 `step_wise` 控制）；
   - `curve`：任意多点「温度°C:占空比」曲线（支持百分比或 `0..255` 整数，默认 `35:35%, 50:50%, 70:75%, 80:100%`；低于首点温度减 `stop_hysteresis_c` 时自动停转并切断 5V 供电）；
