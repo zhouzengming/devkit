@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- |
 | **SoC 型号与主线基线** | Qualcomm `QCS6490` (`kodiak.dtsi`) | Qualcomm `QCS8550` (`sm8550.dtsi`) | 板级共性节点抽取于 `qcom-fv-common.dtsi` |
 | **SoC / Board ID** | `soc_id=498` (`0x1f2`, rev 1.0)<br>`board-id=<0x10120 0x0>` | `soc_id=603` (`0x25b`, rev 2.0)<br>`board-id=<0x1001f 0x0>` | 原厂 `abl_a` 匹配 DTB/DTBO 时校验上述 ID |
-| **CPU 架构与核心配置** | ARMv8.2 八核：<br>• `CPU0-3`：4× Cortex-A55 @ 1.96 GHz<br>• `CPU4-6`：3× Cortex-A78 @ 2.40 GHz<br>• `CPU7`：1× Cortex-A78 @ 2.71 GHz | ARMv9.0 八核（或 6 核 Partial Goods 规格）：<br>• `CPU0-2`：3× Cortex-A510 @ 2.02 GHz<br>• `CPU3-4`：2× Cortex-A715 @ 2.80 GHz<br>• `CPU5-6`：2× Cortex-A710 @ 2.80 GHz<br>• `CPU7`：1× Cortex-X3 @ 3.19 GHz | 支持 `bf16`、`i8mm`、`bti`；开源 U-Boot 读取 SMEM `socinfo` 自动屏蔽熔断核、裁剪对应 GIC/PMU/温区并将 `cpu-map` 重新连续编号 |
+| **CPU 架构与核心配置** | ARMv8.2 八核：<br>• `CPU0-3`：4× Cortex-A55 @ 1.96 GHz<br>• `CPU4-6`：3× Cortex-A78 @ 2.40 GHz<br>• `CPU7`：1× Cortex-A78 @ 2.71 GHz | ARMv9.0 八核（或 6 核 Partial Goods 规格）：<br>• `CPU0-2`：3× Cortex-A510 @ 2.02 GHz<br>• `CPU3-4`：2× Cortex-A715 @ 2.80 GHz<br>• `CPU5-6`：2× Cortex-A710 @ 2.80 GHz<br>• `CPU7`：1× Cortex-X3 @ 3.19 GHz | 支持 `bf16`、`i8mm`、`bti`；`qcom-cpufreq-hw` 默认开启超大核睿频档（`/sys/devices/system/cpu/cpufreq/boost=1`，可动态写 `0` 切回基础上限）；开源 U-Boot 读取 SMEM `socinfo` 自动屏蔽熔断核、裁剪对应 GIC/PMU/温区并将 `cpu-map` 重新连续编号 |
 | **内存 (RAM)** | 8 GiB LPDDR4X/5 | 16 GiB / 24 GiB LPDDR5X | 开源 U-Boot 从 SMEM `402` 动态解析实际内存容量，主线设备树已回收未使用的基带/Splash 预留区 |
 | **Hypervisor 与虚拟化** | 原厂 QHEE；开源引导下直入原生 **EL2 (`/dev/kvm`)** | 原厂签名 **Gunyah 1.0**（主线通过 `/dev/gunyah` 启动虚拟机） | FV04 量产芯片 `hyp_a` 受硬件信任根验签保护，保持原厂镜像不改 |
 | **原厂启动镜像格式** | Android Legacy `v0`（无独立 `uefi_a` 分区） | 独立 `uefi_a/b` (5 MiB) + Android Boot `v2`（Ubuntu/LE 包） | FV04 仅 Android 包使用 GKI `v4 + vendor_boot`，Ubuntu 包无 `vendor_boot` |
