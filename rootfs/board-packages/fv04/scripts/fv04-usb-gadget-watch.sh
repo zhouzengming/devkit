@@ -211,8 +211,8 @@ class UsbGadgetWatcher:
             write_text(GADGET_MAX_SPEED, f"{udc_max}\n")
         ok = write_text(GADGET_UDC, f"{self.udc_name}\n")
         if ok:
-            # dwc3_gadget_start() requests its IRQ during GADGET_UDC bind; steer it off CPU0 immediately.
-            steer_dwc3_irq_off_cpu0()
+            # dwc3_gadget_start() requests its IRQ during GADGET_UDC bind; steer it off the pwm-gpio core immediately.
+            steer_dwc3_irq_off_pwm_cpu()
         return ok
 
     def wait_configured(self) -> bool:
@@ -418,7 +418,7 @@ def main() -> int:
 
     watcher = UsbGadgetWatcher()
     watcher.udc_name, watcher.state_path = discover_udc()
-    steer_dwc3_irq_off_cpu0()
+    steer_dwc3_irq_off_pwm_cpu()
     watcher.ensure_usb0_ip()
 
     uevent_sock = None
