@@ -287,7 +287,6 @@ class UsbGadgetWatcher:
                     and get_uptime_sec() <= COMPLIANCE_BOOT_WINDOW_SEC
                     and self.udc_name
                     and cur_role == "device"
-                    and os.path.exists("/sys/class/typec/port0-partner")
                     and os.path.exists("/etc/ssh/ssh_host_ed25519_key")
                     and read_dwc3_link_state(self.udc_name) == "Compliance"
                 ):

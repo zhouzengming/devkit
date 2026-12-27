@@ -1,5 +1,5 @@
 diff --git a/plat/qti/common/src/pm_ps_hold.c b/plat/qti/common/src/pm_ps_hold.c
-index 208345c..62302c9 100644
+index 208345c..65969c0 100644
 --- a/plat/qti/common/src/pm_ps_hold.c
 +++ b/plat/qti/common/src/pm_ps_hold.c
 @@ -4,14 +4,15 @@
@@ -20,7 +20,7 @@ index 208345c..62302c9 100644
   */
  
  #define RESET_TYPE_WARM_RESET		1
-@@ -19,6 +20,20 @@
+@@ -19,6 +20,52 @@
  
  #define S2_RESET_EN			BIT(7)
  
@@ -28,37 +28,121 @@ index 208345c..62302c9 100644
 + * On AidLux FV01 (QCS6490 + PMK8350 [SID 0] + PM7250B [SID 8]), XBL configures
 + * PM7250B SYSOK (0x8732: SID=8, PID=0x73, INT=2) as an active PON trigger in
 + * PMK8350 SDAM1 (0x07048 bits[1:0]=0x03) and SDAM48 (0x09f58..0x09f5f).
-+ * When 12V DC remains connected during software poweroff, SYSOK stays high and
-+ * immediately wakes PMK8350 out of S5 Shutdown ("PM: PON by SYSOK").
-+ * Mask SYSOK right before SHUTDOWN; XBL automatically restores 0x09f58..0x09f5f
-+ * and 0x07048=0x03 on the next PWRKEY or cold 12V plug-in boot.
++ *
++ * Two sources cause spurious S5 auto-wake ("PON 0x8732") when 12V DC or a
++ * USB-C PD host remains connected during software poweroff:
++ *   1. PMK8350 Shutdown PBS checks SDAM16 (0x07f5f = 0x02) and SDAM2
++ *      (0x0719f = 0x00) for Android off-mode charging, bouncing Type-C CC
++ *      (0x81544) and re-enabling PM7250B SYSOK (0x87315 |= 0x04) after PS_HOLD
++ *      drops.
++ *   2. Leaving an active USB-PD 3.0 Explicit Contract (0x8174c != 0) running
++ *      into S5 causes the external USB-C PD Source to issue a PD Hard Reset
++ *      (VBUS 5V -> 0V -> 5V) after Hexagon ADSP powers down, producing a fresh
++ *      0 -> 1 SYSOK rising edge.
++ *
++ * Settle any active Type-C PD contract to passive Rd vSafe5V before S5, clear
++ * SDAM16/SDAM2/SDAM1/SDAM48 and PM7250B SYSOK triggers while keeping Ship Mode
++ * disabled (0x81252 == 0x00) so physical KPDPWR_N wakes the board cleanly, and
++ * restore runtime Type-C DRP / SDAM defaults in hoya_bl31_setup.c on boot.
 + */
 +#define PMK8350_SDAM1_PON_TRIG_CFG	0x07048U
++#define PMK8350_SDAM2_SYSOK_SKIP	0x0719FU
++#define PMK8350_SDAM16_SHDN_TYPEC_CFG	0x07F5FU
++#define PMK8350_SDAM48_SLAVE_PID	0x09F58U
 +#define PMK8350_SDAM48_SLAVE_SID	0x09F59U
-+#define PMK8350_SDAM48_SLAVE_EN		0x09F5DU
++
++#define PM7250B_USB_INT_EN_CLR		0x81316U
++#define PM7250B_USB_CMD_IL		0x81354U
++#define PM7250B_DC_CMD_IL		0x81454U
++#define PM7250B_TYPEC_SM_STATUS		0x8150AU
++#define PM7250B_TYPEC_VBUS_VSAFE0V	0x40U
++#define PM7250B_TYPEC_MISC_STATUS	0x8150BU
++#define PM7250B_TYPEC_ATTACH_OR_VBUS	0x21U
++#define PM7250B_TYPEC_INT_EN_CLR	0x81516U
++#define PM7250B_TYPEC_MODE_CFG		0x81544U
++#define PM7250B_TYPEC_DISABLE_CMD	0x11U
++#define PM7250B_TYPEC_INT_EN_CFG1	0x8155EU
++#define PM7250B_PDPHY_INT_EN_CLR	0x81716U
++#define PM7250B_PDPHY_EN_CONTROL	0x81746U
++#define PM7250B_PDPHY_FRAME_FILTER	0x8174CU
++#define PM7250B_PBS_INT_RT_STS		0x87310U
++#define PM7250B_PBS_SYSOK_BIT		0x04U
++#define PM7250B_PBS_SYSOK_LATCHED_CLR	0x87314U
 +#define PM7250B_PBS_SYSOK_EN_CLR	0x87316U
 +
  static void configure_ps_hold(uint32_t reset_type)
  {
  	/* QTI recommends disabling reset for 10 cycles before reconfiguring. */
-@@ -37,5 +52,20 @@ void qti_pmic_prepare_reset(void)
+@@ -37,5 +84,72 @@ void qti_pmic_prepare_reset(void)
  
  void qti_pmic_prepare_shutdown(void)
  {
 +	int sdam1_48 = spmi_arb_read8(PMK8350_SDAM1_PON_TRIG_CFG);
 +	int slave_sid = spmi_arb_read8(PMK8350_SDAM48_SLAVE_SID);
++	int v150b = spmi_arb_read8(PM7250B_TYPEC_MISC_STATUS);
++	int v174c = spmi_arb_read8(PM7250B_PDPHY_FRAME_FILTER);
++	unsigned int i;
++
++	(void)spmi_arb_write8(PMK8350_SDAM16_SHDN_TYPEC_CFG, 0x00U);
++	(void)spmi_arb_write8(PMK8350_SDAM2_SYSOK_SKIP, 0x01U);
++
++	if ((v150b >= 0 && (((uint32_t)v150b & PM7250B_TYPEC_ATTACH_OR_VBUS) != 0U)) ||
++	    (v174c > 0)) {
++		(void)spmi_arb_write8(PM7250B_TYPEC_MODE_CFG,
++				      PM7250B_TYPEC_DISABLE_CMD);
++		mdelay(20);
++		(void)spmi_arb_write8(PM7250B_PDPHY_INT_EN_CLR, 0x7FU);
++		(void)spmi_arb_write8(PM7250B_PDPHY_FRAME_FILTER, 0x00U);
++		(void)spmi_arb_write8(PM7250B_PDPHY_EN_CONTROL, 0x00U);
++		(void)spmi_arb_write8(PM7250B_TYPEC_INT_EN_CFG1, 0x00U);
++		(void)spmi_arb_write8(PM7250B_TYPEC_INT_EN_CLR, 0xFFU);
++		(void)spmi_arb_write8(PM7250B_USB_INT_EN_CLR, 0xFFU);
++		(void)spmi_arb_write8(PM7250B_TYPEC_MODE_CFG,
++				      PM7250B_TYPEC_DISABLE_CMD);
++		for (i = 0U; i < 25U; i++) {
++			int v150a;
++
++			mdelay(10);
++			v150a = spmi_arb_read8(PM7250B_TYPEC_SM_STATUS);
++			if (v150a >= 0 &&
++			    (((uint32_t)v150a & PM7250B_TYPEC_VBUS_VSAFE0V) != 0U)) {
++				break;
++			}
++		}
++		mdelay(50);
++
++		(void)spmi_arb_write8(PM7250B_USB_CMD_IL, 0x00U);
++		(void)spmi_arb_write8(PM7250B_DC_CMD_IL, 0x00U);
++		(void)spmi_arb_write8(PM7250B_TYPEC_MODE_CFG, 0x00U);
++		for (i = 0U; i < 50U; i++) {
++			int v7310;
++
++			mdelay(10);
++			v7310 = spmi_arb_read8(PM7250B_PBS_INT_RT_STS);
++			if (v7310 >= 0 &&
++			    (((uint32_t)v7310 & PM7250B_PBS_SYSOK_BIT) != 0U)) {
++				break;
++			}
++		}
++		mdelay(100);
++	}
 +
 +	if (sdam1_48 >= 0) {
 +		(void)spmi_arb_write8(PMK8350_SDAM1_PON_TRIG_CFG,
 +				      (uint8_t)((uint32_t)sdam1_48 & ~0x03U));
 +	}
 +	if (slave_sid == 0x08) {
-+		(void)spmi_arb_write8(PMK8350_SDAM48_SLAVE_EN, 0x00U);
-+		(void)spmi_arb_write8(PMK8350_SDAM48_SLAVE_SID, 0x00U);
-+		(void)spmi_arb_write8(PM7250B_PBS_SYSOK_EN_CLR, 0x04U);
++		for (i = 0U; i < 6U; i++) {
++			(void)spmi_arb_write8(PMK8350_SDAM48_SLAVE_PID + i,
++					      0x00U);
++		}
 +	}
-+	NOTICE("FV01: masked SYSOK PON trigger for shutdown (7048=0x%x->0x%x, sid=0x%x)\n",
-+	       sdam1_48, spmi_arb_read8(PMK8350_SDAM1_PON_TRIG_CFG), slave_sid);
++	(void)spmi_arb_write8(PM7250B_PBS_SYSOK_EN_CLR, PM7250B_PBS_SYSOK_BIT);
++	(void)spmi_arb_write8(PM7250B_PBS_SYSOK_LATCHED_CLR,
++			      PM7250B_PBS_SYSOK_BIT);
++	NOTICE("FV01: masked SYSOK & settled Type-C PD for shutdown (7048=0x%x->0x%x, sid=0x%x, 150b=0x%x)\n",
++	       sdam1_48, spmi_arb_read8(PMK8350_SDAM1_PON_TRIG_CFG),
++	       slave_sid, v150b);
 +
  	configure_ps_hold(RESET_TYPE_SHUTDOWN);
  }
@@ -255,10 +339,10 @@ index 4213ed1..9251873 100644
 +	return last_err;
  }
 diff --git a/plat/qti/hoya/common/hoya_bl31_setup.c b/plat/qti/hoya/common/hoya_bl31_setup.c
-index 99c0709..c72f2d8 100644
+index 99c0709..8d3255c 100644
 --- a/plat/qti/hoya/common/hoya_bl31_setup.c
 +++ b/plat/qti/hoya/common/hoya_bl31_setup.c
-@@ -4,9 +4,16 @@
+@@ -4,9 +4,33 @@
   * SPDX-License-Identifier: BSD-3-Clause
   */
  
@@ -272,16 +356,34 @@ index 99c0709..c72f2d8 100644
 +#include <spmi_arb.h>
 +
 +#define KODIAK_EUD_CSR_EUD_EN		0x088E1014U
++
++#define PMK8350_SDAM2_SYSOK_SKIP	0x0719FU
++#define PMK8350_SDAM16_SHDN_TYPEC_CFG	0x07F5FU
++#define PMK8350_SDAM16_SHDN_DEFAULT	0x02U
++
++#define PM7250B_USB_INT_EN_SET		0x81315U
++#define PM7250B_USB_INT_DEFAULT		0x5DU
++#define PM7250B_USB_CMD_IL		0x81354U
++#define PM7250B_DC_CMD_IL		0x81454U
++#define PM7250B_TYPEC_INT_EN_SET	0x81515U
++#define PM7250B_TYPEC_INT_DEFAULT	0x1DU
++#define PM7250B_TYPEC_MODE_CFG		0x81544U
++#define PM7250B_TYPEC_DEFAULT_DRP	0x10U
++#define PM7250B_TYPEC_INT_EN_CFG1	0x8155EU
++#define PM7250B_TYPEC_INT_CFG1_DEFAULT	0xF3U
++#define PM7250B_PDPHY_INT_EN_SET	0x81715U
++#define PM7250B_PDPHY_INT_DEFAULT	0x7FU
  
  /*
   * Variable to hold bl31 cold boot status. Default value 0x0 means yet to boot.
-@@ -20,6 +27,29 @@ void plat_qti_bl31_setup_post(void)
+@@ -20,6 +44,57 @@ void plat_qti_bl31_setup_post(void)
  
  	qti_cpucp_init();
  
 +#if defined(EUD_MODE_MANAGER2_EN) && (EUD_MODE_MANAGER2_EN == 0x088E2000)
 +	{
 +		uint32_t eud_before = mmio_read_32(EUD_MODE_MANAGER2_EN);
++		int v1544, v155e;
 +
 +		if ((eud_before & 0x1U) != 0U) {
 +			/*
@@ -295,9 +397,36 @@ index 99c0709..c72f2d8 100644
 +			NOTICE("FV01: disabled USB EUD (0x088e2000: 0x%x -> 0x%x)\n",
 +			       eud_before, mmio_read_32(EUD_MODE_MANAGER2_EN));
 +		}
-+		NOTICE("FV01: PON SPMI check (7048=0x%x, 9f59=0x%x, wr_rc=%d)\n",
++
++		/* Restore runtime SDAM & PM7250B Type-C DRP / PDPHY IRQ defaults */
++		(void)spmi_arb_write8(PMK8350_SDAM2_SYSOK_SKIP, 0x00U);
++		(void)spmi_arb_write8(PMK8350_SDAM16_SHDN_TYPEC_CFG,
++				      PMK8350_SDAM16_SHDN_DEFAULT);
++		(void)spmi_arb_write8(PM7250B_USB_CMD_IL, 0x00U);
++		(void)spmi_arb_write8(PM7250B_DC_CMD_IL, 0x00U);
++		(void)spmi_arb_write8(PM7250B_USB_INT_EN_SET,
++				      PM7250B_USB_INT_DEFAULT);
++		(void)spmi_arb_write8(PM7250B_PDPHY_INT_EN_SET,
++				      PM7250B_PDPHY_INT_DEFAULT);
++		v155e = spmi_arb_read8(PM7250B_TYPEC_INT_EN_CFG1);
++		if (v155e >= 0 && ((uint32_t)v155e & 0x03U) != 0x03U) {
++			(void)spmi_arb_write8(
++				PM7250B_TYPEC_INT_EN_CFG1,
++				(v155e == 0) ? PM7250B_TYPEC_INT_CFG1_DEFAULT :
++					       (uint8_t)((uint32_t)v155e | 0x03U));
++		}
++		(void)spmi_arb_write8(PM7250B_TYPEC_INT_EN_SET,
++				      PM7250B_TYPEC_INT_DEFAULT);
++		v1544 = spmi_arb_read8(PM7250B_TYPEC_MODE_CFG);
++		if (v1544 >= 0 && (uint32_t)v1544 != PM7250B_TYPEC_DEFAULT_DRP) {
++			(void)spmi_arb_write8(PM7250B_TYPEC_MODE_CFG,
++					      PM7250B_TYPEC_DEFAULT_DRP);
++		}
++
++		NOTICE("FV01: PON SPMI check (7048=0x%x, 9f59=0x%x, 1544=0x%x, wr_rc=%d)\n",
 +		       spmi_arb_read8(0x07048U),
 +		       spmi_arb_read8(0x09F59U),
++		       spmi_arb_read8(PM7250B_TYPEC_MODE_CFG),
 +		       spmi_arb_write8(0x87316U, 0x00U));
 +	}
 +#endif

@@ -1,7 +1,7 @@
 [Unit]
 Description=Qualcomm FV Type-C USB Gadget UDC Binder & Role-Switch Watcher
 ConditionKernelVersion=!5.15.*
-After=qcom-fv-usb-gadget-setup.service adbd.service NetworkManager.service
+After=qcom-fv-usb-gadget-setup.service adbd.service
 Requires=qcom-fv-usb-gadget-setup.service
 Wants=adbd.service
 
