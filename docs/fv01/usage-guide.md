@@ -344,3 +344,6 @@ sudo fv01-eud trace-stm on              # 开启 CoreSight STM 追踪链路（�
    - 说明原厂 Bootloader 的 DWC3 USB 端点 0 因非有序热复位停留在异常状态；切勿反复写入 `soft_connect=disconnect`，直接对开发板执行一次**完整断电重上电**即可恢复正常枚举。
 2. **拔掉 HDMI 显示器后希望确认桌面内存占用**：
    - 执行 `systemctl status gdm.service` 或 `/usr/local/sbin/qcom-fv-display-ondemand.sh status` 可查看当前显示输出与本地桌面服务状态。
+3. **同时接入 DC 12V 电源与电脑 Type-C（C-to-C PD）数据线时的取电优先级已知问题（待实机接入核验修复）**：
+   - FV01 载板同样采用 `12V DC` 降压至约 `4.04 V` 接入 `PM7250B`（SPMI `SID 8`）`VBAT` 的模拟电池供电设计。原厂固件仅在 Linux 设备树禁用了 `pm7250b-smb5` / `qcom,charging-disabled`，但闭源 `adsp.mbn` 内的 `battman` 状态机（`SelectPlatform = 3`、`FloatVoltage = 4350 mV`、`EnSnk = 1`）仍保持激活，C-to-C 连接支持 PD 供电的电脑或扩展坞时会协商为 `sink` 并切换至 `USBIN` 取电。
+   - 在跑满 CPU / GPU / NPU 重负载且电脑 Type-C 口限流较低时，建议优先使用 USB-A 转 Type-C 数据线（或避免接入低功率受限口）；类似 FV04 的内核自动电源路径仲裁（检测 `12V DC` 在位后置位 `PM7250B_USB_CMD_IL` `0-08 0x1354` `USBIN_SUSPEND=1`）待下次接入 FV01 实机核验寄存器后合入 `fv01-warm-reset.c`。
