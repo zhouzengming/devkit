@@ -124,6 +124,7 @@ PBL (Boot ROM)
   - 主界面选 **`Flat Build`**，`Select Programmer` 时将文件过滤器切换为 **`All Files (*.*)`** 选择 **`xbl_s_devprg_ns.melf`**，`Load XML...` 全选 `rawprogram_unsparse0.xml` + `rawprogram1..5.xml` 与 `patch0..5.xml` 后点击 `Download`。
 - **刷后上电供电要求（务必接入 DC 12V 电源）**：
   - 9008 Firehose 下载阶段功耗较低，仅插电脑 USB Type-C 数据口（`SDP` `5V / 500 mA`）也可能完成烧录；但撤除 EDL 短接正常启动 Linux 时，内核在 `mem auto-init` 后初始化全盘内存页（`memblock_free_all`）的瞬时功耗远超电脑 USB 口限流。若未接入 **DC 12V / 5A 独立电源**，PM8550B（`Azura`）会触发欠压锁定（`PM: UVLO|PMIC_RB on Azura` + `PON by SMPL`）并在 `mem auto-init` 处以约 `9.5 s` 为周期静默循环掉电重启。刷完重启前请确保 DC 12V 电源已正常供电。
+  - 当 **DC 12V 电源** 与支持供电的电脑 **Type-C PD 数据线** 同时接入时，主线内核会在检测到 `12V DC` 在位（`PM8550 GPIO5`）后自动挂起 `PM8550B` 的 `USBIN` 取电与充电通路（`0-07 0x2954` `USBIN_SUSPEND=1`），确保整机始终由 `12V` 主电源供电、避免电脑 USB-C 口限流触发掉电，同时保持 Type-C 的 `ADB`、`usb0` 与虚拟串口数据通信正常在线；仅在未接入 `12V DC` 时才允许从 `Type-C USBIN` 取电。
 
 ---
 
