@@ -226,6 +226,12 @@ case "$MODE" in
         fi
         [ -e /vendor/dsp ] || ln -s /dsp /vendor/dsp
         mkdir -p /etc/NetworkManager/conf.d /etc/NetworkManager/dispatcher.d
+        if ! dpkg-divert --list /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf 2>/dev/null | grep -Fq /etc/NetworkManager/conf.d/00-default-wifi-powersave-on.conf; then
+            dpkg-divert --package qcom-fv-rootfs --quiet --add --rename \
+                --divert /etc/NetworkManager/conf.d/00-default-wifi-powersave-on.conf \
+                /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf
+        fi
+        rm -f /etc/NetworkManager/conf.d/zz-fv04-wifi-powersave.conf
         install -m 0644 "$BP/NetworkManager/conf.d/60-fv04-wifi-powersave.conf" /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf
         install -o 0 -g 0 -m 0755 "$OVERLAY/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing" \
             /etc/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing
@@ -508,8 +514,13 @@ case "$MODE" in
               /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf \
               /etc/tmpfiles.d/90-fv04-mm-tune.conf \
               /etc/NetworkManager/conf.d/60-fv04-wifi-powersave.conf \
+              /etc/NetworkManager/conf.d/zz-fv04-wifi-powersave.conf \
               /etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf \
               /etc/NetworkManager/conf.d/90-fv04-unmanaged.conf
+        if dpkg-divert --list /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf 2>/dev/null | grep -Fq /etc/NetworkManager/conf.d/00-default-wifi-powersave-on.conf; then
+            dpkg-divert --package qcom-fv-rootfs --quiet --remove --rename \
+                /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf >/dev/null 2>&1 || true
+        fi
         if [ -f /etc/apparmor.d/lsusb ] && command -v apparmor_parser >/dev/null 2>&1; then
             apparmor_parser -r /etc/apparmor.d/lsusb >/dev/null 2>&1 || true
         fi

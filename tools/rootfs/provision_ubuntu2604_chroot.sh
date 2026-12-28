@@ -545,6 +545,11 @@ install -m 0644 "${OVERLAY_DIR}/systemd/serial-getty@.service.d/10-qcom-fv-seria
     "${TARGET_ROOT}/etc/systemd/system/serial-getty@.service.d/10-qcom-fv-serial-nonblock.conf"
 install -m 0644 "${OVERLAY_DIR}/systemd/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf" \
     "${TARGET_ROOT}/etc/systemd/system/serial-getty@ttyGS0.service.d/10-qcom-fv-ttygs0-guard.conf"
+if ! chroot "${TARGET_ROOT}" dpkg-divert --list /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf 2>/dev/null | grep -Fq /etc/NetworkManager/conf.d/00-default-wifi-powersave-on.conf; then
+    chroot "${TARGET_ROOT}" dpkg-divert --package qcom-fv-rootfs --quiet --add --rename \
+        --divert /etc/NetworkManager/conf.d/00-default-wifi-powersave-on.conf \
+        /etc/NetworkManager/conf.d/default-wifi-powersave-on.conf
+fi
 install -m 0644 "${OVERLAY_DIR}/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf" \
     "${TARGET_ROOT}/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf"
 install -d "${TARGET_ROOT}/etc/NetworkManager/dispatcher.d"
