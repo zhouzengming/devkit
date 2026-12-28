@@ -9,7 +9,7 @@
 ```text
 rootfs/
 ├── common/                        # 双板共用系统策略覆盖层与板端用户态源码补丁
-│   ├── overlay-base/              # 双板完全一致的系统策略 (动态 A/B 槽位固件挂载生成器、factory 出厂校准免挂载读取与 MAC 规则、HDMI/DP 与 :3389 RDP 按需桌面及注销回收、电源键熄屏/双击切桌面、触屏软键盘与分数缩放垫片、GDM 50 fork 防死锁垫片、GDM WirePlumber video-only 与 RDP 虚拟音频通道及 WCD9385 防爆音策略、开机指示灯、USB Gadget/DHCP、纯 C 可热重载风扇曲线守护、adbd 与 RDPGFX 智能硬编/桥接垫片、RDP 远程桌面 Polkit 与蓝牙 rfkill 权限规则、Google Chrome flags 自动加载包装器、网络/GPU/VPU/dconf/APT/MGLRU+THP/sysctl)
+│   ├── overlay-base/              # 双板完全一致的系统策略 (动态 A/B 槽位固件挂载生成器、factory 出厂校准免挂载读取与 MAC 规则、HDMI/DP 与 :3389 RDP 按需桌面及注销回收、电源键熄屏/双击切桌面、触屏软键盘与分数缩放垫片、GDM 50 fork 防死锁垫片、GDM WirePlumber video-only 与 RDP 虚拟音频通道及 WCD9385 防爆音策略、开机指示灯、USB Gadget/DHCP、fv-ap 按需并发无线热点、纯 C 可热重载风扇曲线守护、adbd 与 RDPGFX 智能硬编/桥接垫片、RDP 远程桌面 Polkit 与蓝牙 rfkill 权限规则、Google Chrome flags 自动加载包装器、网络/GPU/VPU/dconf/APT/MGLRU+THP/sysctl)
 │   └── userspace-src/             # 公开 fastrpc 补丁、qcom-va-driver VPU 硬编增强补丁、Gunyah 轻量级 VMM 源码、Resources 监控补丁、Mesa Turnip 最小 LOD 补丁与 Steam Link PipeWire SHM 采集垫片
 └── board-packages/                # 仅存放安装至目标系统的单板差异化运行配置与硬件专属脚本
     ├── fv01/                      # QCS6490 专属：40-Pin fv01-dtoverlay、fv01-eud、fv01-wifi-regdom、fan-control.conf、NCM+ADB+ACM、Hexagon v68、HDMI+DP+WCD9385 UCM2

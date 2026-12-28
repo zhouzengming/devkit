@@ -1,0 +1,920 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""On-demand concurrent Wi-Fi AP (ap0) manager with manual auto / 2.4g / 5g / 6g band control."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import pathlib
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+from typing import NoReturn
+
+CONF_PATH = pathlib.Path("/etc/fv-ap.conf")
+PERSIST_DIR = pathlib.Path("/var/lib/fv-ap")
+PERSIST_OVERRIDE_JSON = PERSIST_DIR / "override.json"
+RUN_DIR = pathlib.Path("/run/fv-ap")
+LEGACY_OVERRIDE_JSON = RUN_DIR / "override.json"
+STATE_JSON = RUN_DIR / "state.json"
+HOSTAPD_CONF = RUN_DIR / "hostapd.conf"
+CTRL_DIR = RUN_DIR / "ctrl"
+LEASES_FILE = RUN_DIR / "dnsmasq.leases"
+NM_RUNTIME_CONF = pathlib.Path("/run/NetworkManager/conf.d/95-fv-ap-unmanaged.conf")
+UNIT_NAME = "fv-ap.service"
+AP_IFACE = "ap0"
+STA_IFACE = "wlan0"
+NFT_TABLE = "fv_ap"
+
+# Standard IEEE 802.11ac/ax 5 GHz 80 MHz channel blocks -> center frequency index
+CHAN_5G_80MHZ_GROUPS: tuple[tuple[tuple[int, int, int, int], int], ...] = (
+    ((36, 40, 44, 48), 42),
+    ((52, 56, 60, 64), 58),
+    ((100, 104, 108, 112), 106),
+    ((116, 120, 124, 128), 122),
+    ((132, 136, 140, 144), 138),
+    ((149, 153, 157, 161), 155),
+    ((165, 169, 173, 177), 171),
+)
+
+# IEEE 802.11ax 6 GHz 80 MHz channel blocks: base = 1 + 16*k (k=0..13), center = base + 6
+CHAN_6G_80MHZ_GROUPS: tuple[tuple[tuple[int, int, int, int], int], ...] = tuple(
+    ((base, base + 4, base + 8, base + 12), base + 6)
+    for base in (1 + 16 * k for k in range(14))
+)
+# Preferred Scanning Channels (PSC) in U-NII-5 (5945..6425 MHz, open across HK/EU/US)
+PREFERRED_6G_PSC_CHANNELS: tuple[int, ...] = (37, 5, 21, 53, 69, 85)
+
+
+def run_cmd(cmd: list[str], check: bool = False, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=check)
+
+
+def sd_notify(msg: str) -> None:
+    addr = os.environ.get("NOTIFY_SOCKET", "")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode("utf-8"), addr)
+    except OSError:
+        pass
+
+
+def die(msg: str) -> NoReturn:
+    sys.stderr.write(msg.rstrip("\n") + "\n")
+    raise SystemExit(2)
+
+
+def write_persist_override(band: str, channel: str) -> None:
+    LEGACY_OVERRIDE_JSON.unlink(missing_ok=True)
+    if band or channel:
+        PERSIST_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = PERSIST_DIR / "override.json.tmp"
+        tmp.write_text(json.dumps({"band": band, "channel": channel}) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, PERSIST_OVERRIDE_JSON)
+    else:
+        PERSIST_OVERRIDE_JSON.unlink(missing_ok=True)
+
+
+def load_persist_override() -> dict[str, str]:
+    for p in (PERSIST_OVERRIDE_JSON, LEGACY_OVERRIDE_JSON):
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return {
+                        "band": str(data.get("band", "")).strip().lower(),
+                        "channel": str(data.get("channel", "")).strip(),
+                    }
+            except Exception:
+                pass
+    return {}
+
+
+def normalize_band(raw: str) -> str:
+    b = raw.strip().lower()
+    if b in ("2.4g", "2.4ghz"):
+        return "2.4g"
+    if b in ("5g", "5ghz"):
+        return "5g"
+    if b in ("6g", "6ghz"):
+        return "6g"
+    if b == "auto":
+        return "auto"
+    die(f"ERROR: invalid band '{raw}' (expected: auto, 2.4g, 5g, or 6g)")
+
+
+def load_conf() -> dict[str, str]:
+    hostname = socket.gethostname() or "fv-ubuntu"
+    cfg = {
+        "SSID": "",
+        "PASSPHRASE": "password123",
+        "BAND": "auto",
+        "CHANNEL_2_4G": "6",
+        "CHANNEL_5G": "149",
+        "CHANNEL_6G": "37",
+        "SECURITY": "wpa2",
+        "SUBNET_CIDR": "10.42.0.1/24",
+    }
+    if CONF_PATH.is_file():
+        for raw in CONF_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            try:
+                toks = shlex.split(v, comments=True)
+                val = toks[0] if toks else ""
+            except ValueError:
+                val = v.strip().strip('"').strip("'")
+            if k in cfg:
+                cfg[k] = val
+    if not cfg["SSID"]:
+        cfg["SSID"] = f"{hostname}-ap"
+    cfg["BAND"] = normalize_band(cfg["BAND"] or "auto")
+    return cfg
+
+
+def update_conf_key(key: str, value: str) -> None:
+    lines = CONF_PATH.read_text(encoding="utf-8").splitlines() if CONF_PATH.is_file() else []
+    out: list[str] = []
+    found = False
+    pat = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    for ln in lines:
+        if pat.match(ln):
+            out.append(f'{key}="{value}"')
+            found = True
+        else:
+            out.append(ln)
+    if not found:
+        out.append(f'{key}="{value}"')
+    CONF_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.chmod(CONF_PATH, 0o600)
+
+
+def detect_reg_country(phy: str) -> str:
+    cp = run_cmd(["/usr/sbin/iw", "reg", "get"])
+    if cp.returncode != 0:
+        return "CN"
+    phy_tag = phy.replace("phy", "phy#")
+    in_phy = False
+    global_cc = ""
+    for ln in cp.stdout.splitlines():
+        s = ln.strip()
+        if s.startswith("phy#"):
+            in_phy = s.startswith(phy_tag)
+            continue
+        m = re.match(r"^country\s+([A-Z]{2}):", s)
+        if m:
+            cc = m.group(1)
+            if in_phy and cc != "00":
+                return cc
+            if not global_cc and cc != "00":
+                global_cc = cc
+    return global_cc or "CN"
+
+
+def detect_phy_caps(phy: str) -> tuple[bool, dict[int, set[str]], dict[int, set[str]], dict[int, set[str]]]:
+    """Return (supports_he_ap, ch2g_flags, ch5g_flags, ch6g_flags) from `iw phy <phy> info`."""
+    cp = run_cmd(["/usr/sbin/iw", "phy", phy, "info"])
+    supports_he = False
+    ch2g: dict[int, set[str]] = {}
+    ch5g: dict[int, set[str]] = {}
+    ch6g: dict[int, set[str]] = {}
+    if cp.returncode != 0:
+        return True, ch2g, ch5g, ch6g
+
+    for ln in cp.stdout.splitlines():
+        s = ln.strip()
+        if "HE Iftypes:" in s and "AP" in s:
+            supports_he = True
+        m = re.match(r"^\*\s+(\d+)(?:\.\d+)?\s+MHz\s+\[(\d+)\]\s*(.*)$", s)
+        if m:
+            freq = int(m.group(1))
+            ch = int(m.group(2))
+            rest = m.group(3).lower()
+            flags: set[str] = set()
+            if "disabled" in rest:
+                flags.add("disabled")
+            if "no ir" in rest or "passive" in rest:
+                flags.add("no-ir")
+            if "radar" in rest:
+                flags.add("radar")
+            if 2400 <= freq < 2500:
+                ch2g[ch] = flags
+            elif 5000 <= freq < 5900:
+                ch5g[ch] = flags
+            elif 5925 <= freq <= 7125:
+                ch6g[ch] = flags
+    return supports_he, ch2g, ch5g, ch6g
+
+
+def detect_sta_info() -> dict[str, int | str | bool]:
+    info: dict[str, int | str | bool] = {
+        "phy": "phy0",
+        "mac": "02:00:00:00:00:01",
+        "connected": False,
+        "ssid": "",
+        "freq": 0,
+        "channel": 0,
+        "width_mhz": 20,
+        "center1_freq": 0,
+        "beacon_int": 100,
+    }
+    net_addr = pathlib.Path(f"/sys/class/net/{STA_IFACE}/address")
+    if net_addr.is_file():
+        info["mac"] = net_addr.read_text(errors="ignore").strip().lower()
+
+    cp_info = run_cmd(["/usr/sbin/iw", "dev", STA_IFACE, "info"])
+    if cp_info.returncode == 0:
+        for ln in cp_info.stdout.splitlines():
+            s = ln.strip()
+            if s.startswith("wiphy "):
+                info["phy"] = f"phy{s.split()[1]}"
+            elif s.startswith("ssid "):
+                info["ssid"] = s[5:].strip()
+            elif s.startswith("channel "):
+                m_ch = re.search(r"channel\s+(\d+)\s+\((\d+)\s+MHz\)", s)
+                if m_ch:
+                    info["channel"] = int(m_ch.group(1))
+                    info["freq"] = int(m_ch.group(2))
+                m_w = re.search(r"width:\s+(\d+)\s+MHz", s)
+                if m_w:
+                    info["width_mhz"] = int(m_w.group(1))
+                m_c1 = re.search(r"center1:\s+(\d+)\s+MHz", s)
+                if m_c1:
+                    info["center1_freq"] = int(m_c1.group(1))
+
+    cp_link = run_cmd(["/usr/sbin/iw", "dev", STA_IFACE, "link"])
+    if cp_link.returncode == 0 and "Not connected" not in cp_link.stdout:
+        info["connected"] = True
+        for ln in cp_link.stdout.splitlines():
+            s = ln.strip()
+            if s.startswith("freq:"):
+                try:
+                    info["freq"] = int(float(s.split(":", 1)[1].strip()))
+                except ValueError:
+                    pass
+            elif s.startswith("beacon int:"):
+                try:
+                    info["beacon_int"] = int(s.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif s.startswith("SSID:") and not info["ssid"]:
+                info["ssid"] = s.split(":", 1)[1].strip()
+        if info["freq"] and not info["channel"]:
+            f = int(info["freq"])
+            if f == 2484:
+                info["channel"] = 14
+            elif 2412 <= f <= 2472:
+                info["channel"] = (f - 2407) // 5
+            elif 5000 <= f < 5900:
+                info["channel"] = (f - 5000) // 5
+            elif f == 5935:
+                info["channel"] = 2
+            elif 5955 <= f <= 7115:
+                info["channel"] = (f - 5950) // 5
+    return info
+
+
+def derive_ap_mac(sta_mac: str) -> str:
+    parts = [int(x, 16) for x in sta_mac.split(":")] if len(sta_mac.split(":")) == 6 else [0x02, 0x78, 0x50, 0x00, 0x00, 0x01]
+    parts[0] = (parts[0] & 0xFE) | 0x02
+    parts[5] = (parts[5] ^ 0x01) & 0xFF
+    cand = ":".join(f"{b:02x}" for b in parts)
+    if cand == sta_mac.lower():
+        parts[4] = (parts[4] ^ 0x01) & 0xFF
+        cand = ":".join(f"{b:02x}" for b in parts)
+    return cand
+
+
+def is_ap_chan_usable(ch: int, ch_map: dict[int, set[str]]) -> bool:
+    if not ch_map:
+        return True
+    if ch not in ch_map:
+        return False
+    return not bool(ch_map[ch] & {"disabled", "no-ir", "radar"})
+
+
+def find_80mhz_center(
+    ch: int,
+    ch_map: dict[int, set[str]],
+    groups: tuple[tuple[tuple[int, int, int, int], int], ...],
+) -> int:
+    for group, center in groups:
+        if ch in group and all(is_ap_chan_usable(c, ch_map) for c in group):
+            return center
+    return 0
+
+
+def regdom_hint_tool() -> str:
+    for cand in ("fv04-wifi-regdom", "fv01-wifi-regdom"):
+        if pathlib.Path(f"/usr/local/sbin/{cand}").is_file():
+            return f"sudo {cand} hk"
+    return "sudo iw reg set HK"
+
+
+def choose_radio_plan(
+    cfg: dict[str, str],
+    sta: dict[str, int | str | bool],
+    override: dict[str, str],
+) -> dict[str, int | str | bool]:
+    raw_band = override.get("band") or cfg["BAND"] or "auto"
+    req_band = normalize_band(raw_band)
+
+    req_ch_str = (override.get("channel") or "").strip()
+    req_ch = int(req_ch_str) if req_ch_str.isdigit() else 0
+
+    phy = str(sta["phy"])
+    country = detect_reg_country(phy)
+    supports_he, ch2g, ch5g, ch6g = detect_phy_caps(phy)
+
+    # Adding ap0 (type __ap) triggers ath12k to asynchronously swap Band 4 from
+    # client rules (often NO-IR) to Indoor AP rules; wait briefly when 6g is requested.
+    if req_band == "6g" and ch6g and not any(is_ap_chan_usable(c, ch6g) for c in ch6g):
+        if any("disabled" not in fl for fl in ch6g.values()):
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                time.sleep(0.1)
+                supports_he, ch2g, ch5g, ch6g = detect_phy_caps(phy)
+                if any(is_ap_chan_usable(c, ch6g) for c in ch6g):
+                    break
+
+    sta_conn = bool(sta["connected"])
+    sta_freq = int(sta["freq"])
+    sta_ch = int(sta["channel"])
+    if sta_freq >= 5925:
+        sta_band = "6g"
+    elif sta_freq >= 5000:
+        sta_band = "5g"
+    elif 2400 <= sta_freq < 2500:
+        sta_band = "2.4g"
+    else:
+        sta_band = ""
+
+    if req_band == "auto":
+        band = "2.4g" if sta_band in ("5g", "6g") else "5g"
+    else:
+        band = req_band
+
+    def_2_4g = int(cfg["CHANNEL_2_4G"]) if cfg["CHANNEL_2_4G"].isdigit() else 6
+    def_5g = int(cfg["CHANNEL_5G"]) if cfg["CHANNEL_5G"].isdigit() else 149
+    def_6g = int(cfg["CHANNEL_6G"]) if cfg["CHANNEL_6G"].isdigit() else 37
+
+    width_mhz = 20
+    center_idx = 0
+
+    if band == "2.4g":
+        if req_ch > 0:
+            ch = req_ch
+        elif sta_conn and sta_band == "2.4g" and is_ap_chan_usable(sta_ch, ch2g):
+            ch = sta_ch
+        elif is_ap_chan_usable(def_2_4g, ch2g):
+            ch = def_2_4g
+        else:
+            ch = next((c for c in (6, 1, 11) if is_ap_chan_usable(c, ch2g)), 6)
+
+        if ch2g and not is_ap_chan_usable(ch, ch2g):
+            flags = ",".join(sorted(ch2g.get(ch, {"unsupported"})))
+            die(f"ERROR: 2.4 GHz channel {ch} is not usable for AP in regdomain {country} ({flags})")
+    elif band == "5g":
+        if req_ch > 0:
+            ch = req_ch
+        elif sta_conn and sta_band == "5g" and sta_ch > 0:
+            ch = sta_ch
+        elif is_ap_chan_usable(def_5g, ch5g):
+            ch = def_5g
+        else:
+            ch = next((c for c in (149, 36, 44, 157, 165) if is_ap_chan_usable(c, ch5g)), def_5g)
+
+        if ch5g and not is_ap_chan_usable(ch, ch5g):
+            flags = ch5g.get(ch, {"unsupported"})
+            if "radar" in flags:
+                die(
+                    f"ERROR: 5 GHz channel {ch} is a DFS radar channel. "
+                    "Switch upstream Wi-Fi to non-DFS (e.g. 36..48 / 149..165), pass --channel 149, or use '2.4g'."
+                )
+            flag_str = ",".join(sorted(flags))
+            die(f"ERROR: 5 GHz channel {ch} is not usable for AP in regdomain {country} ({flag_str})")
+
+        cand_center = find_80mhz_center(ch, ch5g, CHAN_5G_80MHZ_GROUPS)
+        if sta_conn and sta_band == "5g" and sta_ch == ch:
+            sta_w = int(sta["width_mhz"])
+            c1 = int(sta["center1_freq"])
+            if sta_w >= 80 and cand_center > 0:
+                width_mhz = 80
+                center_idx = ((c1 - 5000) // 5) if c1 >= 5000 else cand_center
+            elif sta_w == 40:
+                width_mhz = 40
+            else:
+                width_mhz = 20
+        elif cand_center > 0:
+            width_mhz = 80
+            center_idx = cand_center
+    else:
+        # 6 GHz (Band 4, Wi-Fi 6E / Wi-Fi 7)
+        if not ch6g:
+            die(f"ERROR: hardware {phy} does not expose a 6 GHz band")
+        if all("disabled" in fl for fl in ch6g.values()):
+            die(
+                f"ERROR: all 6 GHz channels are disabled under current regulatory domain '{country}'. "
+                f"Switch to a 6 GHz-enabled regdomain first where lawful (e.g. '{regdom_hint_tool()}')."
+            )
+        if not supports_he:
+            die(f"ERROR: 6 GHz AP requires IEEE 802.11ax (HE) support on {phy}")
+
+        if req_ch > 0:
+            ch = req_ch
+        elif sta_conn and sta_band == "6g" and is_ap_chan_usable(sta_ch, ch6g):
+            ch = sta_ch
+        elif is_ap_chan_usable(def_6g, ch6g):
+            ch = def_6g
+        else:
+            ch = next(
+                (c for c in PREFERRED_6G_PSC_CHANNELS if is_ap_chan_usable(c, ch6g)),
+                next((c for c in sorted(ch6g) if is_ap_chan_usable(c, ch6g)), def_6g),
+            )
+
+        if not is_ap_chan_usable(ch, ch6g):
+            flag_str = ",".join(sorted(ch6g.get(ch, {"unsupported"})))
+            die(f"ERROR: 6 GHz channel {ch} is not usable for AP in regdomain {country} ({flag_str})")
+
+        cand_center = find_80mhz_center(ch, ch6g, CHAN_6G_80MHZ_GROUPS)
+        if sta_conn and sta_band == "6g" and sta_ch == ch:
+            sta_w = int(sta["width_mhz"])
+            c1 = int(sta["center1_freq"])
+            if sta_w >= 80 and cand_center > 0:
+                width_mhz = 80
+                center_idx = ((c1 - 5950) // 5) if c1 >= 5955 else cand_center
+            else:
+                width_mhz = 20
+        elif cand_center > 0:
+            width_mhz = 80
+            center_idx = cand_center
+
+    return {
+        "requested_band": req_band,
+        "band": band,
+        "channel": ch,
+        "width_mhz": width_mhz,
+        "center_idx": center_idx,
+        "beacon_int": int(sta["beacon_int"]) if sta_conn else 100,
+        "country": country,
+        "supports_he": supports_he,
+    }
+
+
+def build_hostapd_conf(cfg: dict[str, str], plan: dict[str, int | str | bool]) -> str:
+    ssid = cfg["SSID"]
+    pw = cfg["PASSPHRASE"]
+    if not (8 <= len(pw) <= 63):
+        die("ERROR: PASSPHRASE must be 8..63 ASCII characters")
+
+    band = str(plan["band"])
+    sec = cfg["SECURITY"].strip().lower()
+    lines = [
+        f"interface={AP_IFACE}",
+        "driver=nl80211",
+        f"ctrl_interface={CTRL_DIR}",
+        f"ssid={ssid}",
+        "utf8_ssid=1",
+        f"country_code={plan['country']}",
+        "ieee80211d=1",
+        "wmm_enabled=1",
+        f"beacon_int={plan['beacon_int']}",
+        "auth_algs=1",
+        "ignore_broadcast_ssid=0",
+        "wpa=2",
+        f"wpa_passphrase={pw}",
+        "rsn_pairwise=CCMP",
+    ]
+    if band == "6g":
+        # IEEE 802.11ax mandates pure WPA3-SAE (H2E) + PMF required on 6 GHz
+        lines += [
+            "wpa_key_mgmt=SAE",
+            "ieee80211w=2",
+            "sae_pwe=2",
+        ]
+    elif sec == "wpa2+wpa3":
+        lines += [
+            "wpa_key_mgmt=WPA-PSK SAE",
+            "ieee80211w=1",
+            "sae_pwe=2",
+            "sae_require_mfp=1",
+        ]
+    else:
+        lines += [
+            "wpa_key_mgmt=WPA-PSK",
+            "ieee80211w=1",
+        ]
+
+    ch = int(plan["channel"])
+    w = int(plan["width_mhz"])
+    cidx = int(plan["center_idx"])
+    he = bool(plan["supports_he"])
+
+    if band == "2.4g":
+        lines += [
+            "hw_mode=g",
+            f"channel={ch}",
+            "ieee80211n=1",
+        ]
+        if he:
+            lines.append("ieee80211ax=1")
+    elif band == "5g":
+        ht_cap = ""
+        if w >= 40:
+            if ch in (36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157, 165, 173):
+                ht_cap = "[HT40+]"
+            elif ch in (40, 48, 56, 64, 104, 112, 120, 128, 136, 144, 153, 161, 169, 177):
+                ht_cap = "[HT40-]"
+        lines += [
+            "hw_mode=a",
+            f"channel={ch}",
+            "ieee80211n=1",
+            "ieee80211ac=1",
+        ]
+        if he:
+            lines.append("ieee80211ax=1")
+        if ht_cap:
+            lines.append(f"ht_capab={ht_cap}")
+        if w == 80 and cidx > 0:
+            lines += [
+                "vht_oper_chwidth=1",
+                f"vht_oper_centr_freq_seg0_idx={cidx}",
+            ]
+            if he:
+                lines += [
+                    "he_oper_chwidth=1",
+                    f"he_oper_centr_freq_seg0_idx={cidx}",
+                ]
+        else:
+            lines.append("vht_oper_chwidth=0")
+            if he:
+                lines.append("he_oper_chwidth=0")
+    else:
+        # 6 GHz HE (op_class 131 = 20 MHz, 133 = 80 MHz; Indoor LPI AP = 0)
+        op_class = 133 if (w == 80 and cidx > 0) else 131
+        lines += [
+            "hw_mode=a",
+            f"op_class={op_class}",
+            f"channel={ch}",
+            "ieee80211ax=1",
+            "he_6ghz_reg_pwr_type=0",
+        ]
+        if w == 80 and cidx > 0:
+            lines += [
+                "he_oper_chwidth=1",
+                f"he_oper_centr_freq_seg0_idx={cidx}",
+            ]
+        else:
+            lines.append("he_oper_chwidth=0")
+    return "\n".join(lines) + "\n"
+
+
+def ensure_nm_unmanaged() -> None:
+    static_conf = pathlib.Path("/etc/NetworkManager/conf.d/90-qcom-fv-unmanaged.conf")
+    if static_conf.is_file() and "interface-name:ap*" in static_conf.read_text(encoding="utf-8", errors="ignore"):
+        return
+    NM_RUNTIME_CONF.parent.mkdir(parents=True, exist_ok=True)
+    if not NM_RUNTIME_CONF.is_file():
+        NM_RUNTIME_CONF.write_text(
+            "[device-fv-ap]\nmatch-device=interface-name:ap*\nmanaged=0\n",
+            encoding="utf-8",
+        )
+        run_cmd(["/usr/bin/nmcli", "general", "reload", "conf"])
+
+
+def setup_firewall(subnet_net: str) -> None:
+    run_cmd(["/usr/sbin/sysctl", "-q", "-w", "net.ipv4.ip_forward=1"])
+    nft_script = f"""
+table inet {NFT_TABLE}
+delete table inet {NFT_TABLE}
+table inet {NFT_TABLE} {{
+    chain input {{
+        type filter hook input priority -10; policy accept;
+        iifname "{AP_IFACE}" udp dport {{ 53, 67 }} accept
+        iifname "{AP_IFACE}" tcp dport 53 accept
+    }}
+    chain forward {{
+        type filter hook forward priority -10; policy accept;
+        iifname "{AP_IFACE}" tcp flags syn tcp option maxseg size set rt mtu
+        oifname "{AP_IFACE}" tcp flags syn tcp option maxseg size set rt mtu
+        iifname "{AP_IFACE}" accept
+        oifname "{AP_IFACE}" ct state related,established accept
+    }}
+    chain postrouting {{
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr {subnet_net} oifname != "{AP_IFACE}" masquerade
+    }}
+}}
+"""
+    subprocess.run(["/usr/sbin/nft", "-f", "-"], input=nft_script, text=True, timeout=10, check=True)
+
+    if pathlib.Path("/usr/sbin/iptables").is_file() and run_cmd(["/usr/sbin/iptables", "-nL", "DOCKER-USER"]).returncode == 0:
+        r_out = ["-o", AP_IFACE, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"]
+        r_in = ["-i", AP_IFACE, "-j", "ACCEPT"]
+        if run_cmd(["/usr/sbin/iptables", "-C", "DOCKER-USER", *r_out]).returncode != 0:
+            run_cmd(["/usr/sbin/iptables", "-I", "DOCKER-USER", "1", *r_out])
+        if run_cmd(["/usr/sbin/iptables", "-C", "DOCKER-USER", *r_in]).returncode != 0:
+            run_cmd(["/usr/sbin/iptables", "-I", "DOCKER-USER", "1", *r_in])
+
+
+def cleanup_resources() -> None:
+    run_cmd(["/usr/sbin/nft", "delete", "table", "inet", NFT_TABLE])
+    if pathlib.Path("/usr/sbin/iptables").is_file() and run_cmd(["/usr/sbin/iptables", "-nL", "DOCKER-USER"]).returncode == 0:
+        for rule in (
+            ["-i", AP_IFACE, "-j", "ACCEPT"],
+            ["-o", AP_IFACE, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        ):
+            while run_cmd(["/usr/sbin/iptables", "-D", "DOCKER-USER", *rule]).returncode == 0:
+                pass
+    if pathlib.Path(f"/sys/class/net/{AP_IFACE}").exists():
+        run_cmd(["/usr/sbin/ip", "link", "set", "dev", AP_IFACE, "down"])
+        run_cmd(["/usr/sbin/iw", "dev", AP_IFACE, "del"])
+    for p in (STATE_JSON, HOSTAPD_CONF):
+        p.unlink(missing_ok=True)
+
+
+def run_daemon() -> int:
+    cfg = load_conf()
+    override = load_persist_override()
+    LEGACY_OVERRIDE_JSON.unlink(missing_ok=True)
+
+    iface_ip = ipaddress.ip_interface(cfg["SUBNET_CIDR"])
+    gw_ip = str(iface_ip.ip)
+    net_mask = str(iface_ip.netmask)
+    net_cidr = str(iface_ip.network)
+    hosts = list(iface_ip.network.hosts())
+    dhcp_start = str(hosts[9]) if len(hosts) > 20 else str(hosts[1])
+    dhcp_end = str(hosts[min(199, len(hosts) - 2)])
+
+    sta_sys = pathlib.Path(f"/sys/class/net/{STA_IFACE}")
+    deadline_sta = time.monotonic() + 15.0
+    while not sta_sys.exists() and time.monotonic() < deadline_sta:
+        time.sleep(0.2)
+    if not sta_sys.exists():
+        raise RuntimeError(f"Base Wi-Fi interface '{STA_IFACE}' did not appear within 15s")
+
+    ensure_nm_unmanaged()
+    cleanup_resources()
+    RUN_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    sta = detect_sta_info()
+    ap_mac = derive_ap_mac(str(sta["mac"]))
+
+    dnsmasq_proc: subprocess.Popen[str] | None = None
+    hostapd_proc: subprocess.Popen[str] | None = None
+    stopping = False
+
+    def _on_sig(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, _on_sig)
+    signal.signal(signal.SIGINT, _on_sig)
+
+    try:
+        # Create ap0 (type __ap) before radio planning so ath12k switches Band 4
+        # to Indoor AP regulatory rules when a 6 GHz regdomain is active.
+        run_cmd(["/usr/sbin/iw", "phy", str(sta["phy"]), "interface", "add", AP_IFACE, "type", "__ap", "addr", ap_mac], check=True)
+        run_cmd(["/usr/sbin/iw", "dev", AP_IFACE, "set", "power_save", "off"])
+
+        plan = choose_radio_plan(cfg, sta, override)
+        HOSTAPD_CONF.write_text(build_hostapd_conf(cfg, plan), encoding="utf-8")
+        os.chmod(HOSTAPD_CONF, 0o600)
+
+        run_cmd(["/usr/sbin/ip", "addr", "replace", cfg["SUBNET_CIDR"], "dev", AP_IFACE], check=True)
+        run_cmd(["/usr/sbin/ip", "link", "set", "dev", AP_IFACE, "up"], check=True)
+
+        resolv_file = "/run/systemd/resolve/resolv.conf"
+        if not pathlib.Path(resolv_file).is_file():
+            resolv_file = "/etc/resolv.conf"
+
+        setup_firewall(net_cidr)
+        dnsmasq_proc = subprocess.Popen(
+            [
+                "/usr/sbin/dnsmasq",
+                "--keep-in-foreground",
+                "--conf-file=/dev/null",
+                "--bind-dynamic",
+                f"--interface={AP_IFACE}",
+                "--except-interface=lo",
+                f"--listen-address={gw_ip}",
+                "--port=53",
+                f"--resolv-file={resolv_file}",
+                f"--dhcp-range={dhcp_start},{dhcp_end},{net_mask},12h",
+                f"--dhcp-option=3,{gw_ip}",
+                f"--dhcp-option=6,{gw_ip}",
+                f"--dhcp-leasefile={LEASES_FILE}",
+            ],
+            text=True,
+        )
+        hostapd_proc = subprocess.Popen(
+            ["/usr/sbin/hostapd", str(HOSTAPD_CONF)],
+            text=True,
+        )
+
+        enabled = False
+        deadline = time.monotonic() + 8.0
+        while not stopping and time.monotonic() < deadline:
+            if hostapd_proc.poll() is not None:
+                raise RuntimeError(f"hostapd exited early with code {hostapd_proc.returncode}")
+            if dnsmasq_proc.poll() is not None:
+                raise RuntimeError(f"dnsmasq exited early with code {dnsmasq_proc.returncode}")
+            cp_st = run_cmd(["/usr/sbin/hostapd_cli", "-p", str(CTRL_DIR), "-i", AP_IFACE, "status"], timeout=2)
+            if cp_st.returncode == 0 and "state=ENABLED" in cp_st.stdout:
+                enabled = True
+                break
+            time.sleep(0.15)
+
+        if not enabled:
+            raise RuntimeError("Timed out waiting for hostapd state=ENABLED")
+
+        band_label = {"2.4g": "2.4 GHz", "5g": "5 GHz", "6g": "6 GHz"}[str(plan["band"])]
+        sec_label = "WPA3-SAE" if plan["band"] == "6g" else cfg["SECURITY"].upper()
+        STATE_JSON.write_text(
+            json.dumps(
+                {
+                    "interface": AP_IFACE,
+                    "mac": ap_mac,
+                    "ssid": cfg["SSID"],
+                    "band": band_label,
+                    "band_code": plan["band"],
+                    "requested_band": plan["requested_band"],
+                    "channel": plan["channel"],
+                    "width_mhz": plan["width_mhz"],
+                    "security": sec_label,
+                    "gateway": cfg["SUBNET_CIDR"],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        sd_notify("READY=1")
+
+        while not stopping:
+            if hostapd_proc.poll() is not None:
+                raise RuntimeError(f"hostapd terminated unexpectedly (rc={hostapd_proc.returncode})")
+            if dnsmasq_proc.poll() is not None:
+                raise RuntimeError(f"dnsmasq terminated unexpectedly (rc={dnsmasq_proc.returncode})")
+            time.sleep(0.5)
+        return 0
+    finally:
+        sd_notify("STOPPING=1")
+        for proc in (hostapd_proc, dnsmasq_proc):
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+        for proc in (hostapd_proc, dnsmasq_proc):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        cleanup_resources()
+
+
+def print_status() -> int:
+    cfg = load_conf()
+    active = run_cmd(["/usr/bin/systemctl", "is-active", UNIT_NAME]).stdout.strip()
+    enabled = run_cmd(["/usr/bin/systemctl", "is-enabled", UNIT_NAME]).stdout.strip()
+    sta = detect_sta_info()
+    print(f"Service   : {UNIT_NAME} ({active}, boot={enabled})")
+    print(
+        f"Config    : {CONF_PATH} (SSID={cfg['SSID']}, default BAND={cfg['BAND']}, "
+        f"2.4g=ch{cfg['CHANNEL_2_4G']}, 5g=ch{cfg['CHANNEL_5G']}, 6g=ch{cfg['CHANNEL_6G']})"
+    )
+    if sta["connected"]:
+        f = int(sta["freq"])
+        sta_b = "6 GHz" if f >= 5925 else ("5 GHz" if f >= 5000 else "2.4 GHz")
+        print(f"STA wlan0 : connected to '{sta['ssid']}' ({sta_b} ch{sta['channel']}, {f} MHz, {sta['width_mhz']} MHz)")
+    else:
+        print("STA wlan0 : disconnected")
+
+    if active == "active" and STATE_JSON.is_file():
+        st = json.loads(STATE_JSON.read_text(encoding="utf-8"))
+        sec_info = f"  Security={st['security']}" if st.get("security") else ""
+        print(
+            f"AP  {st['interface']}   : UP  SSID='{st['ssid']}'  Band={st['band']} (mode={st['requested_band']})  "
+            f"Channel={st['channel']} ({st['width_mhz']} MHz){sec_info}  Gateway={st['gateway']}  BSSID={st['mac']}"
+        )
+        cp_sta = run_cmd(["/usr/sbin/iw", "dev", AP_IFACE, "station", "dump"])
+        stations = [ln.split()[1] for ln in cp_sta.stdout.splitlines() if ln.startswith("Station ")]
+        print(f"Clients   : {len(stations)} connected" + (f" ({', '.join(stations)})" if stations else ""))
+    return 0
+
+
+def require_root() -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("ERROR: please run with sudo")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Manage on-demand concurrent Wi-Fi AP (ap0)")
+    sub = ap.add_subparsers(dest="cmd")
+
+    band_choices = ["", "auto", "2.4g", "5g", "6g"]
+
+    p_start = sub.add_parser("start", help="Start or switch hotspot (optional band: auto, 2.4g, 5g, 6g)")
+    p_start.add_argument("band_pos", nargs="?", default="", choices=band_choices, help="Optional band: auto | 2.4g | 5g | 6g")
+    p_start.add_argument("--band", default="", choices=band_choices, help="Explicit band override: auto | 2.4g | 5g | 6g")
+    p_start.add_argument("--channel", default="", help="Explicit channel override")
+
+    p_restart = sub.add_parser("restart", help="Restart hotspot (optional band: auto, 2.4g, 5g, 6g)")
+    p_restart.add_argument("band_pos", nargs="?", default="", choices=band_choices, help="Optional band: auto | 2.4g | 5g | 6g")
+    p_restart.add_argument("--band", default="", choices=band_choices, help="Explicit band override: auto | 2.4g | 5g | 6g")
+    p_restart.add_argument("--channel", default="", help="Explicit channel override")
+
+    sub.add_parser("stop", help="Stop hotspot and remove ap0")
+    sub.add_parser("status", help="Show hotspot and wlan0 concurrency status")
+
+    p_set = sub.add_parser("set-band", help="Persist default BAND (auto | 2.4g | 5g | 6g) in /etc/fv-ap.conf")
+    p_set.add_argument("band", choices=["auto", "2.4g", "5g", "6g"], help="Default band mode: auto | 2.4g | 5g | 6g")
+
+    sub.add_parser("_daemon", help=argparse.SUPPRESS)
+    sub.add_parser("_cleanup", help=argparse.SUPPRESS)
+
+    args = ap.parse_args()
+    cmd = args.cmd or "status"
+
+    if cmd == "_daemon":
+        require_root()
+        return run_daemon()
+    if cmd == "_cleanup":
+        require_root()
+        cleanup_resources()
+        return 0
+    if cmd == "status":
+        return print_status()
+
+    require_root()
+    if cmd == "stop":
+        write_persist_override("", "")
+        subprocess.run(["/usr/bin/systemctl", "stop", UNIT_NAME], check=True, timeout=15)
+        run_cmd(["/usr/bin/systemctl", "disable", "--quiet", UNIT_NAME])
+        return print_status()
+    if cmd == "set-band":
+        update_conf_key("BAND", args.band)
+        write_persist_override("", "")
+        print(f"Saved default BAND=\"{args.band}\" in {CONF_PATH}")
+        if run_cmd(["/usr/bin/systemctl", "is-active", UNIT_NAME]).stdout.strip() == "active":
+            subprocess.run(["/usr/bin/systemctl", "restart", UNIT_NAME], check=True, timeout=20)
+        return print_status()
+    if cmd in ("start", "restart"):
+        prev_override = load_persist_override()
+        was_enabled = run_cmd(["/usr/bin/systemctl", "is-enabled", UNIT_NAME]).stdout.strip() == "enabled"
+        band = (args.band or args.band_pos or "").strip().lower()
+        ch = (args.channel or "").strip()
+        if cmd == "restart" and not band and not ch:
+            band = prev_override.get("band", "")
+            ch = prev_override.get("channel", "")
+        eff_band = normalize_band(band) if band else load_conf()["BAND"]
+        if eff_band == "6g":
+            sta = detect_sta_info()
+            phy = str(sta["phy"])
+            country = detect_reg_country(phy)
+            _he, _ch2g, _ch5g, ch6g = detect_phy_caps(phy)
+            if not ch6g:
+                die(f"ERROR: hardware {phy} does not expose a 6 GHz band")
+            if all("disabled" in fl for fl in ch6g.values()):
+                die(
+                    f"ERROR: all 6 GHz channels are disabled under current regulatory domain '{country}'. "
+                    f"Switch to a 6 GHz-enabled regdomain first where lawful (e.g. '{regdom_hint_tool()}')."
+                )
+        if run_cmd(["/usr/bin/systemctl", "is-active", UNIT_NAME]).stdout.strip() == "active":
+            subprocess.run(["/usr/bin/systemctl", "stop", UNIT_NAME], check=True, timeout=15)
+        RUN_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_persist_override(band, ch)
+        cp = subprocess.run(["/usr/bin/systemctl", "start", UNIT_NAME], capture_output=True, text=True, timeout=30)
+        if cp.returncode != 0:
+            if was_enabled:
+                write_persist_override(prev_override.get("band", ""), prev_override.get("channel", ""))
+            else:
+                write_persist_override("", "")
+                run_cmd(["/usr/bin/systemctl", "disable", "--quiet", UNIT_NAME])
+            sys.stderr.write(cp.stderr)
+            logs = run_cmd(["/usr/bin/journalctl", "-u", UNIT_NAME, "-n", "12", "--no-pager"]).stdout
+            if logs:
+                sys.stderr.write(logs + "\n")
+            run_cmd(["/usr/bin/systemctl", "reset-failed", UNIT_NAME])
+            return cp.returncode
+        run_cmd(["/usr/bin/systemctl", "enable", "--quiet", UNIT_NAME])
+        return print_status()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

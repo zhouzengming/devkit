@@ -225,12 +225,21 @@ def main() -> int:
     dbus_mid.unlink(missing_ok=True)
     dbus_mid.symlink_to("/etc/machine-id")
 
-    # 5. Default fan mode = auto
+    # 5. Default fan mode = auto; reset on-demand fv-ap config to generic template (disabled on boot)
     for legacy_fan_sub in ("fv01-fan", "fv04-fan"):
         shutil.rmtree(root / "var" / "lib" / legacy_fan_sub, ignore_errors=True)
     fan_dir = root / "var" / "lib" / "fan-control"
     fan_dir.mkdir(parents=True, exist_ok=True)
     (fan_dir / "state").write_text("auto\n", encoding="utf-8")
+
+    fv_ap_tpl = Path(__file__).resolve().parents[2] / "rootfs" / "common" / "overlay-base" / "config" / "fv-ap.conf"
+    fv_ap_dst = root / "etc" / "fv-ap.conf"
+    if fv_ap_tpl.is_file() and (fv_ap_dst.is_file() or (root / "usr" / "local" / "bin" / "fv-ap").is_file()):
+        fv_ap_dst.write_bytes(fv_ap_tpl.read_bytes())
+        os.chmod(fv_ap_dst, 0o600)
+    (root / "etc" / "systemd" / "system" / "multi-user.target.wants" / "fv-ap.service").unlink(missing_ok=True)
+    shutil.rmtree(root / "var" / "lib" / "fv-ap", ignore_errors=True)
+    shutil.rmtree(root / "run" / "fv-ap", ignore_errors=True)
 
     # 6. Ensure `/` ext4 mount in /etc/fstab carries x-systemd.growfs for compact 9008 image auto-expansion
     ensure_fstab_root_growfs(root / "etc" / "fstab")

@@ -55,7 +55,7 @@
 | **硬件视频编解码与浏览器零拷贝** | 官方 Google Chrome 通过 `qcom-fv-chrome-flags-sync`（`dpkg-divert` + APT 升级钩子）自动加载 `/etc/opt/chrome/chrome-flags.conf` 与 `~/.config/chrome-flags.conf`；亦支持双板自适应 [`zhouzengming/ungoogled-chromium`](https://github.com/zhouzengming/ungoogled-chromium) | • **FV04**：`qcom-va-driver`（`qcom-iris`）支持 4K H.264/HEVC/VP9/AV1 零拷贝硬解及 H.264 / **HEVC `Main10`（10-bit `P010`）** VA-API 硬编<br>• **FV01**：`qcom-va-driver`（`qcom-venus`）支持 H.264/HEVC/VP9 零拷贝硬解及 H.264 / HEVC VA-API 硬编 |
 | **按需桌面与 RDP 远程加速** | 无物理显示器且无远程连接时默认不拉起 `gdm`（节省约 `900 MiB` 内存），**插入 HDMI/DP 显示器或收到 `:3389` RDP 连接请求时自动唤醒**；直接关闭 RDP 窗口保留后台桌面会话，点击「注销」且无显示器后自动回收 `gdm`；内置远程桌面 Polkit 免重复鉴权规则并全局屏蔽 `gnome-initial-setup` | 双板 `qcom-fv-grd-rdpgfx.so` 默认直通 Turnip Vulkan 零拷贝 + Venus / Iris VPU H.264 硬编（未装 VA-API 驱动时自动回退至 `Fast-Path SurfaceBits`） |
 | **GPU / NPU / 容器直通与硬件监控** | 默认启用 Adreno OpenGL 4.6 / Turnip Vulkan 1.4 / **RustiCL OpenCL 3.0**（`RUSTICL_ENABLE=freedreno`）与公开 FastRPC（`cdsprpcd` / `adsprpcd`）；支持 Docker 容器同时直通 GPU + VPU + Hexagon NPU；桌面预装定制版 **`Resources`** 实时监控 GPU、VPU、NPU 与各温区 | • **FV01**：Adreno 643 + Hexagon HTP `v68`<br>• **FV04**：Adreno 740 + Hexagon HTP `v73` |
-| **硬件虚拟化与调试/射频工具** | 开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-wifi-regdom` Wi-Fi 6E 国家码与 2.4G 12-13 信道 / 6G 切换工具；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
+| **无线热点、虚拟化与调试/射频工具** | 内置初始关闭、按需启停并跨重启记忆最后状态的 **`fv-ap` 并发无线热点**（动态创建虚拟接口 `ap0`，在 `wlan0` 保持连接外部 Wi-Fi 的同时释放热点，支持 `auto` 异频自适应及手动指定 `2.4g` / `5g` / `6g`，停止时自动销毁 `ap0` 与转发规则）；开机执行三次白灯呼吸后转低亮绿灯常亮（`brightness=1`），关机自动熄灭；默认关闭后台 APT 自动更新并锁定内核与定制包防误覆盖 | • **FV01**：原生 ARM64 EL2 `/dev/kvm`；`fv01-wifi-regdom` Wi-Fi 6E 国家码与 2.4G 12-13 信道 / 6G 切换工具；`fv01-eud` 动态 EUD 与 CoreSight/STM 调试控制器<br>• **FV04**：`gunyah-vmm` `/dev/gunyah` 多核虚拟机监视器；`fv04-wifi-regdom` Wi-Fi 7 国家码与 6 GHz 频段切换工具 |
 | **原生 ARM64 Steam 与 x86 游戏（按需）** | 系统镜像默认禁用 Snap，不预装游戏运行库 | • **FV04**：支持通过 `install_native_steam.py` 一键按需部署零 Snap 原生 ARM64 Steam + `FEX-Emu` + Turnip `x86_64` 补丁驱动与 Wayland Steam Link 串流（详见 [FV04 / 犀牛派 X1 使用指南](docs/fv04/usage-guide.md)） |
 
 ### 2.4 板端常用控制命令速查
@@ -71,7 +71,8 @@ fv01-dtoverlay list && fv01-dtoverlay pins               # [FV01] 查看可用 4
 sudo fv01-dtoverlay enable fv01-rpi-spi12 --now          # [FV01] 立即热加载 SPI12 并写入开机自启（disable --now 热卸载）
 i2cdetect -l && ls /dev/spidev* /dev/ttyHS*              # [双板] 查看已启用的排针 I2C、SPI 与高速 UART 节点
 
-# 3. 射频监管域 / 调试 / 单线切模式工具
+# 3. 按需并发无线热点 / 射频监管域 / 调试 / 单线切模式工具
+sudo fv-ap start                    # [双板] 按 /etc/fv-ap.conf 启动并发无线热点 ap0（可手动指定 auto | 2.4g | 5g | 6g，停止用 sudo fv-ap stop）
 sudo fv01-wifi-regdom status        # [FV01] 查看或切换 Wi-Fi 6E 国家码、2.4G 12-13 信道与 6 GHz 频段（支持 cn | hk | us | set-default）
 sudo fv04-wifi-regdom status        # [FV04] 查看或切换 Wi-Fi 7 国家码与 6 GHz 频段（支持 cn | hk | us | set-default）
 sudo fv01-eud status                # [FV01] 查看或动态启停高通 EUD 调试口与 CoreSight 追踪（支持 on | off | trace-stm）

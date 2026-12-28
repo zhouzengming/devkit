@@ -1,0 +1,21 @@
+[Unit]
+Description=On-Demand Concurrent Wi-Fi Hotspot (ap0)
+ConditionKernelVersion=!5.15.*
+ConditionKernelVersion=!5.4.*
+ConditionPathExists=/usr/sbin/hostapd
+After=network-online.target NetworkManager.service fv04-network-loader.service fv01-network-loader.service fv04-wifi-regdom.service fv01-wifi-regdom.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30
+TimeoutStopSec=10
+ExecStart=/usr/local/bin/fv-ap _daemon
+ExecStopPost=/usr/local/bin/fv-ap _cleanup
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

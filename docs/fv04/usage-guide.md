@@ -250,17 +250,33 @@ candump can0
       ! vah265enc bitrate=10000 ! h265parse ! mp4mux ! filesink location=out_hevc10.mp4
     ```
 
-### 5.5 Wi-Fi 7 国家码与 6 GHz 频段控制（`fv04-wifi-regdom`）
+### 5.5 Wi-Fi 7 国家码、6 GHz 频段（`fv04-wifi-regdom`）与按需并发无线热点（`fv-ap`）
 
-板载 `WCN7850`（`ath12k`）支持 2.4 / 5 / 6 GHz 三频 Wi-Fi 7，系统默认开机应用 `CN` 监管域（关闭 6 GHz）。可通过预装的 `/usr/local/sbin/fv04-wifi-regdom` 查看状态、临时切换国家码或限制发射功率、以及持久化开机默认监管域：
-
-```bash
-sudo fv04-wifi-regdom status                # 查看当前无线监管域与 6 GHz 频段开启状态
-sudo fv04-wifi-regdom hk                    # 临时切换至 HK（解锁 5945-6425 MHz 6 GHz 频段）
-sudo fv04-wifi-regdom us --limit-dbm 20     # 临时切换至 US（5925-7125 MHz）并限制最大发射功率为 20 dBm
-sudo fv04-wifi-regdom cn                    # 切回 CN 默认合规模式并关闭 6 GHz
-sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regdom 开机持久化并立即应用
-```
+- **无线监管域与 6 GHz 频段切换（`fv04-wifi-regdom`）**：板载 `WCN7850`（`ath12k`）支持 2.4 / 5 / 6 GHz 三频 Wi-Fi 7，系统默认开机应用 `CN` 监管域（关闭 6 GHz）。可通过预装的 `/usr/local/sbin/fv04-wifi-regdom` 查看状态、临时切换国家码或限制发射功率、以及持久化开机默认监管域：
+  ```bash
+  sudo fv04-wifi-regdom status                # 查看当前无线监管域与 6 GHz 频段开启状态
+  sudo fv04-wifi-regdom hk                    # 临时切换至 HK（解锁 5945-6425 MHz 6 GHz 频段）
+  sudo fv04-wifi-regdom us --limit-dbm 20     # 临时切换至 US（5925-7125 MHz）并限制最大发射功率为 20 dBm
+  sudo fv04-wifi-regdom cn                    # 切回 CN 默认合规模式并关闭 6 GHz
+  sudo fv04-wifi-regdom set-default HK        # 写入 /etc/default/fv04-wifi-regdom 开机持久化并立即应用
+  ```
+- **按需并发无线热点（`fv-ap`，边连 Wi-Fi 边释放热点）**：由于单网卡客户端固件限制 `#{ managed } <= 1`，在 GNOME 桌面直接开启系统热点会断开 `wlan0` 当前连接的外部 Wi-Fi。系统预置初始关闭（`disabled`）的 `/usr/local/bin/fv-ap`（配置位于 `/etc/fv-ap.conf`，模板见 [`../../rootfs/common/overlay-base/config/fv-ap.conf`](../../rootfs/common/overlay-base/config/fv-ap.conf)），启动时动态创建独立本地管理 MAC 的虚拟接口 `ap0`（由 NetworkManager 忽略托管），联动 `hostapd`、绑定 `ap0` 的独立 `dnsmasq`、`nftables` NAT 表及 Docker `DOCKER-USER` 转发放行规则，并**自动将最后一次启停开关及手动频段/信道状态跨重启持久化**（开启状态下重启会自动恢复热点，执行 `fv-ap stop` 停止后重启保持关闭，且彻底销毁 `ap0` 与防火墙规则）：
+  - **`/etc/fv-ap.conf` 核心配置项**：
+    - `SSID`：热点名称（默认留空 `""`，自动取 `<当前主机名>-ap`，如 `kalama-ubuntu-ap`）；
+    - `PASSPHRASE`：WPA 预共享密钥（`8..63` 位 ASCII 字符，初始值 `password123`，首次启用前请按需修改）；
+    - `BAND`：默认频段策略，支持 `auto`（默认，当 `wlan0` 连接在 5/6 GHz Wi-Fi 时自动使用 2.4 GHz 异频全双工并发，其余情况使用 5 GHz `80 MHz`）、`2.4g`（固定 2.4 GHz）、`5g`（固定 5 GHz，`wlan0` 同在非 DFS 5 GHz 时自动对齐同信道并发）或 `6g`（固定 6 GHz，需先切至开放 6 GHz 的监管域并按 IEEE 802.11ax 规范强制启用纯 `WPA3-SAE`）；
+    - `CHANNEL_2_4G` / `CHANNEL_5G` / `CHANNEL_6G`：对应频段未被 `wlan0` 锁定信道时的默认信道（默认 `6`、`149` 与 `37` PSC 优选扫描信道）；
+    - `SECURITY`：`2.4g` / `5g` 模式下的加密协议，支持 `wpa2`（默认，WPA2-PSK CCMP）或 `wpa2+wpa3`（WPA2/WPA3-SAE 混合模式；`6g` 模式固定使用纯 `WPA3-SAE`）；
+    - `SUBNET_CIDR`：`ap0` 热点网关与子网（默认 `10.42.0.1/24`）。
+  ```bash
+  sudo fv-ap start                            # 按 /etc/fv-ap.conf 默认 BAND 启动并发热点
+  sudo fv-ap start 2.4g                       # 本次手动指定 2.4 GHz 启动（可选 --channel 1..13）
+  sudo fv-ap start 5g                         # 本次手动指定 5 GHz 启动（可选 --channel 36..48 / 149..165）
+  sudo fv-ap start 6g                         # 本次手动指定 6 GHz 启动（需先开启 HK/US 监管域，可选 --channel 37/5/21...）
+  sudo fv-ap set-band auto                    # 修改 /etc/fv-ap.conf 持久默认频段（auto | 2.4g | 5g | 6g）
+  fv-ap status                                # 查看 wlan0 与 ap0 并发信道、频宽及已连接客户端
+  sudo fv-ap stop                             # 停止热点并彻底销毁虚拟接口 ap0 与转发规则
+  ```
 
 ### 5.6 四路千兆网口（`swp1..swp4`）独立网卡与硬件交换桥接配置
 

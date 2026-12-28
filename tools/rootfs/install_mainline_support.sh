@@ -157,6 +157,8 @@ case "$MODE" in
         install -m 0755 "$BP/scripts/fv04-usb-gadget-watch.sh" /usr/local/sbin/qcom-fv-usb-gadget-watch.sh
         install -m 0755 "$OVERLAY/scripts/qcom-fv-bt-ready.sh" /usr/local/sbin/qcom-fv-bt-ready.sh
         ln -snf qcom-fv-bt-ready.sh /usr/local/sbin/fv04-bt-ready.sh
+        install -m 0755 "$OVERLAY/scripts/fv-ap" /usr/local/bin/fv-ap
+        [ -f /etc/fv-ap.conf ] || install -m 0600 "$OVERLAY/config/fv-ap.conf" /etc/fv-ap.conf
         install -m 0755 "$BP/scripts/fv04-network-loader.sh" /usr/local/sbin/fv04-network-loader.sh
         install -m 0755 "$BP/scripts/fv04-boot-diag-capture.sh" /usr/local/sbin/fv04-boot-diag-capture.sh
         gcc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/fan-control -x c - -x none -lm < "$OVERLAY/src/fan-control.c"
@@ -236,7 +238,7 @@ case "$MODE" in
                     qcom-fv-rdp-proxy.socket qcom-fv-rdp-proxy.service \
                     qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                     qcom-fv-user-reap@.service qcom-fv-powerkey.service \
-                    fan-control.service; do
+                    fan-control.service fv-ap.service; do
             install -m 0644 "$OVERLAY/systemd/$unit" "/etc/systemd/system/$unit"
         done
         for unit in fv04-bt-ready.service fv04-network-loader.service fv04-wifi-regdom.service fv04-boot-diag-capture.service; do
@@ -360,7 +362,8 @@ case "$MODE" in
             gnome-initial-setup-copy-worker.service 2>/dev/null || true
         sysctl --system >/dev/null 2>&1 || true
         systemd-tmpfiles --create /etc/tmpfiles.d/90-qcom-fv-mm-tune.conf >/dev/null 2>&1 || true
-        systemctl disable gnome-remote-desktop.service 2>/dev/null || true
+        systemctl disable gnome-remote-desktop.service fv-ap.service hostapd.service 2>/dev/null || true
+        systemctl mask hostapd.service 2>/dev/null || true
         systemctl enable qcom-fv-usb-gadget-setup.service qcom-fv-usb-gadget-watch.service \
                          fan-control.service qcom-fv-powerkey.service fv04-bt-ready.service \
                          qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.service \
@@ -447,9 +450,12 @@ case "$MODE" in
             gnome-initial-setup-copy-worker.service 2>/dev/null || true
         [ -x /usr/local/sbin/qcom-fv-chrome-flags-sync ] && /usr/local/sbin/qcom-fv-chrome-flags-sync --remove || true
         rm -rf /usr/share/gnome-shell/extensions/qcom-fv-touch-osk@devkit \
-               /usr/share/qcom-fv-chrome-extensions
+               /usr/share/qcom-fv-chrome-extensions \
+               /var/lib/fv-ap \
+               /run/fv-ap
         [ -x /usr/local/sbin/qcom-fv-osk-ext-sync ] && /usr/local/sbin/qcom-fv-osk-ext-sync || true
         rm -f /etc/systemd/system/fv04-*.service \
+              /etc/systemd/system/fv-ap.service \
               /etc/systemd/system/qcom-fv-*.service \
               /etc/systemd/system/qcom-fv-*.socket \
               /etc/systemd/system/fan-control.service \
@@ -460,6 +466,7 @@ case "$MODE" in
               /usr/local/sbin/qcom-fv-chrome-flags-sync \
               /usr/local/sbin/qcom-fv-osk-ext-sync \
               /usr/local/bin/qcom-fv-factory-id \
+              /usr/local/bin/fv-ap \
               /usr/local/sbin/qcom-fv-factory-id \
               /usr/local/sbin/qcom-fv-dsa-policy-route \
               /etc/NetworkManager/dispatcher.d/20-qcom-fv-dsa-policy-routing \

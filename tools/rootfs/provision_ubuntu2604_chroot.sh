@@ -213,7 +213,7 @@ chroot "${TARGET_ROOT}" env DEBIAN_FRONTEND=noninteractive "${DPKG_PRELOAD_ENV[@
     systemd systemd-sysv systemd-timesyncd systemd-resolved dbus udev kmod acl \
     sudo locales tzdata ca-certificates dconf-cli \
     iproute2 iputils-ping net-tools ethtool iw wireless-regdb wpasupplicant \
-    network-manager openssh-server dnsmasq-base adbd curl wget rsync \
+    network-manager openssh-server dnsmasq-base hostapd adbd curl wget rsync \
     protection-domain-mapper qrtr-tools \
     bluez rfkill alsa-utils alsa-ucm-conf pipewire pipewire-alsa pipewire-pulse \
     wireplumber libspa-0.2-bluetooth \
@@ -607,6 +607,10 @@ install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-dsa-policy-route.py" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-dsa-policy-route"
 install -m 0755 "${OVERLAY_DIR}/scripts/qcom-fv-bt-ready.sh" \
     "${TARGET_ROOT}/usr/local/sbin/qcom-fv-bt-ready.sh"
+install -m 0755 "${OVERLAY_DIR}/scripts/fv-ap" \
+    "${TARGET_ROOT}/usr/local/bin/fv-ap"
+install -m 0600 "${OVERLAY_DIR}/config/fv-ap.conf" \
+    "${TARGET_ROOT}/etc/fv-ap.conf"
 install -d "${TARGET_ROOT}/etc/udev/rules.d"
 install -m 0644 "${OVERLAY_DIR}/udev/70-qcom-fv-factory-mac.rules" \
     "${TARGET_ROOT}/etc/udev/rules.d/70-qcom-fv-factory-mac.rules"
@@ -616,7 +620,7 @@ for shared_unit in qcom-fv-display-ondemand.service qcom-fv-firstboot-grd.servic
                    qcom-fv-status-led.service qcom-fv-usb-gadget-setup.service \
                    qcom-fv-usb-gadget-watch.service qcom-fv-usb-ncm-dhcp.service \
                    qcom-fv-user-reap@.service qcom-fv-powerkey.service \
-                   fan-control.service; do
+                   fan-control.service fv-ap.service; do
     install -m 0644 "${OVERLAY_DIR}/systemd/${shared_unit}" \
         "${TARGET_ROOT}/etc/systemd/system/${shared_unit}"
 done
@@ -1068,6 +1072,8 @@ chroot "${TARGET_ROOT}" systemctl enable ssh.socket 2>/dev/null || chroot "${TAR
 chroot "${TARGET_ROOT}" systemctl disable \
     gdm.service \
     gnome-remote-desktop.service \
+    fv-ap.service \
+    hostapd.service \
     ModemManager.service \
     nvmf-autoconnect.service \
     pd-mapper.service \
@@ -1083,6 +1089,7 @@ chroot "${TARGET_ROOT}" systemctl disable \
     fwupd-refresh.timer \
     motd-news.timer \
     ua-timer.timer 2>/dev/null || true
+chroot "${TARGET_ROOT}" systemctl mask hostapd.service 2>/dev/null || true
 
 if chroot "${TARGET_ROOT}" systemctl list-unit-files qrtr-ns.service >/dev/null 2>&1; then
     chroot "${TARGET_ROOT}" systemctl enable qrtr-ns.service || true

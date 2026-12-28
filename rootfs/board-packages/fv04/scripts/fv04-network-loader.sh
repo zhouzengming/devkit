@@ -146,6 +146,10 @@ EOF
 match-device=interface-name:usb0
 managed=0
 
+[device-fv-ap]
+match-device=interface-name:ap*
+managed=0
+
 [device-qcom-fv-dsa]
 match-device=interface-name:swp*
 managed=1
