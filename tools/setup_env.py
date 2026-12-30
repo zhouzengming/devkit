@@ -492,7 +492,21 @@ def probe_endpoint_once(
             "%{http_code} %{time_starttransfer} %{time_total} %{size_download} %{speed_download}",
             url,
         ])
-        proc = run_cmd(cmd, timeout=max_time + 3.0, check=False)
+        t_curl0 = time.monotonic()
+        try:
+            proc = run_cmd(cmd, timeout=max_time + 3.0, check=False)
+        except subprocess.TimeoutExpired:
+            return EndpointProbeResult(
+                ok=False,
+                total_ms=max(1, int((time.monotonic() - t_curl0) * 1000.0)),
+                error="timeout",
+            )
+        except OSError:
+            return EndpointProbeResult(
+                ok=False,
+                total_ms=max(1, int((time.monotonic() - t_curl0) * 1000.0)),
+                error="conn_err",
+            )
         parts = proc.stdout.decode("utf-8", errors="ignore").strip().split()
         http_code = int(parts[0]) if (parts and parts[0].isdigit()) else 0
         ttfb_ms = int(float(parts[1]) * 1000.0) if len(parts) >= 2 else 0
