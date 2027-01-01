@@ -40,6 +40,7 @@ python tools/setup_env.py --prepare-board
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 LTS GNOME Wayland `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统机器标识、无线凭据与缓存脱敏清理工具（`--root <dir> --board {auto,fv01,fv04}`）；
   - `install_mainline_support.sh`：FV04 原厂 `5.15` 与主线内核共存兼容支持包安装与卸载脚本（`--board fv04 --check|--install|--uninstall`）；
+  - `install_full_adb.py`：在板端 `/var/tmp/devkit-buildroot` 临时 `overlayfs` 层内编译安装完整版 `adb`（`android-tools 37.0.1`，开启内置 Rust `adbmdns` 无线自动发现与 TLS 自动重连，自包含安装至 `/usr/local/lib/adb-full` 与 `/usr/local/bin/adb`，不触碰宿主机 `apt/dpkg`、系统 `/usr/bin/adb` 及板载 USB Gadget `adbd.service`；支持板端直跑与宿主机 `--adb` / `--host` + `--proxy` 预拉取推送）；
   - `install_native_steam.py`：零 Snap 原生 ARM64 Steam（`steam_client_publicbeta_linuxarm64`）+ `FEX-Emu` + `fex-mesa` 多架构 Guest RootFS 按需一键安装、容器冒烟自检与干净卸载工具（支持板端直跑与宿主机 `--adb` / `--host` + `--proxy` 预拉取推送）；
   - `build_fex_turnip.sh` / `manage_fex_turnip.py`：面向 FEX Guest RootFS 的 `x86_64` Turnip 补丁驱动容器构建脚本（配套 `fex-turnip.Dockerfile`、`fex-turnip-x86_64.cross`）及板端安装、状态核验与回滚管理工具；
   - `steam_headless_display.py` / `steam_link_wayland.py`：GNOME Wayland 无实体屏按需 `1920×1080@60` 虚拟显示器用户服务管理脚本及 FV04 Steam Link PipeWire SHM 采集串流入口安装工具；

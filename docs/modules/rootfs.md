@@ -20,6 +20,7 @@
   - `provision_ubuntu2604_chroot.sh`：双板统一（`--board {fv01,fv04}`）Ubuntu 26.04 ARM64 `chroot` 自动化装机脚本；
   - `oem_prepare_rootfs.py`：离线根文件系统 OEM 分发前置脱敏清理工具；
   - `install_mainline_support.sh`：FV04 原厂系统主线双内核兼容支持包安装器；
+  - `install_full_adb.py`：零系统污染完整版 mDNS `adb`（`android-tools 37.0.1`）隔离沙箱按需编译安装、自检与卸载工具；
   - `install_native_steam.py`：零 Snap 原生 ARM64 Steam + `FEX-Emu` + `fex-mesa` 按需一键安装、自检与卸载工具；
   - `build_fex_turnip.sh` / `manage_fex_turnip.py`：FEX Guest RootFS `x86_64` Turnip 补丁驱动隔离构建（配套 `fex-turnip.Dockerfile`、`fex-turnip-x86_64.cross`）与板端安装、状态检查、回滚工具；
   - `steam_headless_display.py` / `steam_link_wayland.py`：GNOME Wayland 无实体屏按需 `1920×1080@60` 虚拟显示器服务与 FV04 Steam Link PipeWire SHM 串流入口安装工具；
@@ -183,3 +184,22 @@ sudo python3 tools/rootfs/install_native_steam.py --uninstall
     # 卸载虚拟屏服务
     python3 tools/rootfs/steam_headless_display.py --uninstall
     ```
+
+### 4.5 按需编译安装完整版 mDNS `adb` 主机客户端（`install_full_adb.py`）
+
+Ubuntu/Debian 官方仓库打包的 `adb` 裁掉了内置 mDNS 服务发现后端。当需要将运行主线 Ubuntu 26.04 的开发板作为无线 ADB 宿主机（自动发现局域网 `_adb-tls-connect._tcp` 安卓设备并在 IP / 随机端口变化后自动 TLS 重连）时，可在已通过 `python tools/setup_env.py --prepare-board` 部署好 `/var/tmp/devkit-buildroot` 的开发板上按需运行 [`../../tools/rootfs/install_full_adb.py`](../../tools/rootfs/install_full_adb.py)：
+- 全程在 `devkit-buildroot` 之上的**临时 `overlayfs` 层**内安装 Go / Rust / CMake / Protobuf 构建链并离线编译 `android-tools 37.0.1`（`-DANDROID_TOOLS_ADB_ENABLE_MDNS=ON`），既不修改开发板主系统的 `apt/dpkg` 数据库、系统 `/usr/bin/adb` 与板载 Type-C `adbd.service`，也不在持久化 `devkit-buildroot` 中残留构建依赖；
+- 将 `adb` 与非 `glibc` 运行库（`$ORIGIN/../lib` `RUNPATH`）自包含安装至 `/usr/local/lib/adb-full/{bin,lib}` 并软链接 `/usr/local/bin/adb`；附加 `--enable-service` 时可同步配置开机常驻的 `adb-server.service`（`127.0.0.1:5037`）。
+
+```bash
+# 方式 A：在开发板本机终端编译安装（可选附加 --enable-service 开启常驻 adb-server.service）、自检或卸载
+sudo python3 tools/rootfs/install_full_adb.py --install
+python3 tools/rootfs/install_full_adb.py --check
+sudo python3 tools/rootfs/install_full_adb.py --uninstall
+```
+
+```powershell
+# 方式 B：从宿主机经 USB ADB（或 --host ubuntu@<ip>）远程触发；传入 --proxy 时由宿主机预拉取并校验源码包后推送上板
+.\.venv\Scripts\python.exe tools\rootfs\install_full_adb.py --board fv04 --adb --proxy 7890 --install
+.\.venv\Scripts\python.exe tools\rootfs\install_full_adb.py --board fv04 --adb --check
+```

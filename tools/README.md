@@ -27,6 +27,7 @@ tools/
 │   ├── provision_ubuntu2604_chroot.sh # 双板统一 Ubuntu 26.04 LTS GNOME Wayland chroot 自动化装机脚本 (--board {fv01,fv04})
 │   ├── oem_prepare_rootfs.py        # 离线根分区 OEM 分发前置脱敏清理工具 (--root <dir> --board {auto,fv01,fv04})
 │   ├── install_mainline_support.sh  # 原厂系统与主线内核双共存兼容支持包安装器 (--board fv04 --check/--install/--uninstall)
+│   ├── install_full_adb.py          # 零系统污染完整版 mDNS ADB 客户端 (android-tools 37.0.1) 沙盒按需编译安装、自检与卸载工具 (--install/--check/--uninstall)
 │   ├── install_native_steam.py      # 零 Snap 原生 ARM64 Steam + FEX-Emu + fex-mesa 一键按需安装、自检与卸载工具 (--install/--check/--uninstall)
 │   ├── build_fex_turnip.sh          # 构建 FEX Guest RootFS x86_64 Turnip 补丁驱动（配套 fex-turnip.Dockerfile / fex-turnip-x86_64.cross）
 │   ├── manage_fex_turnip.py         # 板端 FEX Guest RootFS x86_64 Turnip 驱动安装、校验与回滚工具 (--install/--check/--rollback)
@@ -103,6 +104,10 @@ sudo python3 tools/target/verify_debug_stress.py --board fv04 --duration 300 --a
 # 按需一键安装/自检/卸载零 Snap 原生 ARM64 Steam + FEX-Emu（板端直跑，或在宿主机传 --board fv04 --adb [--proxy 7890]）
 sudo python3 tools/rootfs/install_native_steam.py --install
 python3 tools/rootfs/install_native_steam.py --check
+
+# 按需在板端隔离沙箱编译安装带内置 Rust mDNS 无线自动发现/重连的完整版 ADB 至 /usr/local（不修改系统包与板载 adbd）
+sudo python3 tools/rootfs/install_full_adb.py --install
+python3 tools/rootfs/install_full_adb.py --check
 ```
 
 ---
